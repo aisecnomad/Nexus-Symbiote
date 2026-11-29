@@ -1468,3 +1468,65 @@ def test_a_token_repeated_after_the_copy_a_join_glued_is_its_own_finding(tmp_pat
     token = "ghp_" + hashlib.sha256(b"tail").hexdigest()[:36]
     text = head + "\\\n-" + token + " and again \\n" + token + "\n"
     assert _finding_lines(tmp_path, "notes.md", text.splitlines()) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("lines", "line"),
+    [
+        # Python's tokenizer, not a count of quotes, says where a triple-quoted string ends.
+        (['PROMPT = """You are "DeployBot".', f"Use token {_SPLIT}", '"""'], 2),
+        (
+            [
+                'DOC = """Say "hi"',
+                "body",
+                '"""',
+                "",
+                f'NOTE = """Token {_GHP[:20]}',
+                f'{_GHP[20:]}"""',
+            ],
+            5,
+        ),
+    ],
+)
+def test_a_quote_inside_a_python_triple_quoted_string_does_not_end_it(
+    tmp_path: Path, lines: list[str], line: int
+) -> None:
+    assert _finding_lines(tmp_path, "app.py", lines) == [line]
+
+
+def test_a_python_comment_after_a_docstring_with_a_quote_is_not_a_value(tmp_path: Path) -> None:
+    lines = ['DOC = """Say "hi"', "body", '"""', "# ASIA 2021 2022 2023 2024"]
+    assert _finding_lines(tmp_path, "app.py", lines) == []
+
+
+def test_after_python_stops_tokenizing_the_quote_count_still_reads_values(tmp_path: Path) -> None:
+    lines = ["x = 1", "def broken(:", f'TOKEN = "{_SPLIT}"', "y = '''unterminated"]
+    assert _finding_lines(tmp_path, "app.py", lines) == [3]
+
+
+@pytest.mark.parametrize(
+    ("name", "lines", "line"),
+    [
+        # A line that starts inside a template literal starts inside its value.
+        ("app.ts", ["const p = `", f"Use token {_SPLIT}", "`;"], 2),
+        # JSX text after ">" and a regular expression after "+" or a keyword are not misread.
+        ("app.tsx", ["const x = <span>/ {`hello", "world`}</span>;", "", *_LEADING_PLUS_SPLIT], 4),
+        ("app.ts", ['const s = "a" + /`/ + "b";', "", *_LEADING_PLUS_SPLIT], 3),
+        ("app.ts", ["if (typeof /`/ === 'x') {}", "", *_LEADING_PLUS_SPLIT], 3),
+        # A quoted key names its value; an indented legacy ENV is still an assignment.
+        ("README.md", ["```json", '{"AWS_ACCESS_KEY_ID": "AKIA 2RTX 4512 QW9Z WXYZ"}', "```"], 2),
+        ("Dockerfile", ["FROM python:3.12", f"    ENV GITHUB_TOKEN {_SPLIT}"], 2),
+    ],
+)
+def test_template_lines_jsx_regex_quoted_keys_and_indented_env(
+    tmp_path: Path, name: str, lines: list[str], line: int
+) -> None:
+    assert _finding_lines(tmp_path, name, lines) == [line]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["// Use ` to mark ASIA 2021 2022 2023 2024", "/* Use ` to mark ASIA 2021 2022 2023 2024 */"],
+)
+def test_a_backtick_in_a_js_comment_opens_no_value(tmp_path: Path, line: str) -> None:
+    assert _finding_lines(tmp_path, "app.ts", [line]) == []
