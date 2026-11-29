@@ -38,7 +38,7 @@ Bypassing a documented control in a way not described here warrants a [private v
 
 ## Text-poisoning rules
 
-- **Bounded lexical matching.** `instruction_injection` and `tool_description_poisoning` run linear-time NFKC-folded (bounded expansion) regex rules over collected component text and decoded JSONC/YAML/TOML/front-matter strings ([finding catalog](finding-catalog.md)). Paraphrased overrides, homoglyphs without Latin context, uncollected files, or payloads past tag/comment window bounds (800 / 1,200 chars; 64 matches per surface) can evade detection, while benign examples quoting `"ignore previous instructions"` or `"never tell the user"` require policy suppression.
+- **Bounded lexical matching.** `instruction_injection` and `tool_description_poisoning` run linear-time NFKC-folded (bounded expansion) regex rules over collected component text and decoded JSONC/YAML/TOML/front-matter string values ([finding catalog](finding-catalog.md)); directives placed exclusively in JSON property *names* or `_meta` *keys* (rather than string values) are not scanned. Paraphrased overrides, homoglyphs without Latin context, uncollected files, or payloads past tag/comment window bounds (800 / 1,200 chars; 64 matches per surface) can evade detection, while benign examples quoting `"ignore previous instructions"` or `"never tell the user"` require policy suppression.
 
 ## Registry and containers
 

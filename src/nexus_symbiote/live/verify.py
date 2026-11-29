@@ -388,6 +388,8 @@ def _declaration(observation: PinnedObservation) -> _Declaration:
         for risk in checked_hello.text_risks
         if risk.category not in {"tool_description_poisoning", "instruction_injection"}
     )
+    if checked_hello.scan_failures:
+        raise _RefusedError("invalid-descriptor")
     if instructions is not None:
         declaration.shown["instructions"] = redact_text(instructions)
         declaration.shown["instructions_hash"] = hash_canonical({"instructions": instructions})
@@ -407,6 +409,8 @@ def _declaration(observation: PinnedObservation) -> _Declaration:
         raw_tuples: list[tuple[str, str, dict[str, Any]]] = []
         for raw in items:
             item = check_listed_item(raw, identity_field)
+            if item.scan_failures:
+                raise _RefusedError("invalid-descriptor")
             digests[item.identity] = item.digest
             declaration.text_risks.extend(
                 RiskAssessment.model_validate(risk)
@@ -428,13 +432,15 @@ def _declaration(observation: PinnedObservation) -> _Declaration:
         declaration.shown[key] = sorted(
             shown, key=lambda entry: (entry["identity"], entry["digest"])
         )
-    poison_risks, _ = scan_live_server_surfaces(
+    poison_risks, poison_failures = scan_live_server_surfaces(
         origin=server_info.get("name", "mcp-server"),
         server_info=observation.hello["serverInfo"],
         instructions=instructions,
         prompts=raw_by_key["prompts"],
         resource_templates=raw_by_key["resource_templates"],
     )
+    if poison_failures:
+        raise _RefusedError("invalid-descriptor")
     declaration.text_risks.extend(poison_risks)
     return declaration
 
@@ -517,6 +523,7 @@ def _is_valid_endpoint_observation_bom(evidence_bom: AIBOM) -> bool:
         or completeness.scope != "mcp-endpoint-observation"
         or completeness.assurance_level != AssuranceLevel.OBSERVED
         or completeness.scanner_status.get("live-mcp") != "complete"
+        or bool(completeness.scan_failures)
     ):
         return False
     servers = [c for c in evidence_bom.components if isinstance(c, MCPServerComponent)]
@@ -810,6 +817,8 @@ def verify_mcp_servers(
                 if time.monotonic() > deadline:
                     raise SessionDeadlineError("descriptor checks exceeded the deadline")
                 descriptor = check_served_tool(tool)
+                if descriptor.scan_failures:
+                    raise _RefusedError("invalid-descriptor")
                 shown_name = descriptor.display["name"]
                 if shown_name in checked:
                     raise _RefusedError("invalid-descriptor")

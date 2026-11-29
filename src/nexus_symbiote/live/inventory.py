@@ -253,7 +253,7 @@ def observation_inventory(result: DiscoveryResult, *, server_ref: str | None = N
         assurance_level=AssuranceLevel.OBSERVED,
         collectors_requested=[COLLECTOR],
         collectors_completed=[COLLECTOR],
-        scanner_status={COLLECTOR: "complete"},
+        scanner_status={COLLECTOR: "partial" if scan_failures else "complete"},
         unobserved_surfaces=[
             "tool-implementation",
             "backend-behavior",
