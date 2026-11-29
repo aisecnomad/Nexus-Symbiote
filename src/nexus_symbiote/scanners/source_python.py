@@ -238,6 +238,18 @@ def _loads_weights(origin: str) -> bool:
     return loads and "(" not in origin
 
 
+def _makes(origin: str | None) -> bool:
+    """Whether an origin is an object an SDK makes, not text, a path or what may hold one."""
+    return (
+        origin is not None
+        and origin.endswith("()")
+        and _sdk(origin)
+        and not _under(origin, "boto3")
+        and origin[:-2].rsplit(".", 1)[-1] not in TEXT_CALLS
+        and ".types." not in origin
+    )
+
+
 def _outside(node: ast.AST) -> list[ast.AST]:
     """What a function, class or comprehension evaluates in the scope around it."""
     if isinstance(node, _FUNCTIONS):
@@ -398,8 +410,17 @@ class PythonReader:
                     if keyword.arg in _KWARGS and isinstance(keyword.value, ast.Name):
                         module.options.setdefault(keyword.value.id, []).append(node)
             elif isinstance(node, ast.Assign) and len(node.targets) > 1:
-                # ``a = b = {...}`` binds one dict to two names, so one may change the other's.
-                module.touched.update(t.id for t in node.targets if isinstance(t, ast.Name))
+                # ``a = b = {...}`` binds one dict to two names, so one may change the other's,
+                # and so does ``(a,) = (b,) = ({...},)`` at any depth of unpacking.
+                module.touched.update(
+                    name.id
+                    for target in node.targets
+                    for name in ast.walk(target)
+                    if isinstance(name, ast.Name)
+                )
+            elif isinstance(node, ast.NamedExpr):
+                # ``b := {...}`` is also a value, which what holds it may keep or change.
+                module.touched.add(node.target.id)
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 if id(node) not in module.spread:
                     module.touched.add(node.id)
@@ -1051,7 +1072,11 @@ class PythonReader:
             if self._steps <= 0:
                 self._cut = True
                 return None
-            resolved = None if node.id in module.touched else self._resolve(module, node.id, node)
+            if node.id in module.touched or not self._only_sdk_options(module, node.id):
+                # Given as options to a call that is not an SDK's, the dict may be changed
+                # there before it is spread, as it may when read in any other way.
+                return None
+            resolved = self._resolve(module, node.id, node)
             if resolved is None or len(resolved[1]) != 1:
                 return None
             if resolved[0] == _scope_key(module, None, node.id) and (
@@ -1126,6 +1151,10 @@ class PythonReader:
         _, symbol, _ = _split(base)
         keywords = _keywords(call)
         spread: list[ast.expr] = []
+        # A dict a name holds may be changed by code the reader does not see, through
+        # ``globals()``, a frame or another module: it may give a model, but only options
+        # written at the call say the model runs no code of its own.
+        held: list[ast.expr] = []
         for keyword in call.keywords:
             spelled = None if keyword.arg is not None else self._spread(module, keyword.value)
             if spelled is not None:
@@ -1133,6 +1162,8 @@ class PythonReader:
                     # Python refuses a call given one keyword twice, so it gives no model.
                     return
                 keywords.update(spelled)
+                if isinstance(keyword.value, ast.Name):
+                    held.append(keyword.value)
             elif keyword.arg is None:
                 spread.append(keyword.value)
         embedding = "embed" in (origin or "").lower()
@@ -1162,7 +1193,7 @@ class PythonReader:
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
             return
         self._unread.update((value.lineno, value.col_offset) for value in unread)
-        flags, opaque = [keywords.get("trust_remote_code")], list(spread)
+        flags, opaque = [keywords.get("trust_remote_code")], [*spread, *held]
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
         for options, named_options in given:
             if not (named_options or isinstance(options, _DICTS)):
@@ -1172,6 +1203,8 @@ class PythonReader:
                 self._cut = True
                 opaque.append(options)
                 break
+            if isinstance(options, ast.Name):
+                opaque.append(options)
             pairs = self._pairs(module, options)
             self._steps -= len(pairs)
             flags += [value for key, value in pairs if key == "trust_remote_code"]
@@ -1190,8 +1223,7 @@ class PythonReader:
 
     def _pairs(self, module: Module, options: ast.expr | None) -> Sequence[tuple[object, ast.expr]]:
         """The keys and values of options given as a dict; what it cannot read has no key."""
-        # A dict given as options to a call that is not an SDK's may be changed there.
-        if isinstance(options, ast.Name) and self._only_sdk_options(module, options.id):
+        if isinstance(options, ast.Name):
             given = self._spread(module, options)
             if given is not None:
                 return list(given.items())
@@ -1254,11 +1286,16 @@ class PythonReader:
         read = self._environment_read(module, node)
         names_none = read is not None and self._names_no_model(module, read[1])
         if read is not None and names_none and environment_name(read[0]):
-            # A model that only the environment sets has no value here to record.
-            self._set_by_environment(module, frozenset({read[0]}), point)
+            # A model that only the environment sets has no value here to record, and the
+            # variables an ``or`` reads before this one may each give it in its place.
+            self._set_by_environment(module, value.variables | {read[0]}, point)
         elif self._imported_leaf(module, node):
             self._found.gap(module.path, point[0], _ELSEWHERE)
-        elif not self._built(module, node):
+        elif self._built(module, node):
+            # An object an SDK makes names no model, so a variable that may give one in its
+            # place alone sets it.
+            self._set_by_environment(module, value.variables, point)
+        else:
             self._unread.add(point)
 
     def _names_no_model(self, module: Module, default: ast.expr | None) -> bool:
@@ -1289,14 +1326,16 @@ class PythonReader:
     def _built(self, module: Module, node: ast.AST) -> bool:
         """Whether a value is an object an SDK makes, not text, a path or what may hold one."""
         # A parameter is judged by its annotation, as when it is called.
-        origin = self._value_origin(_Value(module, node), 0)
-        return (
-            origin is not None
-            and origin.endswith("()")
-            and (_sdk(origin) and not _under(origin, "boto3"))
-            and origin[:-2].rsplit(".", 1)[-1] not in TEXT_CALLS
-            and ".types." not in origin
-        )
+        if not _makes(self._value_origin(_Value(module, node), 0)):
+            return False
+        if isinstance(node, ast.arg):
+            # Each class a union names must be one: another may be the text of a model's name,
+            # as ``openai.types.ChatModel`` is.
+            for member in _members(node.annotation) or []:
+                made = self.origin(module, member)
+                if made is None or not _makes(f"{made}()"):
+                    return False
+        return True
 
     def _imported_leaf(self, module: Module, node: ast.AST) -> bool:
         """Whether a value is a name, or an attribute of one, imported from a project module."""
