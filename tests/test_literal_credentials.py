@@ -1330,6 +1330,7 @@ _PY_EMPTY_JOINS = [
     f'KEY = """{_GHP[:2]}""" "" "{_GHP[2:]}"',
     f'KEY = """{_GHP[:2]}""" """""" "{_GHP[2:]}"',
     f"KEY = '''{_GHP[:2]}''' '''''' '{_GHP[2:]}'",
+    f'KEY = "{_GHP[:2]}" """""" "{_GHP[2:]}"',
 ]
 
 
@@ -1525,6 +1526,28 @@ def test_template_lines_jsx_regex_quoted_keys_and_indented_env(
     tmp_path: Path, name: str, lines: list[str], line: int
 ) -> None:
     assert _finding_lines(tmp_path, name, lines) == [line]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # A docstring that opens with a space or a quote before its text is still one
+        # triple-quoted literal.
+        ['DOC = """ "quoted"', f"Use token {_SPLIT}", '"""'],
+        ['DOC = """"quoted"', f"Use token {_SPLIT}", '"""'],
+    ],
+)
+def test_text_inside_a_python_docstring_that_opens_with_a_quote_is_quoted(
+    tmp_path: Path, lines: list[str]
+) -> None:
+    assert _finding_lines(tmp_path, "app.py", lines) == [2]
+
+
+def test_an_unterminated_python_string_still_joins_its_next_line(tmp_path: Path) -> None:
+    # Python 3.11's tokenizer reports the string as an error token and reads on; later
+    # versions stop. Either way the open quote continues the value onto the next line.
+    lines = [f'key = "{_GHP[:20]}', f'{_GHP[20:]}"']
+    assert _finding_lines(tmp_path, "app.py", lines) == [1]
 
 
 @pytest.mark.parametrize(

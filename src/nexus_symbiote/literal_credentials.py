@@ -513,7 +513,7 @@ def _shifted(boundaries: list[int], matches: Iterator[re.Match[str]]) -> list[in
     return shifted
 
 
-_PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[ru]?)(?P<quote>"{3}|'{3}|"|')""")
+_PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[rbuft]{0,2})(?P<quote>"{3}|'{3}|"|')""")
 
 
 # Python 3.12 splits an f-string into start, middle and end tokens, and 3.14 a t-string.
@@ -529,16 +529,25 @@ _STRING_ENDS = frozenset(
 
 def _python_literal_joins(
     text: str,
-) -> tuple[dict[int, tuple[int, int]], frozenset[int], int]:
-    """Columns bounding the syntax between two plain Python string literals, the lines
-    after which one literal continues, and how many lines the tokenizer read without
-    error. Within those lines it, not a count of quotes, says where a string spans lines:
-    a quote inside a triple-quoted string does not end it."""
-    joins: dict[int, tuple[int, int]] = {}
+) -> tuple[dict[int, list[tuple[int, int | None]]], frozenset[int], frozenset[int], int]:
+    """Where Python joins string literals, from its own tokenizer.
+
+    Returns the columns to cut from each line (0-based), from the closing delimiter of
+    one literal to the opening delimiter of the next one it joins (to the end of the
+    line, ``None``, when the next literal starts on the following line); the lines that
+    such a join continues onto the next; the lines after which one literal continues;
+    and how many lines the tokenizer read without error. Within those lines the tokens,
+    not a count of quotes, say where a string starts, ends and joins: a quote inside a
+    triple-quoted string is text, and an empty literal joins like any other.
+    """
+    cuts: dict[int, list[tuple[int, int | None]]] = {}
+    joined: set[int] = set()
     continued: set[int] = set()
     if '"' not in text and "'" not in text:
-        return joins, frozenset(), 0
-    previous: tokenize.TokenInfo | None = None
+        return cuts, frozenset(), frozenset(), 0
+    # The literal that ended last, while nothing but line breaks or "+" followed it:
+    # its end line, end column and the length of its closing delimiter.
+    previous: tuple[int, int, int] | None = None
     opened: list[int] = []
     read = 0
     try:
@@ -548,31 +557,40 @@ def _python_literal_joins(
                 read = len(text) + 1
                 break
             read = token.start[0] - 1
-            if token.type == tokenize.STRING and token.start[0] < token.end[0]:
-                continued.update(range(token.start[0], token.end[0]))
-            elif token.type in _STRING_STARTS:
-                opened.append(token.start[0])
-            elif token.type in _STRING_ENDS and opened:
-                continued.update(range(opened.pop(), token.end[0]))
+            if token.type == tokenize.ERRORTOKEN:
+                # Python 3.11 reports an unterminated string here and reads on; past it the
+                # tokens no longer say where strings are, as 3.12 and later raise instead.
+                break
             if token.type == tokenize.NL or (token.type == tokenize.OP and token.string == "+"):
                 continue
-            if (
-                token.type == tokenize.STRING
-                and previous is not None
-                and previous.type == tokenize.STRING
-                and token.start[0] == previous.end[0] + 1
-                and (left := _PYTHON_LITERAL_OPEN.match(previous.string))
-                and (right := _PYTHON_LITERAL_OPEN.match(token.string))
-            ):
-                joins[previous.end[0]] = (
-                    previous.end[1] - len(left["quote"]),
-                    token.start[1] + right.end(),
-                )
-            previous = token
+            opening = closing = 0
+            if token.type == tokenize.STRING:
+                if token.start[0] < token.end[0]:
+                    continued.update(range(token.start[0], token.end[0]))
+                delimiter = _PYTHON_LITERAL_OPEN.match(token.string)
+                if delimiter is not None:
+                    opening, closing = delimiter.end(), len(delimiter["quote"])
+            elif token.type in _STRING_STARTS:
+                opened.append(token.start[0])
+                opening = len(token.string)
+            elif token.type in _STRING_ENDS:
+                if opened:
+                    continued.update(range(opened.pop(), token.end[0]))
+                closing = len(token.string)
+            if opening and previous is not None:
+                line, column, length = previous
+                left, right = column - length, token.start[1] + opening
+                if token.start[0] == line:
+                    cuts.setdefault(line - 1, []).append((left, right))
+                elif token.start[0] == line + 1:
+                    cuts.setdefault(line - 1, []).append((left, None))
+                    cuts.setdefault(line, []).append((0, right))
+                    joined.add(line - 1)
+            previous = (token.end[0], token.end[1], closing) if closing else None
     except (tokenize.TokenError, SyntaxError):
         # Keep what was proven before a later incomplete statement.
         pass
-    return joins, frozenset(continued), read
+    return cuts, frozenset(joined), frozenset(continued), read
 
 
 # Code a backtick can sit in without opening a template literal: a comment, a quoted
@@ -653,15 +671,17 @@ def _literal_windows(
     breaks a concatenation before its operator.
     """
     original = [line.removesuffix("\n") for line in io.StringIO(text, newline=None)]
-    joins, continued, tokenized = (
-        _python_literal_joins(text) if python_source else ({}, frozenset(), 0)
+    cuts, joined, continued, tokenized = (
+        _python_literal_joins(text) if python_source else ({}, frozenset(), frozenset(), 0)
     )
-    lines = original.copy() if joins else original
-    # A middle line can participate in both joins. Remove its closing syntax
-    # before its opening syntax, so both columns still refer to the source.
-    for boundary, (left, right) in reversed(joins.items()):
-        lines[boundary - 1] = lines[boundary - 1][:left] + "\\"
-        lines[boundary] = lines[boundary][right:]
+    lines = original.copy() if cuts else original
+    # Cut each line right to left, so every column still refers to the source; a line a
+    # join continues ends in a backslash, which the window then joins like any other.
+    for at, spans in cuts.items():
+        line = lines[at]
+        for left, right in sorted(spans, key=lambda span: span[0], reverse=True):
+            line = line[:left] + ("" if right is None else line[right:])
+        lines[at] = line + "\\" if at in joined else line
     # Whether each line starts inside a template literal: a "+" there is text, such as a
     # diff hunk, not a concatenation broken before its operator.
     states = _template_lines(original) if leading_plus else [""] * len(original)
@@ -675,7 +695,7 @@ def _literal_windows(
         first = index
         quote_open = quote_open_after(index, False)
         while index + 1 < len(lines) and (
-            index + 1 in joins
+            index in joined
             or index + 1 in continued
             or original[index].rstrip().endswith(("\\", "+"))
             or quote_open
@@ -687,7 +707,9 @@ def _literal_windows(
         ):
             index += 1
             quote_open = quote_open_after(index, quote_open)
-        normalized, boundaries = _normalized_window(lines[first : index + 1], adjacent)
+        # Where the tokenizer read the file it already joined Python's literals.
+        window_joins = None if first < tokenized else adjacent
+        normalized, boundaries = _normalized_window(lines[first : index + 1], window_joins)
         yield first + 1, normalized, boundaries, states[first]
         index += 1
 
