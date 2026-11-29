@@ -1774,6 +1774,27 @@ def test_a_split_token_assigned_or_split_inside_its_prefix_is_still_found(
     assert _finding_lines(tmp_path, "app.py", [line]) == [1]
 
 
+def test_a_line_of_many_joined_literals_is_cut_in_one_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import nexus_symbiote.literal_credentials as literals
+
+    calls: list[int] = []
+    original = literals._cut_line
+
+    def counted(line: str, spans: list[tuple[int, int | None]]) -> str:
+        calls.append(len(spans))
+        return original(line, spans)
+
+    monkeypatch.setattr(literals, "_cut_line", counted)
+    pieces = [_GHP[at : at + 2] for at in range(0, len(_GHP), 2)]
+    line = "TOKEN = " + " ".join(f"'{piece}'" for piece in pieces)
+    assert _finding_lines(tmp_path, "app.py", [line]) == [1]
+    # Every join on the line is cut in one call: cutting them one at a time copied the
+    # line per join, quadratic in a 1 MiB line of adjacent literals.
+    assert calls == [len(pieces) - 1]
+
+
 def test_an_arrow_in_inline_code_opens_no_value(tmp_path: Path) -> None:
     # Only a hash key ends in "=>" before a quoted value; a backtick before it is Markdown.
     lines = ['Ruby hashes use `=>"` before a string value.', "Install sk-Video nvidia-cudnn-cu12."]

@@ -796,6 +796,19 @@ def _js_line_states(original: list[str]) -> list[_JsState]:
     return states
 
 
+def _cut_line(line: str, spans: list[tuple[int, int | None]]) -> str:
+    """``line`` without the columns of each span, to the end of the line where a span
+    has no end. The kept text is joined once: a line holding one literal after another
+    has a span per join, and cutting them one at a time would copy the line each time."""
+    kept: list[str] = []
+    position = 0
+    for left, right in sorted(spans, key=lambda span: span[0]):
+        kept.append(line[position:left])
+        position = len(line) if right is None else max(position, right)
+    kept.append(line[position:])
+    return "".join(kept)
+
+
 def _literal_windows(
     text: str,
     *,
@@ -819,9 +832,7 @@ def _literal_windows(
     # Cut each line right to left, so every column still refers to the source; a line a
     # join continues ends in a backslash, which the window then joins like any other.
     for at, spans in cuts.items():
-        line = lines[at]
-        for left, right in sorted(spans, key=lambda span: span[0], reverse=True):
-            line = line[:left] + ("" if right is None else line[right:])
+        line = _cut_line(lines[at], spans)
         lines[at] = line + "\\" if at in joined else line
     # A "+" at the start of a line that starts inside a template literal is text, such as
     # a diff hunk, not a concatenation broken before its operator. Commented-out code
