@@ -1423,3 +1423,49 @@ def test_content_type_before_content_length_fatal_exit_code_and_2024_11_05_compa
     assert call24 is not None
     assert "structuredContent" not in call24["result"]
     assert "content" in call24["result"]
+
+
+def test_straddling_secret_and_wire_envelope_limit_and_surrogate_handle():
+    from nexus_symbiote.mcp_server import MAX_FIELD_CHARS, MAX_REPLY_BYTES
+
+    tok_ant = _SYNTHETIC_FIXTURE
+    tok_ghp = "ghp_Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78"
+    straddle_ant = ("x" * (MAX_FIELD_CHARS - 20)) + " " + tok_ant + (" y" * 20)
+    straddle_ghp = ("x" * (MAX_FIELD_CHARS - 20)) + " " + tok_ghp + (" y" * 20)
+    bulk = [
+        ToolComponent(
+            bom_ref=f"tool:b{i:03d}",
+            name=f"b{i:03d}",
+            risks=[
+                RiskAssessment(
+                    severity=RiskSeverity.MEDIUM,
+                    category="oversight_gap",
+                    detail=straddle_ant if i == 0 else (straddle_ghp if i == 1 else ("z" * 2000)),
+                )
+            ],
+        )
+        for i in range(150)
+    ]
+    surrogate_comp = ToolComponent.model_construct(
+        bom_ref="tool:lone\ud800surrogate",
+        name="surrogate",
+        risks=[],
+    )
+    server = OfflineMCPServer(AIBOM(components=[*bulk, surrogate_comp]))
+
+    reply = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {"name": "get_findings", "arguments": {"limit": 150}},
+        }
+    )
+    assert reply is not None
+    wire = json.dumps(reply, separators=(",", ":"), sort_keys=True).encode("ascii")
+    assert len(wire) <= MAX_REPLY_BYTES
+    content = reply["result"]["structuredContent"]
+    assert content["reply_truncated"] is True
+    all_details = "\n".join(f["detail"] for f in content["findings"])
+    assert "sk-ant-" not in all_details
+    assert "ghp_" not in all_details

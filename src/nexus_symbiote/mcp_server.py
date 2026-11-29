@@ -279,15 +279,11 @@ class FrameError(ValueError):
 
 def _clean_text(value: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
     raw = str(value)
-    if len(raw) > max_chars:
-        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
-        head = neutralize(redact_text(raw[:max_chars]))
-        if len(head) > max_chars:
-            head = head[:max_chars]
-        return f"{head}... [truncated; sha256={digest}]"
-    cleaned = neutralize(redact_text(raw))
-    if len(cleaned) > max_chars:
-        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+    # Redact past max_chars before slicing so secrets straddling the boundary are masked.
+    probe = raw[: max_chars + 512] if len(raw) > max_chars else raw
+    cleaned = neutralize(redact_text(probe))
+    if len(raw) > max_chars or len(cleaned) > max_chars:
+        digest = hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()
         return f"{cleaned[:max_chars]}... [truncated; sha256={digest}]"
     return cleaned
 
@@ -523,7 +519,7 @@ class OfflineMCPServer:
         for comp in self._components_sorted:
             raw_ref = comp.bom_ref
             digest = hmac.new(
-                self._handle_key, raw_ref.encode("utf-8"), hashlib.sha256
+                self._handle_key, raw_ref.encode("utf-8", errors="surrogatepass"), hashlib.sha256
             ).hexdigest()[:24]
             handle = f"ref:{digest}"
             display = _clean_text(raw_ref)
@@ -987,7 +983,7 @@ class OfflineMCPServer:
         ref_filter = args.get("component_ref")
         offset = args.get("offset", 0)
         limit = args.get("limit", DEFAULT_LIST_LIMIT)
-        selected = self.bom
+        matched = self._components_sorted
         if isinstance(ref_filter, str):
             resolved_ref = self._resolve_component_ref(ref_filter, require_known=False)
             if resolved_ref is None:
@@ -999,25 +995,22 @@ class OfflineMCPServer:
                     "truncated": False,
                     "components": [],
                 }
-            selected = AIBOM(
-                components=[comp for comp in self.bom.components if comp.bom_ref == resolved_ref]
-            )
-        profile = build_evidence_profile(selected)
-        components = profile["components"]
-        page_raw = components[offset : offset + limit]
+            matched = [comp for comp in self._components_sorted if comp.bom_ref == resolved_ref]
+        page_comps = matched[offset : offset + limit]
+        profile = build_evidence_profile(AIBOM(components=page_comps))
         page: list[dict[str, Any]] = []
-        for item in page_raw:
+        for item in profile["components"]:
             cleaned_item = _clean_value(item)
             raw_ref = item.get("bom_ref") if isinstance(item, Mapping) else None
             if isinstance(raw_ref, str) and raw_ref in self._ref_to_handle:
                 cleaned_item["ref_handle"] = self._ref_to_handle[raw_ref]
             page.append(cleaned_item)
         return {
-            "schema": profile.get("schema"),
-            "total": len(components),
+            "schema": _clean_value(profile.get("schema")),
+            "total": len(matched),
             "offset": offset,
             "count": len(page),
-            "truncated": offset + len(page) < len(components),
+            "truncated": offset + len(page) < len(matched),
             "components": page,
         }
 
@@ -1033,11 +1026,11 @@ class OfflineMCPServer:
         ]
         page = [_clean_value(el) for el in non_present_raw[offset : offset + limit]]
         return {
-            "format": doc.get("format"),
-            "edition": doc.get("edition"),
-            "coverage": doc.get("coverage"),
-            "counts": doc.get("counts"),
-            "clusters": doc.get("clusters"),
+            "format": _clean_value(doc.get("format")),
+            "edition": _clean_value(doc.get("edition")),
+            "coverage": _clean_value(doc.get("coverage")),
+            "counts": _clean_value(doc.get("counts")),
+            "clusters": _clean_value(doc.get("clusters")),
             "non_present_total": len(non_present_raw),
             "offset": offset,
             "count": len(page),
@@ -1052,15 +1045,37 @@ class OfflineMCPServer:
     def _tool_result(
         self, req_id: Any, payload: Mapping[str, Any], *, is_error: bool
     ) -> dict[str, Any]:
-        bounded = _cap_reply_payload(dict(payload), MAX_REPLY_BYTES)
-        text = json.dumps(bounded, indent=2, sort_keys=True, ensure_ascii=False)
-        result_body: dict[str, Any] = {
-            "content": [{"type": "text", "text": text}],
-            "isError": is_error,
-        }
-        if self._protocol_version != "2024-11-05":
-            result_body["structuredContent"] = bounded
-        return {"jsonrpc": "2.0", "id": req_id, "result": result_body}
+        include_sc = self._protocol_version != "2024-11-05"
+        budget = max(4096, (MAX_REPLY_BYTES - 2048) // (2 if include_sc else 1))
+        bounded = dict(payload)
+        while True:
+            bounded = _cap_reply_payload(bounded, budget)
+            text = json.dumps(bounded, indent=2, sort_keys=True, ensure_ascii=False)
+            result_body: dict[str, Any] = {
+                "content": [{"type": "text", "text": text}],
+                "isError": is_error,
+            }
+            if include_sc:
+                result_body["structuredContent"] = bounded
+            reply: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "result": result_body}
+            if (
+                len(json.dumps(reply, separators=(",", ":"), sort_keys=True).encode("ascii"))
+                <= MAX_REPLY_BYTES
+            ):
+                return reply
+            if budget <= 1024 or "error" in bounded:
+                fallback = {
+                    "error": f"Reply exceeded {MAX_REPLY_BYTES} byte limit.",
+                    "reply_truncated": True,
+                }
+                err_body: dict[str, Any] = {
+                    "content": [{"type": "text", "text": json.dumps(fallback, sort_keys=True)}],
+                    "isError": True,
+                }
+                if include_sc:
+                    err_body["structuredContent"] = fallback
+                return {"jsonrpc": "2.0", "id": req_id, "result": err_body}
+            budget //= 2
 
     @staticmethod
     def _error(req_id: Any, code: int, message: str) -> dict[str, Any]:
