@@ -1231,6 +1231,9 @@ def carries_discovery_evidence(bom: AIBOM) -> bool:
 def _observed_composition(component: AnyComponent) -> bool:
     """A named collector measured this component, or observed it in the repository."""
     observed = {AssuranceLevel.OBSERVED, AssuranceLevel.VERIFIED}
+    # The repository holds the line of source that names such a model, not the model.
+    if isinstance(component, ModelComponent) and "source_reference" in component.claims:
+        return False
     return component.assurance_level in observed or any(
         claim.assurance in observed and claim.collector for claim in component.claims.values()
     )

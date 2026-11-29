@@ -1531,6 +1531,219 @@ def test_a_reference_read_again_from_source_validates_and_a_changed_one_does_not
     assert "model:source:gpt-4o-mini" in drifted.output
 
 
+def assurance_under_observed_minimum(runner, root: Path) -> tuple[AIBOM, int, list[str]]:
+    (root / ".nexus-symbiote.yaml").write_text(
+        "version: '1.0'\nvalidate:\n  minimum_assurance_level: observed\n", encoding="utf-8"
+    )
+    bom, out = run_scan(runner, root)
+    validated = runner.invoke(
+        main, ["validate", str(out), "--project", str(root), "--skip-integrity", "--json-output"]
+    )
+    return bom, validated.exit_code, json.loads(validated.stdout)["assurance_errors"]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param(
+            {"app.py": "from openai import OpenAI\n\nOpenAI().responses.create(model='gpt-4o')\n"},
+            id="hosted-alias-in-source",
+        ),
+        pytest.param(
+            {
+                "load.py": "from transformers import AutoModel\n\n"
+                "AutoModel.from_pretrained('someorg/custom-7b', trust_remote_code=True)\n"
+            },
+            id="remote-code-model-in-source",
+        ),
+        pytest.param(
+            {
+                "agent.yaml": "name: demo\nmodels: {chat: {provider: openai, requested_ref: gpt-4o}}\n"
+            },
+            id="hosted-alias-in-agent-yaml",
+        ),
+    ],
+)
+def test_a_model_named_in_source_fails_the_observed_minimum_as_an_agent_yaml_alias_does(
+    runner, tmp_path: Path, files: dict[str, str]
+):
+    # A name read from a line of source is a declaration, as the same alias in agent.yaml
+    # is: the repository holds the line, not the model it names.
+    bom, code, errors = assurance_under_observed_minimum(runner, write(tmp_path / "project", files))
+    [model] = [c for c in bom.components if isinstance(c, ModelComponent)]
+    assert model.assurance_level is AssuranceLevel.DECLARED and not model.hashes
+    assert code == 1
+    assert errors == ["minimum observed assurance not attained (1 declared component)"]
+
+
+def with_weights(root: Path, *paths: str) -> Path:
+    header = json.dumps({"w": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}).encode()
+    for name in paths:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(len(header).to_bytes(8, "little") + header + b"\0" * 4)
+    return root
+
+
+def test_a_model_file_in_the_repository_still_meets_the_observed_minimum(runner, tmp_path: Path):
+    root = with_weights(tmp_path / "project", "models/tiny.safetensors")
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    [model] = [c for c in bom.components if isinstance(c, ModelComponent)]
+    assert (model.source_path, model.assurance_level) == (
+        "models/tiny.safetensors",
+        AssuranceLevel.OBSERVED,
+    )
+    assert model.hashes
+    assert (code, errors) == (0, [])
+
+
+TRANSFORMERS = "from transformers import AutoModel, pipeline\n\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "weights"),
+    [
+        pytest.param(
+            TRANSFORMERS + "AutoModel.from_pretrained('tiny')\n",
+            "tiny/model.safetensors",
+            id="bare-directory",
+        ),
+        pytest.param(
+            TRANSFORMERS + "AutoModel.from_pretrained('models/tiny/')\n",
+            "models/tiny/model.safetensors",
+            id="trailing-slash",
+        ),
+        pytest.param(
+            TRANSFORMERS + "pipeline('text-generation', model='checkpoints/run1')\n",
+            "checkpoints/run1/model.safetensors",
+            id="pipeline-keyword",
+        ),
+        pytest.param(
+            "from diffusers import DiffusionPipeline\n\n"
+            "DiffusionPipeline.from_pretrained('pipelines/sdxl')\n",
+            "pipelines/sdxl/unet/diffusion_pytorch_model.safetensors",
+            id="weights-in-a-subdirectory",
+        ),
+    ],
+)
+def test_a_project_directory_that_holds_weights_is_left_to_the_model_collector(
+    runner, tmp_path: Path, source: str, weights: str
+):
+    # A loader reads a directory that exists before it asks a hub, so a literal naming one
+    # is a path to weights the model collector hashes, as './tiny' is, not a hub identifier.
+    root = with_weights(tmp_path / "project", weights)
+    result = scan(root, {"app.py": source})
+    assert (models(result), list(result.surfaces_excluded)) == ({}, [])
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    [model] = [c for c in bom.components if isinstance(c, ModelComponent)]
+    assert (model.bom_ref, model.assurance_level) == (f"model:{weights}", AssuranceLevel.OBSERVED)
+    assert (code, errors) == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("source", "files", "recorded"),
+    [
+        pytest.param(
+            TRANSFORMERS + "AutoModel.from_pretrained('models/tiny')\n",
+            {"models/tiny/README.md": "Weights are fetched at deploy time.\n"},
+            "models/tiny",
+            id="directory-without-weights",
+        ),
+        pytest.param(
+            TRANSFORMERS + "AutoModel.from_pretrained('models/tin')\n",
+            {"models/tiny/model.safetensors": None},
+            "models/tin",
+            id="name-that-only-begins-a-directory",
+        ),
+        pytest.param(
+            "from openai import OpenAI\n\nOpenAI().responses.create(model='gpt-4o')\n",
+            {"gpt-4o.safetensors": None, "models/gpt-4o-mini/model.safetensors": None},
+            "gpt-4o",
+            id="hosted-alias-beside-weights",
+        ),
+    ],
+)
+def test_a_name_no_project_directory_of_weights_has_is_still_a_declaration(
+    runner, tmp_path: Path, source: str, files: dict[str, str | None], recorded: str
+):
+    root = write(tmp_path / "project", {k: v for k, v in files.items() if v is not None})
+    with_weights(root, *(name for name, text in files.items() if text is None))
+    assert list(models(scan(root, {"app.py": source}))) == [recorded]
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    assert source_references.model_ref(recorded) in {c.bom_ref for c in bom.components}
+    assert code == 1
+    assert errors == ["minimum observed assurance not attained (1 declared component)"]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({"someorg/custom-7b/x.bin": "junk"}, id="decoy-file-of-that-name"),
+        pytest.param(
+            {
+                "someorg/custom-7b/config.json": '{"auto_map": {"AutoModel": "modeling.Custom"}}',
+                "someorg/custom-7b/modeling.py": "class Custom:\n    pass\n",
+                "someorg/custom-7b/model.safetensors": None,
+            },
+            id="local-directory-with-its-own-code",
+        ),
+    ],
+)
+def test_a_directory_of_weights_does_not_hide_a_call_that_lets_the_model_run_its_code(
+    runner, tmp_path: Path, files: dict[str, str | None]
+):
+    # Whether the loader reads that directory or fetches the hub repository depends on the
+    # working directory at run time, and either may run the model's code: a weight-named
+    # file must not drop the record that carries the critical finding.
+    root = write(tmp_path / "project", {k: v for k, v in files.items() if v is not None})
+    with_weights(root, *(name for name, text in files.items() if text is None))
+    source = TRANSFORMERS + (
+        "AutoModel.from_pretrained('someorg/custom-7b', trust_remote_code=True)\n"
+    )
+    assert models(scan(root, {"app.py": source}))["someorg/custom-7b"].trust_remote_code is True
+    _, out = run_scan(runner, root)
+    report = runner.invoke(
+        main, ["risk", str(out), "--no-project-policy", "--json-output", "--no-score-threshold"]
+    )
+    assert report.exit_code == 1
+    assert ("code_execution", "critical") in {
+        (finding["category"], finding["severity"])
+        for finding in json.loads(report.stdout)["findings"]
+        if finding["component_ref"] == source_references.model_ref("someorg/custom-7b")
+    }
+    _, code, errors = assurance_under_observed_minimum(runner, root)
+    assert code == 1
+    assert errors == ["minimum observed assurance not attained (1 declared component)"]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param(
+            {"agent.py": "from mcp import ClientSession\n\nprint(ClientSession)\n"},
+            id="python-sdk-client",
+        ),
+        pytest.param(
+            {
+                "index.ts": "import { Client } from '@modelcontextprotocol/sdk/client/index.js';\n"
+                "console.log(Client);\n"
+            },
+            id="typescript-sdk-client",
+        ),
+    ],
+)
+def test_an_mcp_client_read_from_source_still_meets_the_observed_minimum(
+    runner, tmp_path: Path, files: dict[str, str]
+):
+    # The MCP collector records a client it reads in code under the same collection mode;
+    # only a model named by a line of source is held to be a declaration.
+    servers = {"mcpServers": {"x": {"command": "npx", "args": ["-y", "pkg@1.2.3"]}}}
+    root = write(tmp_path / "project", {**files, ".mcp.json": json.dumps(servers)})
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    [client] = [c for c in bom.components if c.bom_ref == "mcp-client:sdk"]
+    assert client.properties["collection_mode"] == "static-source-reference"
+    assert (code, errors) == (0, [])
+
+
 def test_only_a_reconciled_reference_without_an_artifact_is_reported_as_information():
     reference = ModelComponent(
         bom_ref="model:source:gpt-4o",
