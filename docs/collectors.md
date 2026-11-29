@@ -37,7 +37,11 @@ limit (64) fails collection for that server, matching `http_headers`. Case
 variants of the same header can reference different variables, so the inventory
 lists each candidate. [Codex header handling](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/rmcp-client/src/utils.rs#L101-L155)
 `blast-radius` uses only the local names when identifying shared credential
-references. Remote HTTP configurations do not establish a local host credential.
+references. Non-local `environment_id` entries record a coverage gap (marking
+`mcp` partial) because remote execution, local-only stdio launch analysis, and
+remote HTTP credential bindings are not fully analyzed; remote HTTP
+`bearer_token_env_var` and `env_http_headers` fields are still checked for
+pasted secret-shaped values.
 Only composite variable names (two or more `_`-separated segments whose segments
 are each single-case ASCII) or recognized credential variable names are exported
 in clear. Non-composite or mixed-case ordinary identifiers (such as `SystemRoot`,

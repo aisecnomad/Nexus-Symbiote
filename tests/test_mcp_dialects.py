@@ -932,6 +932,92 @@ bearer_token_env_var = "WRONG_ARGS_TOKEN"
             assert secret not in payload
 
 
+def test_codex_remote_environment_preserves_coverage_gap_and_secret_detection(tmp_path):
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    runner = CliRunner()
+    pasted_bearer = "sk-proj-RemoteBypassTestToken1234567890"
+    pasted_header = "ghp_" + "R" * 36
+
+    cases = [
+        (
+            "remote_http_pasted_bearer",
+            f"""
+[mcp_servers.api]
+environment_id = "remote-x"
+url = "https://api.example.test/mcp"
+bearer_token_env_var = "{pasted_bearer}"
+""",
+            True,
+            1,
+        ),
+        (
+            "remote_http_pasted_header",
+            f"""
+[mcp_servers.api]
+environment_id = "remote-x"
+url = "https://api.example.test/mcp"
+env_http_headers = {{ "X-Api-Key" = "{pasted_header}" }}
+""",
+            True,
+            1,
+        ),
+        (
+            "remote_http_plain",
+            """
+[mcp_servers.api]
+environment_id = "remote-x"
+url = "https://api.example.test/mcp"
+""",
+            False,
+            1,
+        ),
+        (
+            "remote_stdio_plain",
+            """
+[mcp_servers.api]
+environment_id = "remote-x"
+command = "catalog"
+""",
+            False,
+            1,
+        ),
+        (
+            "local_http_control",
+            """
+[mcp_servers.api]
+environment_id = "local"
+url = "https://api.example.test/mcp"
+bearer_token_env_var = "API_TOKEN"
+""",
+            False,
+            0,
+        ),
+    ]
+
+    for label, toml, expect_high, expect_exit in cases:
+        proj = tmp_path / label
+        result = scan(proj, {".codex/config.toml": toml})
+        assert not result.scan_failures, label
+        srv = servers(result)["api"]
+        high_cred = [
+            risk
+            for risk in srv.risks
+            if risk.category == "credential_exposure" and risk.severity.value == "high"
+        ]
+        assert bool(high_cred) is expect_high, label
+        if expect_exit == 1:
+            assert any("Codex remote environment" in gap for gap in result.surfaces_excluded), label
+        else:
+            assert not result.surfaces_excluded, label
+        cli_res = runner.invoke(main, ["scan", str(proj), "--check"])
+        assert cli_res.exit_code == expect_exit, (label, cli_res.output)
+        serialized = json.dumps([c.model_dump(mode="json") for c in result.components])
+        assert pasted_bearer not in serialized and pasted_header not in serialized
+
+
 @pytest.mark.parametrize(
     "path,host",
     [

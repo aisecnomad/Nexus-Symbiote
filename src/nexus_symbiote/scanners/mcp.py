@@ -2953,8 +2953,19 @@ def _codex_env_references(
             return {}, 0, 0
         if remote_host:
             # The Codex config does not establish where a remote HTTP connector reads
-            # these variables. Avoid associating it with a local host credential.
-            return {}, 0, 0
+            # these variables. Avoid associating them with a local host credential,
+            # while still checking for value-shaped pasted secrets so environment_id
+            # cannot disable credential_exposure detection.
+            remote_candidates: set[str] = set()
+            if "bearer_token_env_var" in config:
+                remote_candidates.add(config["bearer_token_env_var"])
+            remote_candidates.update(
+                name
+                for header, name in config.get("env_http_headers", {}).items()
+                if _CODEX_HTTP_HEADER_NAME.fullmatch(header)
+            )
+            suspected = sum(1 for name in remote_candidates if _codex_env_value_shaped(name))
+            return {}, 0, suspected
         if "bearer_token_env_var" in config:
             local.add(config["bearer_token_env_var"])
         local.update(
@@ -5008,6 +5019,14 @@ class MCPScanner(Scanner):
                     f"had {ref_withheld} forwarded environment variable reference(s) "
                     "withheld from export"
                 )
+        if dialect.shape == "codex" and config.get("environment_id", "local") != "local":
+            if transport in ("streamable-http", "sse"):
+                gaps.append(
+                    "runs in a Codex remote environment; remote execution and HTTP "
+                    "credential references are not analyzed"
+                )
+            else:
+                gaps.append("runs in a Codex remote environment; launch analysis is local-only")
         server_comp = MCPServerComponent(
             bom_ref=server_ref,
             name=name,
