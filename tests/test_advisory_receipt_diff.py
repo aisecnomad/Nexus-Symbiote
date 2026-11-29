@@ -250,3 +250,57 @@ def test_a_receipt_that_drops_or_garbles_a_count_narrows(tmp_path: Path) -> None
         code, report = _diff(old, new)
         assert code == 1, (name, report)
         assert any("coverage narrowed" in str(a) for a in report["security_alerts"]), name
+
+
+def test_non_string_db_sha256_tampering_raises_high_alert(tmp_path: Path) -> None:
+    project = _project(tmp_path, "pillow==9.0.0\n")
+    feed = _write_feed(tmp_path / "feed" / "osv.json", [_record("PYSEC-1", version="9.0.0")])
+    options = ("--all-packages", "--advisory-db", str(feed))
+    old = _scan(project, tmp_path / "old.json", *options)
+    for label, forged in (
+        ("bool-true", True),
+        ("int-one", 1),
+        ("null", None),
+        ("dict-sentinel", {"receipt_bound": True}),
+    ):
+        new = _scan(project, tmp_path / f"tampered-{label}.json", *options)
+        document = json.loads(new.read_text(encoding="utf-8"))
+        for component in document["components"]:
+            for entry in component.get("properties", {}).get("advisories", []):
+                entry["db_sha256"] = forged
+        new.write_text(json.dumps(document), encoding="utf-8")
+        code, report = _diff(old, new)
+        assert code == 1, (label, report)
+        assert any(
+            "properties.advisories changed" in alert["alert"] and alert["severity"] == "high"
+            for alert in report["security_alerts"]
+        ), (label, report["security_alerts"])
+
+
+def test_refreshed_advisory_alias_and_summary_rate_medium_not_high(tmp_path: Path) -> None:
+    project = _project(tmp_path, "pillow==9.0.0\n")
+    base_rec = _record("PYSEC-1", version="9.0.0")
+    monday = _write_feed(tmp_path / "monday" / "osv.json", [base_rec])
+    tuesday_alias = _write_feed(
+        tmp_path / "tuesday-alias" / "osv.json",
+        [{**base_rec, "aliases": ["CVE-2099-0001"]}],
+    )
+    tuesday_summary = _write_feed(
+        tmp_path / "tuesday-summary" / "osv.json",
+        [{**base_rec, "summary": "Updated vulnerability description."}],
+    )
+    options = ("--all-packages", "--advisory-db")
+    old = _scan(project, tmp_path / "old.json", *options, str(monday))
+    for label, feed in (("alias", tuesday_alias), ("summary", tuesday_summary)):
+        new = _scan(project, tmp_path / f"new-{label}.json", *options, str(feed))
+        code, report = _diff(old, new)
+        assert code == 1, (label, report)
+        prop_alerts = [
+            alert
+            for alert in report["security_alerts"]
+            if "properties.advisories changed" in alert["alert"]
+        ]
+        assert prop_alerts and {a["severity"] for a in prop_alerts} == {"medium"}, (
+            label,
+            report["security_alerts"],
+        )

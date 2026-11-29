@@ -353,12 +353,10 @@ def test_a_bundle_supplied_record_id_is_left_out_of_recorded_matched_ids(
 def test_a_long_bundle_error_is_clipped_in_its_scan_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import nexus_symbiote.offline_advisories as offline
-
     def unusable(*_args: object, **_kwargs: object) -> None:
         raise ValueError("Y" * 10_000)
 
-    monkeypatch.setattr(offline, "match_offline_advisories", unusable)
+    monkeypatch.setattr("nexus_symbiote.offline_advisories.match_offline_advisories", unusable)
     _, failures = _bundle_failures(tmp_path, [_with_id("PYSEC-1")])
     (failure,) = failures
     assert failure.endswith("Y…") and len(failure) < 400, len(failure)

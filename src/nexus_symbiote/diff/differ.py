@@ -389,23 +389,55 @@ def _property_texts(properties: dict[str, Any]) -> dict[str, str]:
 
 
 def _feed_bound(entries: Any, feeds: frozenset[str]) -> Any:
-    """Offline advisory entries with each feed digest replaced by whether a receipt of the
-    same snapshot records it.
+    """Offline advisory entries tagged with whether a receipt of the same snapshot records
+    each string feed digest.
 
-    Each entry records the digest of the whole bundle, so any refresh rewrites every entry
-    although the receipt diff already reports the bundle. What the exports depend on is
-    the binding: an entry no receipt records leaves the CycloneDX and VEX exports.
+    Tagging genuine ``osv-offline`` string-digest entries as ``[1, ...]`` and all other
+    entries as ``[0, ...]`` prevents a tampered non-string ``db_sha256`` (such as literal
+    ``true``) from ever comparing equal to a receipt-bound string digest.
     """
     if not isinstance(entries, list):
         return entries
     return [
-        {**entry, "db_sha256": entry["db_sha256"] in feeds}
+        [1, {**entry, "db_sha256": entry["db_sha256"] in feeds}]
         if isinstance(entry, dict)
         and entry.get("source") == "osv-offline"
         and isinstance(entry.get("db_sha256"), str)
-        else entry
+        else [0, entry]
         for entry in entries
     ]
+
+
+def _advisory_change_is_high(old_bound: Any, new_bound: Any, key: str) -> bool:
+    """True when an advisory property change weakens receipt binding, drops a bound id, or
+    alters another digest-bearing field; routine alias/summary refreshes rate medium."""
+    if not isinstance(old_bound, list) or not isinstance(new_bound, list):
+        return True
+    old_bound_ids = {
+        entry.get("id")
+        for tag, entry in old_bound
+        if tag == 1 and isinstance(entry, dict) and entry.get("db_sha256") is True
+    }
+    new_bound_ids: set[Any] = set()
+    for tag, entry in new_bound:
+        if tag == 1 and isinstance(entry, dict) and entry.get("db_sha256") is True:
+            new_bound_ids.add(entry.get("id"))
+            for field in ("aliases", "matched_ids"):
+                vals = entry.get(field)
+                if isinstance(vals, list):
+                    new_bound_ids.update(vals)
+    if not old_bound_ids.issubset(new_bound_ids):
+        return True
+    if any(
+        tag == 0 or (isinstance(entry, dict) and entry.get("db_sha256") is not True)
+        for tag, entry in new_bound
+    ):
+        return True
+    bound_texts = (
+        _json_text(_semantic_value(old_bound, ("properties", key))),
+        _json_text(_semantic_value(new_bound, ("properties", key))),
+    )
+    return any(_DIGEST_VALUE.search(text) is not None for text in bound_texts)
 
 
 def _property_changes(
@@ -425,16 +457,13 @@ def _property_changes(
         old_text, new_text = before.get(key), after.get(key)
         if old_text == new_text:
             continue
-        if (
-            key == ADVISORY_PROPERTY
-            and old_text is not None
-            and new_text is not None
-            and _same(
-                _feed_bound(old[key], feeds[0]),
-                _feed_bound(new[key], feeds[1]),
-                ("properties", key),
-            )
-        ):
+        if key == ADVISORY_PROPERTY and old_text is not None and new_text is not None:
+            old_bound = _feed_bound(old[key], feeds[0])
+            new_bound = _feed_bound(new[key], feeds[1])
+            if _same(old_bound, new_bound, ("properties", key)):
+                continue
+            severity = "high" if _advisory_change_is_high(old_bound, new_bound, key) else "medium"
+            changes.append((severity, key, "changed"))
             continue
         if old_text is None:
             changes.append(("medium", key, "added"))
