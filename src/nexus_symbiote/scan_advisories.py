@@ -13,10 +13,11 @@ against. Nothing leaves the machine.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.canonical import json_text
@@ -87,6 +88,21 @@ def _identifiers(value: object) -> set[str]:
 
 def _aliases(value: object, identifier: str) -> set[str]:
     return _identifiers(value) - {identifier}
+
+
+def is_valid_advisory_id(value: object) -> TypeGuard[str]:
+    """True when ``value`` is a string accepted by CycloneDX and VEX advisory exports."""
+    return isinstance(value, str) and _ADVISORY_ID.fullmatch(value) is not None
+
+
+def advisory_severity_rank(entry: Mapping[str, Any]) -> int:
+    """Numeric rank of the severity CycloneDX and VEX exports project for an advisory entry."""
+    return _RANK[_matcher_severity(entry.get("matcher_severity", entry.get("severity")))]
+
+
+def advisory_exported_aliases(entry: Mapping[str, Any], identifier: str) -> list[str]:
+    """Bounded, validated alias list CycloneDX and VEX exports project for an advisory entry."""
+    return sorted(_aliases(entry.get("aliases"), identifier))[:_MAX_ALIASES]
 
 
 def _entry(advisory: dict[str, Any]) -> dict[str, Any]:

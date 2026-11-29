@@ -31,7 +31,10 @@ from nexus_symbiote.core.models import (
 from nexus_symbiote.scan_advisories import (
     ADVISORY_PROPERTY,
     REGISTRY_PACKAGES,
+    advisory_exported_aliases,
     advisory_receipts,
+    advisory_severity_rank,
+    is_valid_advisory_id,
     parse_receipt,
 )
 from nexus_symbiote.utils.crypto import (
@@ -408,31 +411,47 @@ def _feed_bound(entries: Any, feeds: frozenset[str]) -> Any:
     ]
 
 
+def _exported_advisories(bound: list[Any]) -> list[dict[str, Any]]:
+    """Receipt-bound entries whose ``id`` is valid for CycloneDX and VEX export."""
+    return [
+        entry
+        for tag, entry in bound
+        if tag == 1
+        and isinstance(entry, dict)
+        and entry.get("db_sha256") is True
+        and is_valid_advisory_id(entry.get("id"))
+    ]
+
+
 def _advisory_change_is_high(old_bound: Any, new_bound: Any, key: str) -> bool:
-    """True when an advisory property change weakens receipt binding, drops a bound id, or
-    alters another digest-bearing field; routine alias/summary refreshes rate medium."""
+    """True when an advisory property change weakens receipt binding, drops/downgrades/merges
+    an exported advisory, introduces duplicates or invalid ids, or alters another digest-bearing
+    field; routine additions, CVE promotions, and alias/summary refreshes rate medium."""
     if not isinstance(old_bound, list) or not isinstance(new_bound, list):
         return True
-    old_bound_ids = {
-        entry.get("id")
-        for tag, entry in old_bound
-        if tag == 1 and isinstance(entry, dict) and entry.get("db_sha256") is True
-    }
-    new_bound_ids: set[Any] = set()
-    for tag, entry in new_bound:
-        if tag == 1 and isinstance(entry, dict) and entry.get("db_sha256") is True:
-            new_bound_ids.add(entry.get("id"))
-            for field in ("aliases", "matched_ids"):
-                vals = entry.get(field)
-                if isinstance(vals, list):
-                    new_bound_ids.update(vals)
-    if not old_bound_ids.issubset(new_bound_ids):
+    old_exported = _exported_advisories(old_bound)
+    new_exported = _exported_advisories(new_bound)
+    if len(old_exported) != len(old_bound) or len(new_exported) != len(new_bound):
         return True
-    if any(
-        tag == 0 or (isinstance(entry, dict) and entry.get("db_sha256") is not True)
-        for tag, entry in new_bound
-    ):
+    old_ids = [entry["id"] for entry in old_exported]
+    new_ids = [entry["id"] for entry in new_exported]
+    if len(set(old_ids)) != len(old_ids) or len(set(new_ids)) != len(new_ids):
         return True
+    old_id_set = set(old_ids)
+    for old_entry in old_exported:
+        old_id = old_entry["id"]
+        old_rank = advisory_severity_rank(old_entry)
+        successors = [
+            new_entry
+            for new_entry in new_exported
+            if new_entry["id"] == old_id
+            or (
+                new_entry["id"] not in old_id_set
+                and old_id in advisory_exported_aliases(new_entry, new_entry["id"])
+            )
+        ]
+        if not successors or max(advisory_severity_rank(e) for e in successors) < old_rank:
+            return True
     bound_texts = (
         _json_text(_semantic_value(old_bound, ("properties", key))),
         _json_text(_semantic_value(new_bound, ("properties", key))),
