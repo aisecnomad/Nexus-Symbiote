@@ -2890,15 +2890,15 @@ def _codex_env_value_shaped(name: str) -> bool:
         digits = len(segment) - letters
         if letters:
             has_letter = True
-        if letters and digits > 4:
-            return True
         if digits > _CODEX_ENV_SEG_DIGITS:
             return True
-        if len(segment) >= 10 and letters and digits:
+        if letters and digits:
             transitions = sum(
                 a.isdigit() != b.isdigit() for a, b in zip(segment, segment[1:], strict=False)
             )
-            if transitions >= 2:
+            if digits > 4 and (len(segment) >= 12 or (len(segment) >= 8 and transitions >= 2)):
+                return True
+            if len(segment) >= 12 and transitions >= 2:
                 return True
     return not has_letter
 
@@ -2939,12 +2939,21 @@ def _codex_env_references(
         ):
             return {}, 0, 0
         overrides = {_codex_stdio_override_key(k, remote_host) for k in config.get("env", {})}
-        for entry in config.get("env_vars", ()):
+        entries = list(config.get("env_vars", ()))
+        if not remote_host and any(
+            isinstance(entry, dict) and entry.get("source") == "remote" for entry in entries
+        ):
+            # Codex rejects remote-sourced env_vars on a local stdio server before applying
+            # literal overrides; still check entries for pasted secrets and record a gap.
+            suspected = sum(
+                1
+                for entry in entries
+                if _codex_env_value_shaped(entry if isinstance(entry, str) else entry["name"])
+            )
+            return {}, max(1, suspected), suspected
+        for entry in entries:
             name = entry if isinstance(entry, str) else entry["name"]
             remote_source = isinstance(entry, dict) and entry.get("source") == "remote"
-            if remote_source and not remote_host:
-                # Codex checks source declarations before applying literal overrides.
-                return {}, 0, 0
             override_key = _codex_stdio_override_key(name, remote_host)
             if override_key not in overrides and not _codex_stdio_blocks(name):
                 (remote if remote_source else local).add(name)

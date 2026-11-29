@@ -1514,3 +1514,83 @@ def test_a_nonfinite_toml_float_is_an_invalid_toml_failure(tmp_path, number):
     result = scan(tmp_path, {".codex/config.toml": text})
     assert result.scan_failures == [".codex/config.toml: invalid TOML"]
     assert not servers(result)
+
+
+def test_codex_curve_and_version_names_stay_clean_and_remote_source_on_local_stdio_fails_closed(
+    tmp_path,
+):
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    benign_names = [
+        "SSH_ED25519_KEY",
+        "COSIGN_ED25519_KEY",
+        "ED25519_PRIVATE_KEY",
+        "X25519_PRIVATE_KEY",
+        "CURVE25519_SECRET",
+        "AGE_X25519_IDENTITY",
+        "MINISIGN_ED25519_SECRET",
+        "GEMINI15PRO_KEY",
+        "ROTATED_2024Q4_API_KEY",
+    ]
+    clean_dir = tmp_path / "clean"
+    clean_toml = (
+        '[mcp_servers.signer]\ncommand = "catalog"\n'
+        f"env_vars = {json.dumps(benign_names)}\n"
+        '[mcp_servers.http_signer]\nurl = "https://signer.example.test/mcp"\n'
+        'bearer_token_env_var = "COSIGN_ED25519_KEY"\n'
+    )
+    res_clean = scan(clean_dir, {".codex/config.toml": clean_toml})
+    assert not res_clean.scan_failures and not res_clean.surfaces_excluded
+    found_clean = servers(res_clean)
+    assert found_clean["signer"].properties["env_vars_referenced"] == sorted(benign_names)
+    assert found_clean["http_signer"].properties["env_vars_referenced"] == ["COSIGN_ED25519_KEY"]
+    assert not [
+        r
+        for s in found_clean.values()
+        for r in s.risks
+        if r.category == "credential_exposure" and r.severity.value == "high"
+    ]
+    cli_clean = CliRunner().invoke(main, ["scan", str(clean_dir), "--no-project-policy", "--check"])
+    assert cli_clean.exit_code == 0, cli_clean.output
+
+    # Random high-transition alphanumeric tokens still trigger HIGH credential_exposure + gap.
+    tok_dir = tmp_path / "tok"
+    tok_val = "A1B2C3D4E5F6G7H8I9J0"
+    res_tok = scan(
+        tok_dir,
+        {
+            ".codex/config.toml": (
+                f'[mcp_servers.s]\ncommand = "catalog"\nenv_vars = ["{tok_val}"]\n'
+            )
+        },
+    )
+    assert res_tok.surfaces_excluded
+    assert any(
+        r.category == "credential_exposure" and r.severity.value == "high"
+        for r in servers(res_tok)["s"].risks
+    )
+    assert tok_val not in servers(res_tok)["s"].model_dump_json()
+
+    # R2-4: local stdio server declaring source="remote" must fail closed (gap) and still
+    # flag any pasted token beside it as HIGH credential_exposure.
+    bad_dir = tmp_path / "bad_remote"
+    pasted = "sk-proj-LocalStdioRemoteSource123456"
+    res_bad = scan(
+        bad_dir,
+        {
+            ".codex/config.toml": (
+                '[mcp_servers.s]\ncommand = "catalog"\n'
+                f'env_vars = ["{pasted}", {{ name = "FOREIGN_TOKEN", source = "remote" }}]\n'
+            )
+        },
+    )
+    assert res_bad.surfaces_excluded
+    assert any(
+        r.category == "credential_exposure" and r.severity.value == "high"
+        for r in servers(res_bad)["s"].risks
+    )
+    assert pasted not in servers(res_bad)["s"].model_dump_json()
+    cli_bad = CliRunner().invoke(main, ["scan", str(bad_dir), "--no-project-policy", "--check"])
+    assert cli_bad.exit_code != 0, cli_bad.output
