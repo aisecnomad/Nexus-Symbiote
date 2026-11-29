@@ -60,6 +60,7 @@ change them. See [collection limits](collection-limits.md).
 | [`digest`](#digest) | offline | Print the digest of an AgentBOM's bytes, its canonical digest and its run-independent content digest |
 | [`blast-radius`](#blast-radius) | offline | List agents and components associated with one component |
 | [`graph`](#graph) | offline | Write a self-contained HTML or JSON view of an inventory's associations, risk classes and exposure paths |
+| [`security-graph`](#security-graph) | offline | Correlate advisories, risks, tools, agents, credentials, and data sinks into multi-hop exposure chains |
 | [`baseline`](#baseline) | offline | Write an unsigned snapshot only if the scan gate passes |
 | [`vex`](#vex) | offline | Export schema-validated VEX findings with optional operator decisions, advisories and trace evidence |
 | [`trifecta`](#trifecta) | offline | Analyze an inventory offline for lethal trifectas, chained toxic flows and tool shadowing |
@@ -464,6 +465,13 @@ nexus-symbiote blast-radius [OPTIONS] AIBOM_PATH COMPONENT_REF
 | Option | Description |
 |---|---|
 | `--json-output` | Output as JSON |
+| `--advisories` `PATH` | Optional advisory report JSON to correlate against the blast radius. |
+| `--allow-partial-advisories` | Accept an advisory report with partial or empty coverage. |
+
+With `--advisories`, the command ranks only advisory and finding subjects in the
+requested component's reachable set. `correlated_chains_omitted` counts additional
+in-scope chains beyond the output limit. `correlation_traversal_complete` reports
+whether the correlation walk reached a depth or work limit.
 
 ### `crosswalk`
 
@@ -974,6 +982,48 @@ nexus-symbiote runtime verify-receipts [OPTIONS] RECEIPTS_PATH
 | `--require-signatures` | Fail if any receipt in the chain is unsigned. |
 | `--expected-merkle-root` `TEXT` | Fail unless the verified batch Merkle root equals this `sha256:...` digest. |
 
+### `security-graph`
+
+Correlate advisories, risks, tools, agents, credentials, and data sinks into multi-hop exposure chains.
+
+```text
+nexus-symbiote security-graph [OPTIONS] INVENTORY
+```
+
+| Option | Description |
+|---|---|
+| `--advisories` `PATH` | Optional advisory report JSON produced by `advisories` (live or `--offline-db`). |
+| `--allow-partial-advisories` | Accept an advisory report whose coverage is partial or none. |
+| `--trace-evidence` `PATH` | Optional `trace-diff` report JSON annotating reported runtime invocation status. |
+| `--trace-attestation` `PATH` | Verified Ed25519 DSSE attestation envelope for `--trace-evidence`. |
+| `--trusted-key` `PATH` | Trusted Ed25519 public key PEM for `--trace-attestation` (repeatable). |
+| `--allow-unsigned-trace-evidence` | Accept unattested `--trace-evidence` explicitly. |
+| `--format` `json\|mermaid\|markdown\|html` | Output format (default: `json`). |
+| `--max-chains` `INTEGER RANGE` | Maximum correlated exposure chains to emit (default: 500). |
+| `--fail-on-chain` | Exit non-zero if any correlated exposure chain is found. |
+| `--fail-on-kev` | Exit non-zero if any KEV-listed advisory reaches an inventory component or agent. |
+| `-o`, `--output` `PATH` | Write the report to this file instead of standard output (required for HTML). |
+
+Chains are shown by KEV, severity (an explicit `unknown` ranks below `info`), EPSS and
+chain ID; `--advisories` report chains fill the window first, so checkout content cannot
+push them out. Report records match components by exact `bom_ref`;
+`unmatched_advisory_count` counts records that name no component, and any makes
+`--fail-on-chain` and `--fail-on-kev` fail. With `--allow-partial-advisories`,
+`advisory_coverage`, a limitation and a standard-error warning record partial or empty
+coverage. Per component, advisory aliases link transitively; the chain prefers a
+primary CVE ID, then lexical order, and keeps the strongest severity, any KEV listing
+and the highest EPSS score. `chains_omitted` counts chains beyond `--max-chains` or
+16 MiB of HTML-escaped chain JSON, which also bounds Markdown and HTML; the first chain
+is always kept, and `omitted_chain_ids` lists up to 64 omitted IDs in selection order.
+`traversal_complete` is false when the walk (eight hops per direction, 4,096 edges per
+subject, 100,000 per report) or displayed path reaches a limit; agents, sinks, paths
+and severity may then be incomplete, but the KEV count includes every KEV advisory.
+Runtime status includes intermediate components on the displayed path. Each chain lists
+at most 64 entries or 4,096 characters of agents, credential names, sinks, egress
+domains and workload identities, sorted; `*_omitted` fields count the rest, and
+severity, runtime status and summaries use the complete sets. Summary subject names,
+locators and edge conditions over 200 characters are shortened to 199 and `…`.
+
 ### `scan`
 
 Scan a project and generate an AIBOM.
@@ -986,7 +1036,7 @@ nexus-symbiote scan [OPTIONS] [PROJECT_PATH]
 |---|---|
 | `-o`, `--output` `PATH` | Output file path (default: standard output) |
 | `-f`, `--format` `json\|cyclonedx\|spdx\|sarif` | Output format. Defaults to json unless the accepted policy sets a format. |
-| `--scanner` `TEXT` | Collector to run, once each: mcp, model, prompt, rag, registry, a2a, ide_agents, shadowscan. Defaults to all unless the accepted policy selects collectors. A collector left out makes coverage partial. (repeatable) |
+| `--scanner` `TEXT` | Collector to run, once each: mcp, model, prompt, rag, registry, a2a, ide_agents, shadowscan, source. Defaults to all unless the accepted policy selects collectors. A collector left out makes coverage partial. (repeatable) |
 | `--report-only` | Emit findings and collection failures without a CI failure. With `--check`, unverified discovery evidence and a failed producer check still exit 1. |
 | `--check` | Collect and apply the scan gate without writing an inventory. Cannot be combined with `-o`. |
 | `--signature-policy` `PATH` | Explicit operator signer policy JSON |
