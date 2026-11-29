@@ -81,6 +81,9 @@ _PY_STORES = frozenset(
 )
 # The suffix of a name's items: what methods and item or attribute stores put into it.
 _ITEMS = "[]"
+# Builtins whose text is made of numbers whatever they read, and ``range`` and ``enumerate``
+# count what they iterate; a scope that binds the name reads it as any other call.
+_PY_NUMBERS = frozenset({"len", "int", "float", "bool", "range", "enumerate"})
 # Distinctive on any receiver, such as a Path parameter.
 _FS_WRITE = frozenset(
     {"write_text", "write_bytes", "makedirs", "mkdir", "copyfile", "copytree", "touch"}
@@ -809,7 +812,6 @@ class PythonScopes:
         if node in self._statements:
             return self._statements[node]
         names: dict[tuple[str, _Scope], bool] = {}
-        measured: set[tuple[str, _Scope]] = set()  # Names the builtin ``len()`` reads.
         operands: set[ast.AST] = set()
         runs: list[list[str]] = [[]]
         quote = ""  # The quote the text so far leaves open.
@@ -835,7 +837,7 @@ class PythonScopes:
                 if isinstance(part.func, ast.Attribute):
                     read = (*part.args, *part.keywords)
                 for argument in read:
-                    for name in self._names(argument, where, measured):
+                    for name in self._names(argument, where):
                         names[name, where] = names.get((name, where), False) or not quote
             if isinstance(part, ast.Constant):
                 text = part.value if isinstance(part.value, str) else "?"
@@ -854,7 +856,7 @@ class PythonScopes:
                     elif delimiter in {"--", "/*", "'", '"'}:
                         quote = delimiter
             elif isinstance(part, ast.Name | ast.FormattedValue):
-                for name in self._names(part, where, measured):
+                for name in self._names(part, where):
                     names[name, where] = names.get((name, where), False) or not quote
                 runs[-1].append("?")
             elif isinstance(part, ast.JoinedStr):
@@ -863,7 +865,7 @@ class PythonScopes:
                 operands.update((part.left, part.right))
                 pending += [(part.right, where), (part.left, where)]
             elif isinstance(part, ast.BinOp) and isinstance(part.op, ast.Mod):
-                for name in self._names(part.right, where, measured):
+                for name in self._names(part.right, where):
                     names[name, where] = True
                 pending.append((part.left, where))
             elif isinstance(
@@ -884,9 +886,13 @@ class PythonScopes:
                     # The lookup key only selects an entry. Its default can become the statement.
                     pending.extend([None, (part.args[1], where), None])
                 for argument in arguments:
-                    for name in self._names(argument, where, measured):
+                    for name in self._names(argument, where):
                         names[name, where] = True
-                pending.append((part.func.value, where))
+                reads = [(part.func.value, where)]
+                listed = part.args[0] if part.func.attr == "join" and part.args else None
+                if isinstance(listed, ast.List | ast.Tuple):  # Its items, the separator between.
+                    reads = [r for item in listed.elts for r in (reads[0], (item, where))][1:]
+                pending.extend(reversed(reads))
             elif isinstance(part, ast.AugAssign):
                 pending += [(part.value, where), (part.target, where)]
             elif isinstance(part, ast.For | ast.AsyncFor | ast.comprehension):
@@ -906,22 +912,17 @@ class PythonScopes:
                 operands.update(queued[0] for queued in pending[start:] if queued and queued[0])
         rank = max(_SQL_RANK[_sql_effect("".join(run))] for run in runs)
         keys: list[tuple[_Key, bool]] = []
-        for name, where in [*names, *(read for read in measured if read not in names)]:
-            ranked = names.get((name, where), False)
+        for (name, where), ranked in names.items():
             for owner in self.lookup(where, name)[0]:
                 keys.append(((owner, name), ranked))
-                # A length is a number, whatever was put into the container.
-                if (name, where) in names and (owner, name + _ITEMS) in self.bindings:
+                if (owner, name + _ITEMS) in self.bindings:
                     keys.append(((owner, name + _ITEMS), ranked))
         self._statements[node] = rank, keys
         return rank, keys
 
-    def _names(self, node: ast.AST, scope: _Scope, measured: set[tuple[str, _Scope]]) -> set[str]:
-        """``_names_in``, with each name only the builtin ``len()`` reads added to ``measured``."""
-        lengths: set[str] | None = None if self.lookup(scope, "len")[0] else set()
-        found = _names_in(node, lengths)
-        measured.update((name, scope) for name in lengths or ())
-        return found
+    def _names(self, node: ast.AST, scope: _Scope) -> set[str]:
+        """``_names_in``, with the numeric builtins that ``scope`` reads as builtins."""
+        return _names_in(node, frozenset(n for n in _PY_NUMBERS if not self.lookup(scope, n)[0]))
 
     def _wrapped(self, call: ast.Call, scope: _Scope) -> ast.AST | None:
         """The statement passed to a call that returns its text, such as SQLAlchemy's
@@ -980,24 +981,61 @@ def _chain_through(node: ast.AST) -> tuple[str, bool] | None:
     return None
 
 
-def _names_in(node: ast.AST, lengths: set[str] | None = None) -> set[str]:
+def _names_in(node: ast.AST, builtins: frozenset[str] = frozenset()) -> set[str]:
     """The names a value put into a statement may take its text from: every name in it but
-    the item it selects with, as ``field`` in ``ALLOWED[field]``, and a condition that only
-    chooses between values. With ``lengths``, a name ``len()`` reads is added there instead."""
+    the item it selects with, as ``field`` in ``ALLOWED[field]``, a condition that only
+    chooses between values, and a call of ``builtins``, as ``len(q)``. A comprehension's text
+    is its item's, and an iterable's only through a target the item reads that is not an
+    index. A name the value itself binds may rebind a builtin."""
+    walked = list(ast.walk(node))
+    builtins -= {p.id for p in walked if isinstance(p, ast.Name) and isinstance(p.ctx, ast.Store)}
+    builtins -= {p.arg for p in walked if isinstance(p, ast.arg)}
+    made: dict[ast.AST, set[str]] = {}
+    for part in reversed(walked):  # Breadth first, so each comprehension after those in it.
+        if isinstance(part, _PY_COMPREHENSIONS):
+            items = [part.key, part.value] if isinstance(part, ast.DictComp) else [part.elt]
+            read = set().union(*(_read_names(item, made, builtins) for item in items))
+            for generator in reversed(part.generators):
+                targets = _targets(generator.target)
+                if read & (targets - _counted(generator, builtins)):
+                    read |= _read_names(generator.iter, made, builtins)
+                read -= targets
+            made[part] = read
+    return _read_names(node, made, builtins)
+
+
+def _targets(*nodes: ast.AST) -> set[str]:
+    return {p.id for node in nodes for p in ast.walk(node) if isinstance(p, ast.Name)}
+
+
+def _counted(generator: ast.comprehension, builtins: frozenset[str]) -> set[str]:
+    """The targets of ``generator`` that a builtin ``range()`` or ``enumerate()`` only counts:
+    ``i`` in ``for i, i2 in enumerate(q)``, and not when another item rebinds it."""
+    call, target = generator.iter, generator.target
+    name = call.func.id if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) else ""
+    if name == "range" and name in builtins:
+        return _targets(target)
+    items = target.elts if isinstance(target, ast.Tuple | ast.List) else []
+    if name == "enumerate" and name in builtins and items and isinstance(items[0], ast.Name):
+        return {items[0].id} - _targets(*items[1:])
+    return set()
+
+
+def _read_names(node: ast.AST, made: dict[ast.AST, set[str]], builtins: frozenset[str]) -> set[str]:
     names: set[str] = set()
     pending = [node]
     while pending:
         part = pending.pop()
         if isinstance(part, ast.Name):
             names.add(part.id)
+        elif part in made:
+            names |= made[part]
         elif (
-            lengths is not None
-            and isinstance(part, ast.Call)
+            isinstance(part, ast.Call)
             and isinstance(part.func, ast.Name)
-            and part.func.id == "len"
+            and part.func.id in builtins - {"enumerate"}  # Its items hold what it iterates.
         ):
-            for argument in part.args:
-                lengths.update(_names_in(argument))
+            continue
         elif isinstance(part, ast.Subscript):
             pending.append(part.value)
         elif isinstance(part, ast.IfExp):
@@ -1809,6 +1847,11 @@ def _ts_uses(node: Node, parameters: set[str], *, assume: bool = True) -> bool:
         if current.type in {"identifier", "shorthand_property_identifier"}:
             if _ts_text(current) in parameters:
                 return True
+        elif _ts_number(current) in parameters:
+            continue
+        elif (mapped := _ts_mapped(current, parameters)) is not None:
+            stack.append(mapped[1])
+            continue
         elif current.type == "member_expression":
             obj = current.child_by_field_name("object")
             if obj is not None and not _ts_filled_length(current, parameters):
@@ -1816,6 +1859,51 @@ def _ts_uses(node: Node, parameters: set[str], *, assume: bool = True) -> bool:
             continue
         stack.extend(current.named_children)
     return False
+
+
+def _ts_number(node: Node) -> str | None:
+    """The key of a value that is a number or a boolean whatever it reads: a unary operator, or
+    a call of ``Number``, ``parseInt`` or ``parseFloat``, which counts only as the global."""
+    if node.type == "unary_expression":
+        return _TS_NUMBER
+    callee = node.child_by_field_name("function") if node.type == "call_expression" else None
+    if callee is not None and callee.type == "identifier" and _ts_source(callee) in _TS_NUMBERS:
+        return _TS_NUMBER + _ts_source(callee)
+    return None
+
+
+def _ts_mapped(node: Node, tainted: set[str] | None) -> tuple[Node, Node] | None:
+    """The receiver and callback body of ``a.map(cb)`` or ``a.flatMap(cb)`` when ``cb`` reads
+    no parameter but the index, so the result is what it returns whatever ``a`` holds. With
+    ``tainted``, only for an ``a`` it marks as an array."""
+    callee = node.child_by_field_name("function") if node.type == "call_expression" else None
+    receiver = callee.child_by_field_name("object") if callee is not None else None
+    arguments = node.child_by_field_name("arguments")
+    given = arguments.named_children if arguments is not None else []
+    if callee is None or receiver is None or receiver.type != "identifier" or len(given) != 1:
+        return None  # A second argument is the callback's ``this``.
+    body = given[0].child_by_field_name("body") if given[0].type in _TS_CALLBACKS else None
+    if body is None or _ts_property(callee) not in {"map", "flatMap"}:
+        return None
+    if tainted is not None and _TS_ARRAY + _ts_text(receiver) not in tainted:
+        return None
+    unread = not _ts_uses(body, _ts_callback(given[0], 1) | {"arguments"})
+    return (receiver, body) if unread else None
+
+
+def _ts_callback(callback: Node, index: int) -> set[str]:
+    """The names a callback's parameters bind, but the one at ``index`` when it is a plain name
+    no other parameter binds and no ``this`` parameter comes first."""
+    names = _ts_parameters(callback)
+    formal = callback.child_by_field_name("parameters")
+    given = [p for p in formal.named_children if p.type != "comment"] if formal else []
+    patterns = [p.child_by_field_name("pattern") or p for p in given]
+    if not 0 <= index < len(given) or any(p.type == "this" for p in patterns):
+        return names
+    if patterns[index].type != "identifier" or given[index].child_by_field_name("value"):
+        return names  # A default or a pattern, as ``(_, [i])``, is not the index itself.
+    others = {n for i, p in enumerate(patterns) if i != index for n in _ts_bound_names(p)}
+    return names - ({_ts_text(patterns[index])} - others)
 
 
 def _ts_filled_length(node: Node, tainted: set[str]) -> bool:
@@ -1878,10 +1966,13 @@ def _ts_env_name(node: Node, bindings: _View) -> str | None:
     return _ts_property(node) or None
 
 
-def _ts_tainted(handler: Node, tainted: set[str], skip: frozenset[int]) -> bool:
+def _ts_tainted(handler: Node, tainted: set[str], skip: frozenset[int], bindings: _View) -> bool:
     """Add to ``tainted`` each name bound from a parameter anywhere in the body, so that SQL
     built from it is caller-supplied; False past the node bound."""
     stack = [(handler, -1, -1)]
+    given = _ts_parameters(handler)
+    misused: set[str] = set()  # Numeric globals spelled other than as a call's callee.
+    mapped: dict[int, str] = {}  # The receiver of each ``map`` whose callback reads no item.
     visited = 0
     # Each flow and read, with the innermost count around it (-1 for none).
     flows: list[tuple[Node, int]] = []
@@ -1898,11 +1989,17 @@ def _ts_tainted(handler: Node, tainted: set[str], skip: frozenset[int]) -> bool:
             return False
         if node.type.endswith("_statement") or node.type in _TS_DECLARED:
             statement = node.id
-        if (receiver := _ts_counted(node)) is not None:
+        if (found := _ts_mapped(node, None)) is not None:
+            mapped[found[0].id] = _TS_ARRAY + _ts_text(found[0])
+        if (receiver := _ts_counted(node) or _ts_number(node) or mapped.get(node.id)) is not None:
             counts[node.id] = around, (statement, receiver)
             around = node.id
-        if node.type in _TS_FUNCTIONS:
+        if node.type in _TS_FUNCTIONS and node.id != handler.id:
             rebound |= _ts_parameters(node)
+        if node.type in _TS_SPELLED and _ts_source(node) in _TS_NUMBERS:
+            callee = node.parent.child_by_field_name("function") if node.parent else None
+            if callee is None or callee.id != node.id:
+                misused.add(_ts_source(node))
         if node.type in _TS_READS:
             name = _ts_text(node)
             reads.setdefault(name, []).append((around, node.start_byte))
@@ -1916,7 +2013,12 @@ def _ts_tainted(handler: Node, tainted: set[str], skip: frozenset[int]) -> bool:
         stack.extend(
             (child, around, statement) for child in node.named_children if child.id not in skip
         )
-    arrays = _ts_arrays(flows, rebound)
+    arrays = _ts_arrays(flows, assigned := set[str]()) - rebound - given
+    # A coercion counts where nothing in the handler rebinds it, and an index on an array or a
+    # parameter nothing rebinds, which JSON makes an array or a value without ``forEach``.
+    marks = {_TS_NUMBER} | {_TS_NUMBER + n for n in _TS_NUMBERS - misused if bindings.is_global(n)}
+    marks |= {_TS_ARRAY + name for name in arrays | (given - rebound - assigned)}
+    tainted |= marks
     # Only an array's ``push`` returns a number. A statement that also reads the array
     # otherwise, as ``(c.push(v), c.join())``, reads what the push stores, which source order
     # binds only after it. Reads inside any other push go to the count around it.
@@ -1925,7 +2027,7 @@ def _ts_tainted(handler: Node, tainted: set[str], skip: frozenset[int]) -> bool:
         calls[key] = calls.get(key, 0) + 1
     kept = {-1: -1}
     for count, (outer, key) in counts.items():
-        honored = key[1] in arrays and spelled.get(key) == calls[key]
+        honored = key[1] in marks or (key[1] in arrays and spelled.get(key) == calls[key])
         kept[count] = count if honored else kept[outer]
     flows = [(node, kept[around]) for node, around in flows]
     reads = {name: [(kept[a], at) for a, at in found] for name, found in reads.items()}
@@ -1960,8 +2062,9 @@ def _ts_arrays(flows: list[tuple[Node, int]], rebound: set[str]) -> set[str]:
         if fields is None:
             continue
         target, value = (node.child_by_field_name(field) for field in fields)
-        if target is None or (target.type == "subscript_expression" and not _ts_property(target)):
-            continue  # An item stored into the array. A named member can replace ``push``.
+        item = target is not None and target.type == "subscript_expression"
+        if target is None or (item and "\\" not in _ts_source(target) and not _ts_property(target)):
+            continue  # An item stored. A named member, or a key an escape spells, can be ``push``.
         value = _ts_unwrap(value)
         if (
             node.type in {"variable_declarator", "assignment_expression"}
@@ -1984,6 +2087,13 @@ _TS_FLOWS = {
     "for_in_statement": ("left", "right"),
 }
 _TS_CALLBACKS = frozenset({"arrow_function", "function_expression", "function"})
+# Array methods that give their callback an item's index, by the index's position.
+_TS_INDEXED = dict.fromkeys(["map", "flatMap", "forEach", "filter", "some", "every", "find"], 1)
+_TS_INDEXED |= {"findIndex": 1, "reduce": 2, "reduceRight": 2}
+_TS_NUMBERS = frozenset({"Number", "parseInt", "parseFloat"})
+_TS_SPELLED = frozenset({*_TS_READS, "shorthand_property_identifier_pattern"})
+# Marks in a tainted set: a value that is a number, and a name whose callbacks get an index.
+_TS_NUMBER, _TS_ARRAY = "\x00number:", "\x00array:"
 # Methods that store their arguments into the receiver, by the first argument they store.
 _TS_STORES = {"push": 0, "unshift": 0, "splice": 2, "set": 0, "add": 0, "fill": 0}
 # Marks a tainted name that only such methods filled, so its ``length`` stays a number.
@@ -2007,7 +2117,7 @@ def _ts_taint(
     marked = sorted(read for name in tainted for read in reads.pop(name, ()))
     measured: dict[str, list[tuple[int, int]]] = {}
     for node, around in sorted(flows, key=lambda flow: flow[0].start_byte):
-        for bound, source, stores in _ts_flows(node):
+        for bound, source, stores in _ts_flows(node, tainted):
             if source is None:
                 continue
             at = bisect.bisect_left(marked, (around, source.start_byte))
@@ -2029,7 +2139,7 @@ def _ts_taint(
                     bisect.insort(marked, read)
 
 
-def _ts_flows(node: Node) -> list[tuple[Iterable[str], Node | None, bool]]:
+def _ts_flows(node: Node, tainted: set[str]) -> list[tuple[Iterable[str], Node | None, bool]]:
     """Where a value flows into names, and whether it is stored into a container: a
     declaration, an assignment, a ``for ... in`` or ``for ... of`` target, the parameters of a
     callback given to a method of the value, an argument of a method such as ``push`` stored
@@ -2051,8 +2161,11 @@ def _ts_flows(node: Node) -> list[tuple[Iterable[str], Node | None, bool]]:
     if callee is None or callee.type != "member_expression" or arguments is None:
         return []
     receiver = callee.child_by_field_name("object")
+    array = receiver is not None and receiver.type == "identifier"
+    array = array and _TS_ARRAY + _ts_text(receiver) in tainted
+    index = _TS_INDEXED.get(_ts_property(callee), -1) if array else -1
     flows: list[tuple[Iterable[str], Node | None, bool]] = [
-        (_ts_parameters(callback), receiver, False)
+        (_ts_callback(callback, index), receiver, False)
         for callback in arguments.named_children
         if callback.type in _TS_CALLBACKS
     ]
@@ -2141,7 +2254,7 @@ def _observe_typescript(
     parameters = frozenset(_ts_parameters(handler))
     imports = names.handler(handler, skip)
     tainted = set(parameters)
-    if not _ts_tainted(handler, tainted, skip):
+    if not _ts_tainted(handler, tainted, skip, imports):
         return None
     stack = [handler]
     visited = 0
@@ -2325,12 +2438,16 @@ def _ts_statement(
     past ``_MAX_USE_NODES`` nodes, assume the worst."""
     supplied, budget = False, _MAX_USE_NODES * 4
     runs: list[list[str]] = [[]]
-    pending: list[Node | None] = [node]
+    pending: list[Node | str | None] = [node]
+    joiner = ""  # The separator of an array literal ``join`` is called on, read next.
     while pending:
+        part = pending.pop()
+        if isinstance(part, str):
+            runs[-1].append(part)
+            continue
         budget -= 1
         if budget < 0:
             return True, 2
-        part = pending.pop()
         kind = part.type if part is not None else ""
         if part is None:
             runs.append([])
@@ -2385,7 +2502,10 @@ def _ts_statement(
             elif _ts_is_global_string(callee, bindings):
                 if arguments is not None:
                     pending.extend(arguments.named_children[:1])
+            elif (mapped := _ts_mapped(part, tainted)) is not None:
+                pending.append(mapped[1])
             elif callee is not None and callee.type == "member_expression":
+                receiver = callee.child_by_field_name("object")
                 if arguments is not None:
                     method = _ts_property(callee)
                     if method in {"join", "concat"}:
@@ -2394,7 +2514,10 @@ def _ts_statement(
                         supplied = supplied or any(
                             _ts_uses(arg, tainted) for arg in arguments.named_children[1:2]
                         )
-                pending.append(callee.child_by_field_name("object"))
+                    if method == "join" and receiver is not None and receiver.type == "array":
+                        text = [_ts_literal_text(arg) for arg in arguments.named_children[:1]]
+                        joiner = "," if not text else "?" if text[0] is None else text[0]
+                pending.append(receiver)
             else:
                 runs[-1].append("?")
         elif kind == "ternary_expression":
@@ -2404,7 +2527,9 @@ def _ts_statement(
             supplied = supplied or any(
                 _ts_operand(item, tainted, bindings) for item in part.named_children
             )
-            pending.extend(reversed(part.named_children))
+            items = [read for item in part.named_children for read in (joiner, item)][1:]
+            pending.extend(reversed(items if joiner else part.named_children))
+            joiner = ""
         elif kind == "object":
             for pair in part.named_children:
                 key = _ts_key(pair.child_by_field_name("key"))
@@ -2463,6 +2588,8 @@ def _ts_operand(node: Node | None, tainted: set[str], bindings: _View) -> bool:
             )
             if _ts_is_global_string(callee, bindings):
                 pending += arguments.named_children[:1] if arguments is not None else []
+                continue
+            if _ts_number(part) in tainted:
                 continue
             if callee is not None and callee.type == "member_expression":
                 pending.append(callee.child_by_field_name("object"))

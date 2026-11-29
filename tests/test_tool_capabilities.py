@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import sys
 import types
 from dataclasses import replace
@@ -3726,3 +3727,381 @@ def test_a_query_config_key_written_with_an_escape_is_unclassified(tmp_path: Pat
     handler = r"async ({ q }) => pool.query({ 'te\x78t': `SELECT * FROM t WHERE a = '${q}'` })"
     tool, gaps = _ts_scan(tmp_path, handler, _PG)
     assert tool.capabilities is None and len(gaps) == 1, gaps
+
+
+# ---- A number is not caller text: placeholders numbered by a length, an index or a coercion ----
+
+_PY_DB = "import sqlite3\nconn = sqlite3.connect('app.db')\n"
+_IN = "    return conn.execute(f'DELETE FROM rows WHERE id IN ({ph})', ids)\n"
+
+
+@pytest.mark.parametrize(
+    ("header", "body", "raw"),
+    [
+        ("", "    ph = ','.join(['?'] * len(ids))\n" + _IN, False),
+        ("", "    ph = ','.join('?' for _ in ids)\n" + _IN, False),
+        ("", "    ph = ','.join(['?' for _ in ids])\n" + _IN, False),
+        ("", "    ph = ','.join('?' * len(ids))\n" + _IN, False),
+        ("", "    ph = ','.join('?' for row in ids for _ in row)\n" + _IN, False),
+        ("", "    ph = ','.join(f'${i + 1}' for i in range(len(ids)))\n" + _IN, False),
+        ("", "    ph = ','.join(f'${i + 1}' for i, _ in enumerate(ids))\n" + _IN, False),
+        ("", "    ph = ','.join(str(x) for x in range(n))\n" + _IN, False),
+        ("", "    return conn.execute('DELETE FROM rows LIMIT ' + str(int(n)))\n", False),
+        (
+            "",
+            "    return conn.execute(f'DELETE FROM rows WHERE a > {float(n)} {bool(q)}')\n",
+            False,
+        ),
+        ("", "    return conn.execute('DELETE FROM rows LIMIT %d' % len(q))\n", False),
+        ("", "    return conn.execute('DELETE FROM rows LIMIT {}'.format(int(n)))\n", False),
+        # Caller text, also where it looks like a number.
+        ("", "    ph = ','.join(str(i) for i in ids)\n" + _IN, True),
+        ("", "    ph = ','.join(x for row in ids for x in row)\n" + _IN, True),
+        ("", "    ph = ','.join({k: '?' for k in ids})\n" + _IN, True),
+        ("", "    ph = ','.join(ids[i] for i in range(len(ids)))\n" + _IN, True),
+        ("", "    ph = ','.join(q for _ in range(3))\n" + _IN, True),
+        ("", "    ph = ','.join(v for _, v in enumerate(ids))\n" + _IN, True),
+        ("", "    ph = ','.join(i for i, i in enumerate(ids))\n" + _IN, True),
+        ("", "    ph = ','.join(str(p) for p in enumerate(ids))\n" + _IN, True),
+        ("", "    ph = ','.join(len(q) for len in [str])\n" + _IN, True),
+        ("", "    ph = ','.join(s for x in ids if (s := x))\n" + _IN, True),
+        ("", "    return conn.execute('DELETE FROM rows WHERE a = ' + str(q))\n", True),
+        ("", "    return conn.execute(f'DELETE FROM rows LIMIT {int(q)} {q}')\n", True),
+        ("", "    int(q)\n    return conn.execute('DELETE FROM rows WHERE ' + q)\n", True),
+        (
+            "",
+            "    return conn.execute(f'DELETE FROM rows WHERE {(lambda int: int(q))(str)}')\n",
+            True,
+        ),
+        ("", "    return conn.execute(f'DELETE FROM rows WHERE {(int := str)} {int(q)}')\n", True),
+        ("", "    len = repr\n    return conn.execute(f'DELETE FROM rows WHERE {len(q)}')\n", True),
+        ("int = str\n", "    return conn.execute(f'DELETE FROM rows WHERE {int(q)}')\n", True),
+        (
+            "from helpers import len\n",
+            "    return conn.execute(f'DELETE FROM rows {len(q)}')\n",
+            True,
+        ),
+        (
+            "from helpers import range\n",
+            "    ph = ','.join(str(x) for x in range(q))\n" + _IN,
+            True,
+        ),
+        (
+            "from h import enumerate\n",
+            "    ph = ','.join(i for i, _ in enumerate(q))\n" + _IN,
+            True,
+        ),
+    ],
+)
+def test_a_python_number_is_not_a_caller_supplied_statement(
+    header: str, body: str, raw: bool
+) -> None:
+    found = _classify(_PY_DB + header + "def tool(ids, q, n):\n" + body)
+    assert set(found.capabilities) == _DELETES and _raw(found) is raw, body
+
+
+_TS_IN = "return pool.query(`DELETE FROM rows WHERE id IN (${ph})`, ids);"
+
+
+@pytest.mark.parametrize(
+    ("header", "handler", "raw"),
+    [
+        (
+            "",
+            "({ ids }) => pool.query(`DELETE FROM rows WHERE id IN "
+            "(${ids.map((_, i) => `$${i + 1}`).join(',')})`, ids)",
+            False,
+        ),
+        (
+            "",
+            "({ ids }) => { const ph = ids.map((_, i) => `$${i + 1}`).join(', '); " + _TS_IN + " }",
+            False,
+        ),
+        ("", "(ids) => { const ph = ids.map(() => '?').join(','); " + _TS_IN + " }", False),
+        (
+            "",
+            "(ids) => { const ph = ids.map(function (_, i) { return `$${i + 1}`; }).join(); "
+            + _TS_IN
+            + " }",
+            False,
+        ),
+        (
+            "",
+            "(ids) => pool.query('DELETE FROM rows WHERE id IN (' + "
+            "ids.map((_, i) => '$' + (i + 1)).join(',') + ')', ids)",
+            False,
+        ),
+        (
+            "",
+            "(ids) => { const ph = []; ids.forEach((id, i) => ph.push(`$${i + 1}`)); "
+            "return pool.query(`DELETE FROM rows WHERE id IN (${ph.join(',')})`, ids); }",
+            False,
+        ),
+        (
+            "",
+            "(ids) => { const ph = []; ids.forEach(function (id, i) { ph.push('$' + (i + 1)); }); "
+            "return pool.query(`DELETE FROM rows WHERE id IN (${ph.join(',')})`, ids); }",
+            False,
+        ),
+        ("", "({ n }) => pool.query('DELETE FROM rows LIMIT ' + Number(n))", False),
+        (
+            "",
+            "({ n }) => { const lim = parseInt(n, 10); "
+            "return pool.query(`DELETE FROM rows LIMIT ${lim}`); }",
+            False,
+        ),
+        (
+            "",
+            "({ n }) => pool.query(`DELETE FROM rows WHERE a > ${parseFloat(n)} ${+n} ${-n}`)",
+            False,
+        ),
+        ("", "({ n }) => pool.query(`DELETE FROM rows WHERE t = '${typeof n}' AND ${!n}`)", False),
+        ("", "({ n }) => pool.query('DELETE FROM rows LIMIT ' + Number(n).toString())", False),
+        # An item, an index that is not one, or a coercion rebound, is still caller text.
+        ("", "(ids) => pool.query(`DELETE FROM rows WHERE ${ids.map((v) => v).join(',')}`)", True),
+        ("", "(ids) => { const ph = ids.map((v) => `'${v}'`).join(','); " + _TS_IN + " }", True),
+        ("", "(ids) => { const ph = ids.map((i) => `${i}`).join(','); " + _TS_IN + " }", True),
+        ("", "(ids) => { const ph = ids.map((_, i, a) => a[i]).join(','); " + _TS_IN + " }", True),
+        (
+            "",
+            "(ids) => { const ph = ids.map(function () { return arguments[0]; }).join(); "
+            + _TS_IN
+            + " }",
+            True,
+        ),
+        (
+            "",
+            "({ ids, q }) => { const ph = ids.map(function () { return this; }, q).join(); "
+            + _TS_IN
+            + " }",
+            True,
+        ),
+        ("", "({ ids, q }) => { const ph = ids.map(() => q).join(','); " + _TS_IN + " }", True),
+        (
+            "",
+            "({ ids, q }) => pool.query("
+            "`DELETE FROM rows WHERE ${ids.map(function () { return this; }, q).join()}`)",
+            True,
+        ),
+        (
+            "",
+            "(ids) => { const ph = ids.map(function (this: any, v) { return `${v}`; }).join(); "
+            + _TS_IN
+            + " }",
+            True,
+        ),
+        (
+            "",
+            "({ ids, q }) => pool.query(`DELETE FROM rows WHERE ${ids.map((_, i = q) => i).join()}`)",
+            True,
+        ),
+        ("", "(ids) => { const ph = ids.map((v, i, i) => i).join(','); " + _TS_IN + " }", True),
+        (
+            "",
+            "(ids) => { const ph = []; ids.forEach((i, v) => ph.push(i)); "
+            "return pool.query(`DELETE FROM rows WHERE id IN (${ph.join(',')})`, ids); }",
+            True,
+        ),
+        (
+            "",
+            "(ids) => { const ph = []; ids.forEach(function (this: any, v, i) { ph.push(v); }); "
+            "return pool.query(`DELETE FROM rows WHERE id IN (${ph.join(',')})`, ids); }",
+            True,
+        ),
+        (
+            "",
+            "({ q }) => { const m = new Map(Object.entries(q)); const ph = []; "
+            "m.forEach((v, k) => ph.push(k)); return pool.query(`DELETE FROM rows WHERE ${ph.join()}`); }",
+            True,
+        ),
+        (
+            "",
+            "({ ids }) => { ids = new Map(Object.entries(ids)); const ph = []; "
+            "ids.forEach((v, k) => ph.push(k)); return pool.query(`DELETE FROM rows WHERE ${ph}`); }",
+            True,
+        ),
+        (
+            "",
+            "({ ids, q }) => { const ph = []; const f = (ids) => ids.forEach((v, k) => ph.push(k)); "
+            "f(q); return pool.query(`DELETE FROM rows WHERE ${ph.join()}`); }",
+            True,
+        ),
+        (
+            "",
+            "({ q }) => { const ph = Object.keys(q).map((k, i) => k).join(); "
+            "return pool.query(`DELETE FROM rows WHERE ${ph}`); }",
+            True,
+        ),
+        (
+            "",
+            "(ids) => pool.query(`DELETE FROM rows WHERE ${ids.reduce((a, i) => a + i, '')}`)",
+            True,
+        ),
+        (
+            "",
+            "(ids) => pool.query(`DELETE FROM rows WHERE id IN "
+            "(${ids.filter(Boolean).map((_, i) => `$${i + 1}`).join()})`, ids)",
+            True,
+        ),
+        ("", "({ n, Number }) => pool.query('DELETE FROM rows LIMIT ' + Number(n))", True),
+        (
+            "",
+            "(n) => { if (n) { const { Number } = lib; "
+            "return pool.query('DELETE FROM rows LIMIT ' + Number(n)); } }",
+            True,
+        ),
+        (
+            "",
+            "(n) => { function Number(x) { return x; } "
+            "return pool.query('DELETE FROM rows LIMIT ' + Number(n)); }",
+            True,
+        ),
+        (
+            "",
+            "(n) => { parseInt = String; return pool.query('DELETE FROM rows LIMIT ' + parseInt(n)); }",
+            True,
+        ),
+        (
+            "",
+            "(n) => [String].map((Number) => pool.query('DELETE FROM rows LIMIT ' + Number(n)))",
+            True,
+        ),
+        (
+            "function Number(x: any) { return x; }\n",
+            "(n) => pool.query('DELETE FROM rows LIMIT ' + Number(n))",
+            True,
+        ),
+        (
+            "const parseFloat = (x: any) => x;\n",
+            "(n) => pool.query(`DELETE FROM rows LIMIT ${parseFloat(n)}`)",
+            True,
+        ),
+        ("", "({ n, q }) => pool.query(`DELETE FROM rows LIMIT ${Number(n)} ${q}`)", True),
+        ("", "(n) => pool.query('DELETE FROM rows LIMIT ' + globalThis.Number(n))", True),
+        ("", "(n) => pool.query(`DELETE FROM rows LIMIT ${Math.floor(n)} ${n | 0}`)", True),
+        ("", "(q) => pool.query(`DELETE FROM rows LIMIT ${q.length}`)", True),
+        ("", "(q) => pool.query('DELETE FROM rows WHERE a = ' + String(q))", True),
+        ("", "(ids) => pool.query('DELETE FROM rows WHERE id IN (' + ids.join(',') + ')')", True),
+    ],
+)
+def test_a_typescript_number_is_not_a_caller_supplied_statement(
+    tmp_path: Path, header: str, handler: str, raw: bool
+) -> None:
+    tool, gaps = _ts_scan(tmp_path, handler, _PG + header)
+    assert not gaps and _caps(tool) == _DELETES and _raw(tool) is raw, (handler, gaps)
+
+
+_FOREACH_PLACEHOLDERS = (
+    'server.tool("t", {}, async ({ ids }) => { const ph = []; '
+    "ids.forEach((id, i) => ph.push(`$${i + 1}`)); "
+    "return pool.query(`DELETE FROM rows WHERE id IN (${ph.join(',')})`, ids); });\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        (
+            "import sqlite3\nfrom mcp.server.fastmcp import FastMCP\nmcp = FastMCP('d')\n"
+            "conn = sqlite3.connect('app.db')\n\n@mcp.tool()\n"
+            "def delete_rows(ids: list[int]) -> int:\n    ph = ','.join(['?'] * len(ids))\n"
+            "    return conn.execute(f'DELETE FROM rows WHERE id IN ({ph})', ids).rowcount\n",
+            "server.py",
+        ),
+        (
+            IMPORT + _PG + SERVER + _FOREACH_PLACEHOLDERS,
+            "src/server.ts",
+        ),
+    ],
+)
+def test_the_in_list_placeholder_idiom_passes_a_high_gate(
+    tmp_path: Path, source: str, name: str
+) -> None:
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source)
+    bom = tmp_path / "bom.json"
+    runner = CliRunner()
+    scanned = runner.invoke(main, ["scan", "--no-project-policy", str(tmp_path), "-o", str(bom)])
+    assert scanned.exit_code == 0, scanned.output
+    (tool,) = [c for c in json.loads(bom.read_text())["components"] if c.get("capabilities")]
+    assert set(tool["capabilities"]["capabilities"]) == {"write", "destructive"}, tool
+    gated = runner.invoke(
+        main, ["--detailed-exit-codes", "risk", "--fail-on-severity", "high", str(bom)]
+    )
+    assert gated.exit_code == 0, gated.output
+    raw = source.replace("ph = ','.join(['?'] * len(ids))", "ph = ','.join(map(str, ids))")
+    raw = raw.replace("ph.push(`$${i + 1}`)", "ph.push(`${id}`)")
+    path.write_text(raw)
+    scanned = runner.invoke(main, ["scan", "--no-project-policy", str(tmp_path), "-o", str(bom)])
+    gated = runner.invoke(
+        main, ["--detailed-exit-codes", "risk", "--fail-on-severity", "high", str(bom)]
+    )
+    assert gated.exit_code == 3 and "caller-supplied statement" in gated.output, gated.output
+
+
+# ---- A statement joined from an array literal, and a key store written with an escape ----
+
+
+@pytest.mark.parametrize(
+    ("handler", "expected", "raw"),
+    [
+        ("(x) => pool.query(['UPDATE t', 'SET a = 1'].join(' '), [x])", {E.WRITE}, False),
+        ("(x) => pool.query(['UPDATE t', 'SET a = 1'].join('\\n'), [x])", {E.WRITE}, False),
+        ("(x) => pool.query(['UPDATE t', 'SET a = 1'].join(), [x])", {E.WRITE}, False),
+        ("(x) => pool.query(['UPDATE t', 'SET a = 1'].join(sep), [x])", {E.WRITE}, False),
+        ("(x) => pool.query(['DEL', 'ETE FROM t'].join(''), [x])", _DELETES, False),
+        ("(x) => pool.query(['SELECT a', 'FROM t'].join(' '), [x])", set(), False),
+        ("(q) => pool.query(['UPDATE t SET a =', q].join(' '))", _DELETES, True),
+        ("(q) => pool.query(['UPDATE t', 'SET a = 1'].join(q))", _DELETES, True),
+    ],
+)
+def test_a_typescript_statement_joined_from_an_array_literal_is_read(
+    tmp_path: Path, handler: str, expected: set[CapabilityClass], raw: bool
+) -> None:
+    tool, gaps = _ts_scan(tmp_path, handler, _PG)
+    assert not gaps and _caps(tool) == expected and _raw(tool) is raw, (handler, gaps)
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("' '.join(['UPDATE t', 'SET a = 1'])", {E.WRITE}),
+        ("'\\n'.join(('DELETE FROM t', 'WHERE a = 1'))", _DELETES),
+        ("''.join(['DEL', 'ETE FROM t'])", _DELETES),
+        ("' '.join(['SELECT a', 'FROM t'])", set()),
+        ("' '.join([])", set()),
+    ],
+)
+def test_a_python_statement_joined_from_a_list_literal_is_read(
+    call: str, expected: set[CapabilityClass]
+) -> None:
+    found = _classify(_PY_DB + f"def tool(x):\n    return conn.execute({call})\n")
+    assert set(found.capabilities) == expected and not _raw(found), call
+
+
+@pytest.mark.parametrize(
+    ("handler", "expected", "raw"),
+    [
+        (r"(s) => { const m = {}; m['\n'] = 1; return s; }", set(), False),
+        (r"(s) => { const m: any = {}; m['a\tb'] = s; m[0] = s; return s; }", set(), False),
+        # An escape can spell ``push``, so the array's ``push`` is no longer a number.
+        (
+            r"(name) => { const w = [], v = []; v['push'] = (x) => x; "
+            r"w.push(`a = $${v.push(name)}`); return pool.query('DELETE FROM t WHERE ' + w.join(), v); }",
+            _DELETES,
+            True,
+        ),
+        (
+            "(name) => { const w = [], v = []; v[0] = 1; "
+            "w.push(`a = $${v.push(name)}`); return pool.query('DELETE FROM t WHERE ' + w.join(), v); }",
+            _DELETES,
+            False,
+        ),
+    ],
+)
+def test_a_store_under_an_escaped_key_leaves_the_handler_classified(
+    tmp_path: Path, handler: str, expected: set[CapabilityClass], raw: bool
+) -> None:
+    tool, gaps = _ts_scan(tmp_path, handler, _PG)
+    assert not gaps and _caps(tool) == expected and _raw(tool) is raw, (handler, gaps)
