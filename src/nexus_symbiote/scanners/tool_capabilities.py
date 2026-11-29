@@ -276,9 +276,10 @@ class PythonScopes:
             if entry.overflow:
                 raise _TooManyTargetsError
             unresolved = unresolved or entry.unresolved
-            targets.extend(
-                (f"{path}.{rest}" if rest else path, call) for path, call in entry.targets
-            )
+            for path, call in entry.targets:
+                combined = f"{path}.{rest}" if rest else path
+                if combined.count(".") < MAX_CHAIN:
+                    targets.append((combined, call))
         return targets, unresolved
 
     def _lookup(self, scope: _Scope, name: str) -> tuple[list[_Name], bool]:
@@ -611,19 +612,45 @@ def _ts_text(node: Node | None) -> str:
 # A key read by name is a token: an expression nests others, and copying its source at every
 # level of nesting is quadratic. A length cap instead would pass ``\u{0...065}xecSync``.
 _TS_KEYS = frozenset(
-    {"identifier", "property_identifier", "private_property_identifier", "string", "number"}
+    {
+        "identifier",
+        "property_identifier",
+        "private_property_identifier",
+        "shorthand_property_identifier_pattern",
+        "string",
+        "number",
+    }
 )
 _COMPUTED = "\x00computed"  # Names nothing; '' would name the module itself in a binding.
+_GLOBAL_MODULE = "\x00global"
+_TS_BUILTIN_GLOBALS = frozenset({"eval", "Function", "fetch", "process"})
+
+
+def _ts_literal_string(node: Node | None) -> str | None:
+    """Return unquoted text for a TS string or substitution-free template_string, else None."""
+    if node is None:
+        return None
+    if node.type == "string":
+        return _ts_text(node).strip("'\"`")
+    if node.type == "template_string" and all(
+        child.type != "template_substitution" for child in node.named_children
+    ):
+        return _ts_text(node).strip("'\"`")
+    return None
 
 
 def _ts_key(node: Node | None) -> str:
     """The property, key or value ``node`` names, without quotes, or ``_COMPUTED``."""
     if node is None:
         return ""
-    template = node.type == "template_string" and all(
-        child.type != "template_substitution" for child in node.named_children
-    )
-    if not template and node.type not in _TS_KEYS:
+    if node.type == "computed_property_name":
+        inner = node.named_children[0] if len(node.named_children) == 1 else None
+        lit = _ts_literal_string(_ts_unwrap(inner))
+        return _COMPUTED if lit is None else lit
+    lit = _ts_literal_string(node)
+    if lit is not None:
+        return lit
+    if node.type not in _TS_KEYS:
         return _COMPUTED
     return _ts_text(node).strip("'\"`")
 
@@ -651,7 +678,9 @@ _TS_BINDERS = frozenset({"variable_declarator", "assignment_expression"})
 
 
 def _bind(names: _Names, name: str, binding: tuple[str, str]) -> None:
-    names.setdefault(name, {})[binding] = None
+    bucket = names.setdefault(name, {})
+    if len(bucket) <= _MAX_TARGETS:
+        bucket[binding] = None
 
 
 class _View(Mapping[str, tuple[tuple[str, str], ...]]):
@@ -668,12 +697,18 @@ class _View(Mapping[str, tuple[tuple[str, str], ...]]):
         found: dict[tuple[str, str], None] = {}
         view: _View | None = self
         while view is not None:
-            found.update(view.own.get(name, {}))
+            for item in view.own.get(name, ()):
+                found[item] = None
+                if len(found) > _MAX_TARGETS:
+                    return tuple(found)
             if name in view.hidden:
                 break
             view = view.outer
         else:
-            found.update(dict.fromkeys(self.module.get(name, ())))
+            for item in self.module.get(name, ()):
+                found[item] = None
+                if len(found) > _MAX_TARGETS:
+                    return tuple(found)
         if not found:
             raise KeyError(name)
         return tuple(found)
@@ -773,7 +808,7 @@ def typescript_imports(nodes: Iterable[Node]) -> TypeScriptNames:
             stack.extend((child, function) for child in reversed(node.named_children))
         top = _ts_top_declarations(nodes[0] if nodes else None, root.hidden)
         for declarator in found.declared.get(None, []):
-            bound = _ts_declared(declarator, names)
+            bound = _ts_declared(declarator, names, root.hidden)
             if not bound and declarator.id in top:
                 root.hidden.update(_ts_bound_names(declarator.child_by_field_name("name")))
             for name, binding in bound:
@@ -812,7 +847,7 @@ def _bind_import(node: Node, names: _Names) -> None:
                     imported = spec.child_by_field_name("name")
                     alias = spec.child_by_field_name("alias")
                     local = _ts_text(alias or imported)
-                    _bind(names, local, (module, _ts_text(imported)))
+                    _bind(names, local, (module, _ts_text(imported).strip("'\"`")))
 
 
 def _ts_top_declarations(body: Node | None, hidden: set[str]) -> set[int]:
@@ -858,7 +893,9 @@ def _ts_scope(function: Node, declarators: list[Node], outer: _View) -> _View:
 
 
 def _ts_declared(
-    node: Node, names: Mapping[str, Iterable[tuple[str, str]]]
+    node: Node,
+    names: Mapping[str, Iterable[tuple[str, str]]],
+    hidden: set[str] | None = None,
 ) -> list[tuple[str, tuple[str, str]]]:
     """What a declarator or an assignment binds its names to: a module it loads, as
     ``const run = require("child_process").execSync``, or what a value taken from a bound
@@ -876,7 +913,7 @@ def _ts_declared(
     loaded = (
         _ts_loaded_module(base) if base is not None and base.type == "call_expression" else None
     )
-    held = [(loaded, export)] if loaded is not None else _ts_derived(value, names)
+    held = [(loaded, export)] if loaded is not None else _ts_derived(value, names, hidden)
     if target.type == "identifier":
         return [(_ts_text(target), binding) for binding in held]
     if target.type == "object_pattern":
@@ -943,7 +980,9 @@ _TS_HTTP_CLIENTS = {
 
 
 def _ts_derived(
-    value: Node | None, names: Mapping[str, Iterable[tuple[str, str]]]
+    value: Node | None,
+    names: Mapping[str, Iterable[tuple[str, str]]],
+    hidden: set[str] | None = None,
 ) -> list[tuple[str, str]]:
     """What a value taken from a bound name holds: another name for it, a member of it,
     ``promisify`` or ``.bind()`` of it, or what calling or constructing it returns, as in
@@ -968,6 +1007,22 @@ def _ts_derived(
     head = chain[0]
     held = [(head.removeprefix(_MODULE_HEAD), "")] if head.startswith(_MODULE_HEAD) else []
     held = held or list(itertools.islice(names.get(head, ()), _MAX_TARGETS + 1))
+    if not held and not called:
+        is_glob = (
+            names.is_global(head)
+            if isinstance(names, _View)
+            else (head not in names and (hidden is None or head not in hidden))
+        )
+        if is_glob and head in _TS_GLOBALS:
+            rest = chain[1:]
+            while rest and rest[0] in _TS_GLOBALS:
+                rest = rest[1:]
+            if not rest:
+                return [(_GLOBAL_MODULE, "")]
+            if len(rest) == 1 and rest[0] in _TS_BUILTIN_GLOBALS:
+                return [(_GLOBAL_MODULE, rest[0])]
+        elif is_glob and len(chain) == 1 and head in _TS_BUILTIN_GLOBALS:
+            return [(_GLOBAL_MODULE, head)]
     if not called:
         return held if len(chain) == 1 else [(module, chain[-1]) for module, _ in held]
     return [
@@ -987,10 +1042,10 @@ def _ts_loaded_module(call: Node) -> str | None:
     loader = callee.type == "import" or (
         callee.type == "identifier" and _ts_text(callee) == "require"
     )
-    first = arguments.named_children[0]
-    if not loader or first.type != "string":
+    if not loader:
         return None
-    return _ts_module(_ts_text(first).strip("'\"`"))
+    spec = _ts_literal_string(_ts_unwrap(arguments.named_children[0]))
+    return _ts_module(spec) if spec is not None else None
 
 
 def _ts_chain(callee: Node | None) -> list[str]:
@@ -1057,11 +1112,12 @@ def _ts_parameters(handler: Node) -> set[str]:
 
 
 def _ts_method(options: Node | None) -> str:
+    options = _ts_unwrap(options)
     if options is None or options.type != "object":
         return ""
     for pair in options.named_children:
         if pair.type == "pair" and _ts_key(pair.child_by_field_name("key")) == "method":
-            return _ts_key(pair.child_by_field_name("value")).upper()
+            return _ts_key(_ts_unwrap(pair.child_by_field_name("value"))).upper()
     return ""
 
 
@@ -1069,31 +1125,34 @@ def _ts_property(node: Node) -> str:
     """The property ``a.b`` or ``a["b"]`` names, or '' for a computed one."""
     if node.type == "member_expression":
         return _ts_text(node.child_by_field_name("property"))
-    index = node.child_by_field_name("index")
-    return _ts_text(index).strip("'\"`") if index is not None and index.type == "string" else ""
+    return _ts_literal_string(_ts_unwrap(node.child_by_field_name("index"))) or ""
 
 
 def _ts_is_env(node: Node | None, bindings: _View) -> bool:
     """Whether ``node`` is ``process.env`` (or ``globalThis.process["env"]``), at constant depth."""
+    node = _ts_unwrap(node)
     if node is None or node.type not in {"member_expression", "subscript_expression"}:
         return False
     if _ts_property(node) != "env":
         return False
-    obj = node.child_by_field_name("object")
+    obj = _ts_unwrap(node.child_by_field_name("object"))
     if obj is not None and obj.type == "identifier":
         name = _ts_text(obj)
-        return (name == "process" and bindings.is_global(name)) or ("process", "") in bindings.get(
-            name, ()
+        bound = bindings.get(name, ())
+        return (
+            (name == "process" and bindings.is_global(name))
+            or ("process", "") in bound
+            or (_GLOBAL_MODULE, "process") in bound
         )
     if obj is not None and obj.type in {"member_expression", "subscript_expression"}:
-        base = obj.child_by_field_name("object")
-        return (
-            _ts_property(obj) == "process"
-            and base is not None
-            and base.type == "identifier"
-            and _ts_text(base) in _TS_GLOBALS
-            and bindings.is_global(_ts_text(base))
-        )
+        base = _ts_unwrap(obj.child_by_field_name("object"))
+        if base is None or base.type != "identifier" or _ts_property(obj) != "process":
+            return False
+        base_name = _ts_text(base)
+        return (base_name in _TS_GLOBALS and bindings.is_global(base_name)) or (
+            _GLOBAL_MODULE,
+            "",
+        ) in bindings.get(base_name, ())
     return False
 
 
@@ -1163,7 +1222,10 @@ def _observe_typescript(
                 if constructor == ["Function"]:
                     seen.add(CapabilityClass.EXECUTE)
                     seen.execute = True
-            elif constructor == ["Function"] and imports.is_global("Function"):
+            elif (constructor == ["Function"] and imports.is_global("Function")) or (
+                len(constructor) == 1
+                and (_GLOBAL_MODULE, "Function") in imports.get(constructor[0], ())
+            ):
                 seen.add(CapabilityClass.EXECUTE)
                 seen.execute = True
         elif node.type in {"member_expression", "subscript_expression"}:
@@ -1181,11 +1243,8 @@ def _observe_typescript(
                     key = (
                         part.child_by_field_name("key") or part.child_by_field_name("left") or part
                     )
-                    if key.type in {
-                        "property_identifier",
-                        "shorthand_property_identifier_pattern",
-                        "string",
-                    } and _secret_name(_ts_text(key).strip("'\"")):
+                    key_name = _ts_key(key)
+                    if key_name and key_name != _COMPUTED and _secret_name(key_name):
                         seen.add(CapabilityClass.CREDENTIALS)
         stack.extend(child for child in node.named_children if child.id not in skip)
     return seen
@@ -1236,6 +1295,16 @@ def _ts_call(
     for module, export in candidates:
         resolved = ([export] if export else []) + chain[1:]
         name = resolved[-1] if resolved else last
+        if module == _GLOBAL_MODULE:
+            if resolved in (["eval"], ["Function"]):
+                seen.add(CapabilityClass.EXECUTE)
+                seen.execute = True
+            elif resolved == ["fetch"]:
+                seen.add(CapabilityClass.NETWORK)
+                method = _ts_method(values[1]) if len(values) > 1 else ""
+                if method in {"POST", "PUT", "PATCH", "DELETE"}:
+                    seen.write()
+            continue
         if module == "child_process" and name in _TS_EXECUTE:
             seen.add(CapabilityClass.EXECUTE)
             seen.execute = True
