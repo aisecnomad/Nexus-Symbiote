@@ -1612,42 +1612,16 @@ def _validate_rings(
         )
 
 
-_ORTHOGRAPHIC_ZWNJ = re.compile(
-    r"(?<=[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff])\u200c(?=[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff])"
-)
-_ORTHOGRAPHIC_ZWJ = re.compile(r"(?<=[\u0900-\u0dff])\u200d(?=[\u0900-\u0dff])")
+_JOINERS = "\u200c\u200d"
 
 
-def _strip_orthographic_joiners(value: Any) -> Any:
-    """Remove ordinary in-script Arabic/Persian ZWNJ and Indic ZWJ before hidden-text checks."""
-    if isinstance(value, str):
-        return _ORTHOGRAPHIC_ZWJ.sub("", _ORTHOGRAPHIC_ZWNJ.sub("", value))
-    if isinstance(value, Mapping):
-        return {
-            _strip_orthographic_joiners(k): _strip_orthographic_joiners(v) for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_strip_orthographic_joiners(item) for item in value]
-    return value
+def _descriptor_strings(definition: Mapping[str, Any]) -> list[str]:
+    """Every key and string value of a served descriptor, each read on its own.
 
-
-def _descriptor_is_poisoned(definition: Mapping[str, Any]) -> bool:
-    """Check a served tool descriptor for hidden characters or text-poisoning directives.
-
-    Only high and critical hidden-text findings count: directional marks, line
-    separators, and in-script orthographic joiners (Arabic/Persian ZWNJ and Indic
-    ZWJ) are allowed because ordinary multilingual text holds them.
+    The structure is never rebuilt: two keys that differ only by a joiner would become
+    one, and the value under the first would escape the checks.
     """
-    from nexus_symbiote.core.enums import RiskSeverity
-    from nexus_symbiote.scanners.prompt import definition_text_risks
-    from nexus_symbiote.text_poisoning import scan_text_block
-
-    cleaned = _strip_orthographic_joiners(definition)
-    if any(
-        risk.severity in (RiskSeverity.CRITICAL, RiskSeverity.HIGH)
-        for risk in definition_text_risks(cleaned, "served-tool", include_name=True)
-    ):
-        return True
+    strings: list[str] = []
     pending: list[object] = [definition]
     while pending:
         item = pending.pop()
@@ -1657,9 +1631,50 @@ def _descriptor_is_poisoned(definition: Mapping[str, Any]) -> bool:
         elif isinstance(item, list):
             pending.extend(item)
         elif isinstance(item, str) and item:
-            if scan_text_block(item, surface="served-tool", is_tool_surface=True):
-                return True
-    return False
+            strings.append(item)
+    return strings
+
+
+def _without_ordinary_joiners(text: str) -> str:
+    """``text`` without the zero-width joiners that ordinary spelling needs.
+
+    Persian and Indic text and emoji sequences hold them. Which ones are ordinary is
+    decided as for identifiers (``neutral_text`` keeps exactly those); a joiner anywhere
+    else stays and is rated as hidden text.
+    """
+    if not any(joiner in text for joiner in _JOINERS):
+        return text
+    from nexus_symbiote.core.identifiers import neutral_text
+
+    kept = neutral_text(text)
+    return "".join(
+        char
+        for char, neutral in zip(text, kept, strict=True)
+        if char not in _JOINERS or neutral != char
+    )
+
+
+def _descriptor_is_poisoned(definition: Mapping[str, Any]) -> bool:
+    """Check a served tool descriptor for hidden characters or text-poisoning directives.
+
+    Only high and critical hidden-text findings count: directional marks, line
+    separators and the joiners of ordinary spelling are allowed, because ordinary
+    multilingual text holds them.
+    """
+    from nexus_symbiote.core.enums import RiskSeverity
+    from nexus_symbiote.scanners.prompt import definition_text_risks
+    from nexus_symbiote.text_poisoning import scan_text_block
+
+    strings = _descriptor_strings(definition)
+    spelled = [_without_ordinary_joiners(text) for text in strings]
+    if any(
+        risk.severity in (RiskSeverity.CRITICAL, RiskSeverity.HIGH)
+        for risk in definition_text_risks(spelled, "served-tool", include_name=True)
+    ):
+        return True
+    return any(
+        scan_text_block(text, surface="served-tool", is_tool_surface=True) for text in strings
+    )
 
 
 class ReferenceGateway(Generic[T]):

@@ -343,3 +343,21 @@ def test_mcp_scanner_reports_effective_node_tls_bypass_and_honors_overrides(
             r.category == "launch_context" and "disabled TLS certificate verification" in r.detail
             for r in by_name[name].risks
         ), name
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "expected"),
+    [
+        # A later word that names node is an argument of the first program's script: its
+        # options neither clear an earlier debugger finding nor add one.
+        ("deno", ["run", "--inspect=0.0.0.0:9229", "server.ts", "node", "--no-inspect"], True),
+        ("nice", ["node", "--inspect=0.0.0.0:9229", "./server.js", "node", "--no-inspect"], True),
+        ("timeout", ["60", "node", "--inspect", "./server.js", "node", "--no-inspect"], True),
+        ("nice", ["node", "./server.js", "--mode", "node", "--inspect"], False),
+        ("nice", ["node", "--inspect", "--no-inspect", "./server.js"], False),
+    ],
+)
+def test_script_arguments_that_name_node_do_not_change_the_debugger_finding(
+    command: str, args: list[str], expected: bool
+) -> None:
+    assert bool(analyze(command, args).context.get("debugger_enabled")) is expected

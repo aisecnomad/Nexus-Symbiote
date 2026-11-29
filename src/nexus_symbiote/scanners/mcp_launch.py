@@ -1492,6 +1492,9 @@ def _interpreter_reason(
 ) -> str | None:
     """Inline code, or a package runner run as a module, among an interpreter's options."""
     debugger_flags: set[str] = set()
+    # A later word that names node may be an argument of an earlier program. Its options
+    # can add a debugger finding and must not remove one an earlier program earned.
+    debugger_preset = launch is not None and bool(launch.context.get("debugger_enabled"))
     index = start
     while index < len(words):
         word = words[index]
@@ -1531,7 +1534,7 @@ def _interpreter_reason(
                     debugger_flags.update(("--inspect", norm))
                 if debugger_flags:
                     launch.context["debugger_enabled"] = 1
-                else:
+                elif not debugger_preset:
                     launch.context.pop("debugger_enabled", None)
             takes = norm in _NODE_VALUES or (
                 family == "ts-node" and (option in _TS_NODE_VALUES or norm in _TS_NODE_VALUES)
@@ -1661,11 +1664,14 @@ def _starts_code(
     """What ``word`` followed by ``words[start:]`` starts, if it names a program that may."""
     for name in _program_names(word, budget):
         if name in {"node", "ts-node", "python"} or name in _INLINE_FLAGS:
+            # Only the first word that names node can be the program a wrapper starts;
+            # a later one is an argument of that program's script.
             embedded_launch = (
                 launch
                 if (
                     launch is not None
                     and name in {"node", "ts-node"}
+                    and not launch.embedded_node_runtime
                     and (
                         launch.executable is None or _interpreter_family(launch.executable) is None
                     )

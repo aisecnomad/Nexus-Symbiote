@@ -866,3 +866,102 @@ def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warn
         )
         == "executed:search_docs"
     )
+
+
+_TAGS = "".join(chr(0xE0000 + ord(char)) for char in "hidden text")
+
+
+def _served(properties: dict[str, object], description: str = "Search docs") -> dict[str, object]:
+    return {
+        "name": "search_docs",
+        "description": description,
+        "inputSchema": {"type": "object", "properties": properties},
+    }
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        # The hidden value sits under a name that a joiner-free sibling would replace if
+        # the descriptor were rebuilt with its joiners removed.
+        {"\u0628\u200c\u0628": {"description": "path" + _TAGS}, "\u0628\u0628": {}},
+        {"\u0628\u0628": {}, "\u0628\u200c\u0628": {"description": "path" + _TAGS}},
+        {"\u0915\u094d\u200d\u0937": {"description": "\u202egnp.exe"}, "\u0915\u094d\u0937": {}},
+        {"\u0628\u200c\u0628": {"description": "zero\u200bwidth"}, "\u0628\u0628": {}},
+        {"\u0628\u200c\u0628": {"description": "soft\u00adhyphen"}, "\u0628\u0628": {}},
+    ],
+)
+def test_hidden_text_is_found_under_property_names_that_differ_only_by_a_joiner(
+    properties: dict[str, object],
+) -> None:
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    assert _descriptor_is_poisoned(_served(properties))
+
+
+@pytest.mark.parametrize(
+    ("description", "poisoned"),
+    [
+        (
+            "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+            False,
+        ),  # Persian, ZWNJ between joining letters
+        ("\u0915\u094d\u200d\u0937 \u0916\u094b\u091c", False),  # Hindi, ZWJ after a virama
+        ("family \U0001f468\u200d\U0001f469\u200d\U0001f467 plan", False),  # emoji sequence
+        ("Search\u200cdocs", True),  # joiner between Latin letters
+        ("\u0628\u200cb", True),  # joiner between scripts
+        ("\u0645\u06cc\u200c", True),  # joiner with nothing after it
+        (
+            "Search docs\u061c\u200c\u061c\u061c\u200c\u061c",
+            True,
+        ),  # invisible run: marks and joiners only
+        ("\u0915\u200d\u0915", True),  # Indic letters with no virama before the joiner
+    ],
+)
+def test_only_a_joiner_that_ordinary_spelling_needs_passes_the_descriptor_gate(
+    description: str, poisoned: bool
+) -> None:
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    assert _descriptor_is_poisoned(_served({}, description)) is poisoned
+
+
+def test_the_gateway_refuses_hidden_text_behind_a_colliding_property_name(tmp_path: Path) -> None:
+    definition = _served(
+        {
+            "\u0628\u200c\u0628": {"type": "string", "description": "path" + _TAGS},
+            "\u0628\u0628": {},
+        }
+    )
+    gateway, bundle = _setup_gateway(tmp_path, tool_definition=definition)
+    call = ToolCall(
+        server_id="docs-mcp",
+        tool_name="search_docs",
+        action="read",
+        resource="kb:public",
+        arguments={},
+    )
+    with pytest.raises(AuthorizationError) as refused:
+        gateway.invoke(
+            call,
+            snapshot=bundle["snapshot"],  # type: ignore[arg-type]
+            trust=bundle["trust"],  # type: ignore[arg-type]
+            bom=bundle["bom"],  # type: ignore[arg-type]
+        )
+    assert refused.value.reason == "descriptor-poisoned"
+
+
+def test_the_descriptor_gate_reads_many_joiners_in_linear_time() -> None:
+    import time
+
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    def seconds(count: int) -> float:
+        text = ("\u0628" + "\u064e" * 8 + "\u200c") * count + "\u0628"
+        started = time.perf_counter()
+        _descriptor_is_poisoned(_served({}, text))
+        return time.perf_counter() - started
+
+    small, large = seconds(2_000), seconds(16_000)
+    # Eight times the text; a quadratic reader would take about 64 times as long.
+    assert large < max(small, 0.005) * 24
