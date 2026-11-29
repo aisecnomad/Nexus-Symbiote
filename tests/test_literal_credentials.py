@@ -1529,6 +1529,54 @@ def test_template_lines_jsx_regex_quoted_keys_and_indented_env(
 
 
 @pytest.mark.parametrize(
+    ("name", "lines", "line"),
+    [
+        # A string or a template inside ${...} holds its own quotes; the template's text
+        # resumes after the expression's "}", on its own line too.
+        ("app.ts", [f'const m = `a ${{"`"}} token {_SPLIT}`;'], 1),
+        ("app.ts", ["const p = `header ${", "  bar", f"}} token {_SPLIT}", "`;"], 3),
+        # A template nested in an expression, or a tagged one, is a template too.
+        ("app.ts", [f"const m = `outer ${{`token {_SPLIT}`}} end`;"], 1),
+        ("app.ts", [f"const m = String.raw`token {_SPLIT}`;"], 1),
+        # A quote inside a regular expression opens no string.
+        ("app.ts", [f'const re = / "/; const msg = "Use token {_SPLIT}";'], 1),
+        # A "/" after "}" or after a property named like a keyword divides.
+        (
+            "app.tsx",
+            ["const el = <div>{count} / {total} {`line one", "line two`}</div>;", ""]
+            + _LEADING_PLUS_SPLIT,
+            4,
+        ),
+        ("app.ts", ["const r = obj.in / 2; const s = `a", "b`;", "", *_LEADING_PLUS_SPLIT], 4),
+        # A backslash continues a string onto the next line, and its backtick is text.
+        ("app.js", ['const s = "hello \\', '` world";', "", *_LEADING_PLUS_SPLIT], 4),
+    ],
+)
+def test_the_js_scanner_reads_expressions_regexes_and_continued_strings(
+    tmp_path: Path, name: str, lines: list[str], line: int
+) -> None:
+    assert _finding_lines(tmp_path, name, lines) == [line]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # Code between a quote in a regular expression and the next quote is not a value.
+        [f'const re = / "/; const label = pick({_SPLIT}); const s = "x";'],
+        # Nor is a comment inside a ${...} expression.
+        [f"const t = `${{x /* {_SPLIT} */}}`;"],
+    ],
+)
+def test_code_and_comments_in_js_are_not_quoted_values(tmp_path: Path, lines: list[str]) -> None:
+    assert _finding_lines(tmp_path, "app.ts", lines) == []
+
+
+def test_a_leading_plus_in_commented_out_js_still_joins(tmp_path: Path) -> None:
+    lines = ["/*", *_LEADING_PLUS_SPLIT, "*/"]
+    assert _finding_lines(tmp_path, "app.js", lines) == [2]
+
+
+@pytest.mark.parametrize(
     "lines",
     [
         # A docstring that opens with a space or a quote before its text is still one
