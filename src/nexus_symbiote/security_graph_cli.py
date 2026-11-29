@@ -140,6 +140,8 @@ def register_security_graph_commands(main: click.Group) -> None:
                 )
             except (VEXDecisionError, ValueError, RecursionError) as exc:
                 raise click.ClickException(neutralize(exc)) from exc
+            if advisory_report.coverage != "complete":
+                echo_line("Warning: ", f"advisory coverage is {advisory_report.coverage}", err=True)
 
         execution_evidence = None
         if trace_path is None:
@@ -196,7 +198,8 @@ def register_security_graph_commands(main: click.Group) -> None:
                 err=True,
             )
 
-        if (fail_on_kev and report.kev_chain_count > 0) or (
-            fail_on_chain and report.chain_count > 0
+        # A hash-bound report record that names no component is an integrity failure.
+        if (fail_on_kev and (report.kev_chain_count or report.unmatched_advisory_count)) or (
+            fail_on_chain and (report.chain_count or report.unmatched_advisory_count)
         ):
             sys.exit(1)

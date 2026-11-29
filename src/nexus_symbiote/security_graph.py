@@ -183,6 +183,9 @@ class SecurityGraphReport:
     trifecta_finding_count: int
     limitations: tuple[str, ...]
     traversal_complete: bool = True
+    advisory_coverage: str | None = None
+    unmatched_advisory_count: int = 0
+    omitted_chain_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -196,6 +199,9 @@ class SecurityGraphReport:
             "kev_chain_count": self.kev_chain_count,
             "chains_omitted": self.chains_omitted,
             "traversal_complete": self.traversal_complete,
+            "advisory_coverage": self.advisory_coverage,
+            "unmatched_advisory_count": self.unmatched_advisory_count,
+            "omitted_chain_ids": list(self.omitted_chain_ids),
             "severity_counts": dict(self.severity_counts),
             "trifecta_finding_count": self.trifecta_finding_count,
             "chains": [chain.to_dict() for chain in self.chains],
@@ -332,7 +338,8 @@ def _collect_advisories(
 
     if advisory_report is not None:
         for raw in advisory_report.advisories:
-            ref = str(raw.get("component_ref") or raw.get("bom_ref") or "").strip()
+            # Exact match, as ``vex`` does: a stripped ref names no node and drops the record.
+            ref = str(raw.get("component_ref") or raw.get("bom_ref"))
             if ref in subject_refs:
                 add(raw, raw.get("advisory_id") or raw.get("id"), ref, "advisory-report")
 
@@ -702,12 +709,14 @@ def build_security_graph(
         for kind, sev in trifectas.get(subject.bom_ref, {}).items():
             yield "trifecta", kind, sev, False, None, kind, "trifecta-analysis"
 
-    priorities: list[tuple[bool, int, float, str]] = []
+    priorities: list[tuple[bool, bool, int, float, str]] = []
+    dropped: list[tuple[bool, bool, int, float, str]] = []
     chains: list[AttackChain] = []
     total = total_kev_chains = 0
     subject_triggers = [(ref, list(triggers(nodes[ref]))) for ref in sorted(scope)]
     subject_triggers.sort(
         key=lambda item: (
+            not any(t[6] == "advisory-report" for t in item[1]),
             not any(t[3] for t in item[1]),
             min((_SEVERITY_ORDER[t[2]] for t in item[1]), default=99),
             item[0],
@@ -729,7 +738,9 @@ def build_security_graph(
                 has_sensitive_sink=context.sensitive,
             )
             chain_id = _make_chain_id(trigger_kind, trigger_id, ref)
+            # Checkout text must not push hash-bound report records out of the bounded window.
             rank = (
+                method != "advisory-report",
                 not kev,
                 _SEVERITY_ORDER[severity],
                 -(epss if epss is not None else -1.0),
@@ -737,9 +748,10 @@ def build_security_graph(
             )
             index = bisect_left(priorities, rank)
             if index >= max_chains:
+                dropped.append(rank)
                 continue
             if len(chains) == max_chains:
-                priorities.pop()
+                dropped.append(priorities.pop())
                 chains.pop()
             priorities.insert(index, rank)
             parts = [f"{trigger_id} on {_clip(subject.name)}"]
@@ -787,6 +799,9 @@ def build_security_graph(
     sizes = (len(html.escape(json.dumps(chain.to_dict(), indent=2))) for chain in chains)
     kept = tuple(chains[: max(1, _fitting(sizes, MAX_REPORT_CHAIN_CHARS))])
     omitted = total - len(kept)
+    dropped.extend(priorities[len(kept) :])
+    records = advisory_report.advisories if advisory_report is not None else ()
+    unmatched = sum(str(r.get("component_ref") or r.get("bom_ref")) not in nodes for r in records)
     sev_counts: dict[str, int] = {}
     for chain in kept:
         sev_counts[chain.severity] = sev_counts.get(chain.severity, 0) + 1
@@ -800,6 +815,13 @@ def build_security_graph(
             "No external advisory report was supplied; only advisories embedded in inventory "
             "properties were correlated."
         )
+    elif (cov := advisory_report).coverage != "complete":
+        limitations.append(
+            f"Advisory report coverage is {cov.coverage}: {cov.checked} component(s) checked, "
+            f"{cov.skipped} skipped, {cov.excluded} excluded, {cov.errors} error(s)."
+        )
+    if unmatched:
+        limitations.append(f"{unmatched} advisory report record(s) name no component; gates fail.")
     if execution_evidence is None:
         limitations.append("No runtime trace evidence was supplied; runtime_status is unobserved.")
     if not budget.complete:
@@ -811,7 +833,8 @@ def build_security_graph(
     if omitted:
         limitations.append(
             f"{omitted} lower-priority chain(s) omitted beyond max_chains={max_chains} "
-            f"or {MAX_REPORT_CHAIN_CHARS} characters of chain JSON."
+            f"or {MAX_REPORT_CHAIN_CHARS} characters of chain JSON; omitted_chain_ids lists "
+            "them by priority."
         )
     if any(
         count for chain in kept for name, count in vars(chain).items() if name.endswith("_omitted")
@@ -838,6 +861,9 @@ def build_security_graph(
         trifecta_finding_count=len(trifecta_report.findings),
         limitations=tuple(limitations),
         traversal_complete=budget.complete,
+        advisory_coverage=None if advisory_report is None else advisory_report.coverage,
+        unmatched_advisory_count=unmatched,
+        omitted_chain_ids=tuple(r[-1] for r in sorted(dropped))[:MAX_CHAIN_LIST_ITEMS],
     )
 
 
