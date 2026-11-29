@@ -50,7 +50,6 @@ from nexus_symbiote.scanners.base import KnownValues, ScanResult, declared_serve
 from nexus_symbiote.scanners.tool_capabilities import (
     EVIDENCE,
     UNCLASSIFIED,
-    _ts_unwrap,
     classify_typescript,
     typescript_imports,
 )
@@ -1559,7 +1558,7 @@ def _collect_source(
         server.tool_refs.append(ref)
         server.tool_count += 1
         components.append(tool)
-        handler = _ts_unwrap(values[-1]) if len(values) > 1 else None
+        handler = _operand(values[-1]) if len(values) > 1 else None
         if handler is not None and handler.type in _HANDLER_TYPES:
             # The inline handler is the body the registration binds; a handler bound
             # elsewhere is not followed and the tool stays unknown.

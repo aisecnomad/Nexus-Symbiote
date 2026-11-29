@@ -179,7 +179,9 @@ _TOKEN_COUNTS = frozenset({"MAX", "MIN", "NUM", "TOTAL"})
 
 def _secret_name(name: str) -> bool:
     words = name.upper().split("_")
-    counts_tokens = "TOKENS" in words and not _TOKEN_COUNTS.isdisjoint(words)
+    at = words.index("TOKENS") if "TOKENS" in words else 0
+    tail = SECRET_ENV_KEY_RE.search("_".join(words[at + 1 :]))  # NUM_TOKENS_SECRET is one.
+    counts_tokens = not tail and not _TOKEN_COUNTS.isdisjoint(words[:at])
     if counts_tokens or words in (["PWD"], ["OLDPWD"]):
         return False
     while len(words) > 1 and words[-1] in _UNITS:
@@ -612,17 +614,12 @@ def _ts_text(node: Node | None) -> str:
 # A key read by name is a token: an expression nests others, and copying its source at every
 # level of nesting is quadratic. A length cap instead would pass ``\u{0...065}xecSync``.
 _TS_KEYS = frozenset(
-    {
-        "identifier",
-        "property_identifier",
-        "private_property_identifier",
-        "shorthand_property_identifier_pattern",
-        "string",
-        "number",
-    }
+    {"identifier", "property_identifier", "private_property_identifier", "string", "number"}
+    | {"shorthand_property_identifier_pattern"}
 )
 _COMPUTED = "\x00computed"  # Names nothing; '' would name the module itself in a binding.
 _GLOBAL_MODULE = "\x00global"
+_INERT_ESCAPES = frozenset({b"n", b"r", b"t", b"b", b"f", b"v", b"0"})
 _TS_BUILTIN_GLOBALS = frozenset({"eval", "Function", "fetch", "process"})
 
 
@@ -630,6 +627,9 @@ def _ts_literal_string(node: Node | None) -> str | None:
     """Return unquoted text for a TS string or substitution-free template_string, else None."""
     if node is None:
         return None
+    escapes = [c.text or b"" for c in node.named_children if c.type == "escape_sequence"]
+    if escapes and all(e[1:] in _INERT_ESCAPES for e in escapes):
+        return _COMPUTED  # As '\n': it spells a control character, never a name or a secret.
     if node.type == "string":
         return _ts_text(node).strip("'\"`")
     if node.type == "template_string" and all(
@@ -700,7 +700,7 @@ class _View(Mapping[str, tuple[tuple[str, str], ...]]):
             for item in view.own.get(name, ()):
                 found[item] = None
                 if len(found) > _MAX_TARGETS:
-                    return tuple(found)
+                    raise _TooManyTargetsError
             if name in view.hidden:
                 break
             view = view.outer
@@ -708,7 +708,7 @@ class _View(Mapping[str, tuple[tuple[str, str], ...]]):
             for item in self.module.get(name, ()):
                 found[item] = None
                 if len(found) > _MAX_TARGETS:
-                    return tuple(found)
+                    raise _TooManyTargetsError
         if not found:
             raise KeyError(name)
         return tuple(found)
@@ -1223,8 +1223,10 @@ def _observe_typescript(
                     seen.add(CapabilityClass.EXECUTE)
                     seen.execute = True
             elif (constructor == ["Function"] and imports.is_global("Function")) or (
-                len(constructor) == 1
-                and (_GLOBAL_MODULE, "Function") in imports.get(constructor[0], ())
+                len(constructor) in {1, 2}
+                and constructor[1:] in ([], ["Function"])
+                and (_GLOBAL_MODULE, "Function" if len(constructor) == 1 else "")
+                in imports.get(constructor[0], ())
             ):
                 seen.add(CapabilityClass.EXECUTE)
                 seen.execute = True
