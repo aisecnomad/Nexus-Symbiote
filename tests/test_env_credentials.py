@@ -738,3 +738,14 @@ def test_a_value_every_reader_ends_on_its_line_keeps_its_key_name(
         ".env:1: SERVICE_URL holds an unspecified credential.",
         ".env:2: PORT holds an unspecified credential.",
     ]
+
+
+def test_an_operator_key_that_cannot_bind_a_template_is_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEXUS_SYMBIOTE_SOURCE_BINDING_KEY", "short")
+    details, failures = _details(tmp_path, {".env.example": f"OPENAI_API_KEY={_SAMPLE}\n"})
+    # Any failure withholds the collector's labels; the finding itself stays.
+    assert details == ["an env file:1: a vendor token shape is committed (value unbound)."]
+    assert len(failures) == 1 and "NEXUS_SYMBIOTE_SOURCE_BINDING_KEY" in failures[0]
+    assert "short" not in failures[0]

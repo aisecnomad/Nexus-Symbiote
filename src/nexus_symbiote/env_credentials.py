@@ -502,7 +502,7 @@ def _line_findings(
             if token is None:
                 continue
             finding = _EnvFinding(
-                line_no, None, f"is committed ({_commitment(rel_path, line_no, token)})."
+                line_no, None, f"is committed ({_commitment(rel_path, line_no, token, failures)})."
             )
         else:
             # A store is allowlisted by path only, so none of its values is hashed. It is
