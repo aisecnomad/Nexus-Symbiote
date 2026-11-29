@@ -214,9 +214,13 @@ def test_the_action_rejects_a_group_writable_original_allowlist(
         )
 
 
-@pytest.mark.parametrize("risk_check", ["true", "false"])
+@pytest.mark.parametrize(
+    ("validate", "risk_check"),
+    # With neither gate the scan's own record is the one the summary shows.
+    [("true", "true"), ("true", "false"), ("false", "false")],
+)
 def test_the_step_summary_shows_what_the_list_suppressed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, risk_check: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, validate: str, risk_check: str
 ) -> None:
     workspace, reviewed, runner_temp = _layout(tmp_path, monkeypatch)
     (workspace / "CLAUDE.md").write_text(f"# Deploy\n\nSet `AWS_ACCESS_KEY_ID={SAMPLE}`.\n")
@@ -225,6 +229,7 @@ def test_the_step_summary_shows_what_the_list_suppressed(
             "GITHUB_WORKSPACE": str(workspace),
             "RUNNER_TEMP": str(runner_temp),
             "SYMBIOTE_CREDENTIAL_ALLOWLIST": str(reviewed),
+            "SYMBIOTE_VALIDATE": validate,
             "SYMBIOTE_RISK_CHECK": risk_check,
             "SYMBIOTE_FAIL_ON_SEVERITY": "high",
             "SYMBIOTE_UPLOAD_ARTIFACT": "false",

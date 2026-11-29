@@ -2468,7 +2468,9 @@ def validate(
     supplier_observed: frozenset[str] = frozenset()
     collection_partial = False
     completeness: dict[str, Any] = {"status": "skipped", "skipped_by": "policy"}
-    if policy.validation.require_completeness or all_packages or advisory_db is not None:
+    # Package and advisory options recollect the project even with completeness off.
+    reconciles = policy.validation.require_completeness or all_packages or advisory_db is not None
+    if reconciles:
         cv = CompletenessValidator()
         c_report = (
             cv.validate_against_project(
@@ -2556,8 +2558,7 @@ def validate(
             *policy_weakened,
             # Only the project reconciliation recollects, and only it applies the list.
             *_credential_allowlist_record(
-                evaluated=root is not None and policy.validation.require_completeness,
-                partial=collection_partial,
+                evaluated=root is not None and reconciles, partial=collection_partial
             ),
         ],
         "completeness": completeness,

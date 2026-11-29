@@ -42,6 +42,8 @@ _MAX_PATTERN = 200
 _MAX_PATTERN_PARTS = 32
 _MAX_PATH_PARTS = 64
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+# Control, format, surrogate, private-use and unassigned characters show as nothing or a box.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
 
 _ALLOW: ContextVar[CredentialAllowlist | None] = ContextVar("ns_credential_allowlist", default=None)
 # What each entry of the bound list suppressed in this run: entry index to the files, and
@@ -71,12 +73,14 @@ class AllowEntry(BaseModel):
     def one_target(self) -> AllowEntry:
         if (self.fingerprint is None) == (self.path is None):
             raise ValueError("an entry needs a fingerprint or a path, and not both")
-        if "\n" in self.reason or "\r" in self.reason:
+        # Every boundary str.splitlines() knows, U+2028 and U+2029 included.
+        if self.reason.splitlines() != [self.reason]:
             raise ValueError("reason must be one line")
-        if any(unicodedata.category(char) in ("Cc", "Cf") for char in self.reason):
+        if any(unicodedata.category(char) in _HIDDEN_CATEGORIES for char in self.reason):
             # A reviewer reads the reason; text they cannot see is not a reason.
-            raise ValueError("reason must not hold control or format characters")
-        if not self.reason.strip():
+            raise ValueError("reason must not hold control, format or unassigned characters")
+        if not any(unicodedata.category(char)[0] in "LNPS" for char in self.reason):
+            # Spaces and combining marks alone say nothing.
             raise ValueError("reason must say why the entry is allowed")
         if self.fingerprint is not None and _FINGERPRINT.fullmatch(self.fingerprint) is None:
             raise ValueError("fingerprint must be 64 lowercase hex digits")
@@ -112,11 +116,18 @@ def _check_glob(pattern: str) -> None:
         or not pattern.isprintable()
     ):
         raise ValueError("path glob must be a relative pattern")
-    if TOKEN_SHAPE.search(normalize_credential(pattern)) or holds_token_shape(pattern):
-        # The glob is printed in every report; a token there would bypass redaction.
+    normalized = normalize_credential(pattern)
+    # The glob is printed in every report; a token there would bypass redaction, also one
+    # glued to the word before it once its spaces or compatibility forms are read away.
+    if (
+        TOKEN_SHAPE.search(normalized)
+        or holds_token_shape(normalized)
+        or holds_token_shape(pattern)
+    ):
         raise ValueError("path glob must not hold a vendor token shape")
     parts = pattern.split("/")
-    if len(parts) > _MAX_PATTERN_PARTS or any(part == ".." or part == "" for part in parts):
+    # A collected path has no "." segment, so one would match nothing.
+    if len(parts) > _MAX_PATTERN_PARTS or any(part in ("", ".", "..") for part in parts):
         raise ValueError("path glob must be a relative pattern")
     if all("*" in part or "?" in part for part in parts):
         # No segment is a plain name: "**/*.*" or "**/.*" would silence the detector for

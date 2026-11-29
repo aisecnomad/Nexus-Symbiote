@@ -507,6 +507,13 @@ def test_an_operator_list_needs_the_project_it_applies_to(tmp_path: Path, comman
         "**/?",
         "?/**",
         "**/???.md",
+        # A "." segment never matches a collected path, so the entry would silently do
+        # nothing, and "." alone would pass the plain-name check.
+        ".",
+        "./**",
+        "**/.",
+        "./docs/**",
+        "docs/./*.md",
     ],
 )
 def test_a_glob_without_a_plain_name_or_with_hidden_text_is_refused(pattern: str) -> None:
@@ -561,7 +568,21 @@ def test_the_usage_record_counts_without_repeating_a_fingerprint_or_token() -> N
 
 
 @pytest.mark.parametrize(
-    "reason", ["\u200b", "Reviewed\u200b sample.", "Reviewed\u202e sample.", "a\tb"]
+    "reason",
+    [
+        "\u200b",
+        "Reviewed\u200b sample.",
+        "Reviewed\u202e sample.",
+        "a\tb",
+        # A line or paragraph separator breaks the record's one-line form.
+        "Reviewed\u2028sample.",
+        "Reviewed\u2029sample.",
+        # Marks, private-use or unassigned characters alone say nothing a reviewer can read.
+        "\ufe0f",
+        " \u0301 ",
+        "\ue000",
+        "\U000e0001",
+    ],
 )
 def test_a_reason_with_text_a_reviewer_cannot_see_is_refused(reason: str) -> None:
     from nexus_symbiote.credential_allowlist import AllowEntry
@@ -642,6 +663,54 @@ def test_a_command_that_collects_nothing_does_not_call_an_entry_unused(tmp_path:
     weakened = json.loads(validate.stdout)["policy_weakened"]
     assert "operator credential allowlist: not evaluated, nothing was collected" in weakened
     assert not [entry for entry in weakened if "unused" in entry]
+
+
+@pytest.mark.parametrize("flag", ["--all-packages", "--advisory-db"])
+def test_validate_records_what_the_list_suppressed_whenever_it_recollects(
+    tmp_path: Path, flag: str
+) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    operator = tmp_path / "operator" / "policy.yaml"
+    operator.write_text(
+        'version: "1.0"\nvalidate:\n  require_completeness: false\n', encoding="utf-8"
+    )
+    out = tmp_path / "inventory.json"
+    runner = CliRunner()
+    listed = ["--no-project-policy", "--credential-allowlist", str(reviewed)]
+    scan = runner.invoke(main, ["scan", str(project), "--report-only", "-o", str(out), *listed])
+    assert scan.exit_code == 0, scan.output
+    options = [flag]
+    if flag == "--advisory-db":
+        database = tmp_path / "osv.json"
+        database.write_text("[]", encoding="utf-8")
+        options.append(str(database))
+    validate = runner.invoke(
+        main,
+        [
+            "validate",
+            str(out),
+            "--project",
+            str(project),
+            "--operator-policy",
+            str(operator),
+            "--allow-unsigned-operator-policy",
+            "--json-output",
+            *options,
+            *listed,
+        ],
+    )
+    weakened = json.loads(validate.stdout)["policy_weakened"]
+    # Either option recollects the project with completeness off, and the recollection
+    # applies the list, so the record says what it suppressed.
+    entry = 'operator credential allowlist entry 1 (path "CLAUDE.md")'
+    assert f"{entry}: suppressed 1 distinct vendor token(s) in 1 file(s)" in weakened, weakened
+    assert not [line for line in weakened if "not evaluated" in line]
 
 
 def test_a_glob_cannot_write_a_record_line_of_its_own() -> None:
@@ -864,7 +933,17 @@ def test_a_path_glob_holding_a_vendor_token_shape_is_refused() -> None:
     from nexus_symbiote.credential_allowlist import AllowEntry
 
     # Every report quotes the glob, so a token in it would be printed unredacted.
-    for pattern in (f"docs/{_FAKE}/**", f"{_DUMMY}.md", "docs/sk-proj-this isfake0123456789ab/*"):
+    for pattern in (
+        f"docs/{_FAKE}/**",
+        f"{_DUMMY}.md",
+        "docs/sk-proj-this isfake0123456789ab/*",
+        # Glued to the word before it and split by spaces, or spelled in compatibility
+        # forms, a token still prints as one once a reader drops the spaces.
+        "docs/xghp_" + " ".join(["aaaa"] * 9),
+        "docs/x\uff47hp_" + "a" * 36,
+        "docs/1sk-proj-0123 4567 89ab cdef 0123 4567",
+        "docs/xAKIA IOSF ODNN 7EXA MPLE",
+    ):
         with pytest.raises(ValueError, match="vendor token shape"):
             AllowEntry(path=pattern, reason="Fixture.")
 

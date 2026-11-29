@@ -42,9 +42,9 @@ operator credential allowlist entry 2 (fingerprint): unused
 
 A glob is quoted, so its text cannot read as another line. A fingerprint is not repeated, and no token appears. A token counts once however often, and in however many files, it repeats; the file count says how many files held one. An `unused` entry is a candidate for removal. When a collector did not run or did not complete, for instance under `scan --scanner model`, or a file was refused, the line says `unused in a partial collection` instead.
 
-The counts cover the collection that command ran: `scan` records its own pass, and `validate --project` and `risk --project` record the pass they repeat against the checkout. When a command collects nothing, for instance `validate` under a policy that skips completeness, the record says `not evaluated, nothing was collected` instead of calling an entry unused. A file a collector refuses adds no finding with or without the list, so what the list matched there is not counted. Every shape counts toward the limit of 32 per file, suppressed or not, so a file over it is refused and is a collection failure even when a path entry names it: move such samples into files of at most 32 shapes each, or out of the checkout.
+The counts cover the collection that command ran: `scan` records its own pass, and `validate --project` and `risk --project` record the pass they repeat against the checkout. `validate` repeats it when completeness is required or `--all-packages` or `--advisory-db` is given. When a command collects nothing, for instance `validate` under a policy that skips completeness and with neither option, the record says `not evaluated, nothing was collected` instead of calling an entry unused. A file a collector refuses adds no finding with or without the list, so what the list matched there is not counted. Every shape counts toward the limit of 32 per file, suppressed or not, so a file over it is refused and is a collection failure even when a path entry names it: move such samples into files of at most 32 shapes each, or out of the checkout.
 
-The record is shown where a person reads the result, not only in JSON: `scan` prints each line to stderr, after a warning that an operator list is applied; the `validate` and `risk` text, Markdown and JUnit reports list them (JUnit in `system-out`, not as a failure), and so do the Action's logs and step summary; SARIF output carries them in `runs[0].properties.credentialAllowlist`. Only the record's own lines are shown: those that start with `operator credential allowlist` or `project credential allowlist`.
+The record is shown where a person reads the result, not only in JSON: `scan` prints each line to stderr, after a warning that an operator list is applied; the `validate` and `risk` text, Markdown and JUnit reports list them (JUnit in `system-out`, not as a failure), and so do the Action's logs and step summary, which shows the scan's own record when neither `validate` nor `risk-check` runs; SARIF output carries them in `runs[0].properties.credentialAllowlist`. Only the record's own lines are shown: those that start with `operator credential allowlist` or `project credential allowlist`.
 
 ```yaml
 allow:
@@ -54,12 +54,12 @@ allow:
     reason: "Checked-in documentation samples."
 ```
 
-Each entry has a `reason` (one line, at most 200 characters, not blank) and exactly one of:
+Each entry has a `reason` (one line, at most 200 characters, with at least one letter, digit, punctuation mark or symbol, and no control, format, private-use or unassigned character) and exactly one of:
 
 | Field | Matches |
 | --- | --- |
 | `fingerprint` | 64 lowercase hex digits. SHA-256 of the token after NFKC and after format characters, spaces and variation selectors are removed. The finding does not print this digest. |
-| `path` | A relative glob. `*` is one path segment, `**` is any number of segments. No absolute path, backslash, `..`, or control or format character. At least one segment must be a plain name without `*` or `?`: `docs/**`, `**/README.md` and `docs/**/*.md` are accepted; `**`, `*`, `**/*`, `**/*.*`, `**/.*` and `*.md` are refused, because each reaches nearly every file. |
+| `path` | A relative glob. `*` is one path segment, `**` is any number of segments. No absolute path, backslash, `.` or `..` segment, empty segment, control or format character, or vendor token shape, including one glued to the word before it, split by spaces or written in compatibility forms (the glob is printed in every record). At least one segment must be a plain name without `*` or `?`: `docs/**`, `**/README.md` and `docs/**/*.md` are accepted; `**`, `*`, `**/*`, `**/*.*`, `**/.*` and `*.md` are refused, because each reaches nearly every file. |
 
 A path entry suppresses every vendor-shaped token in each matching file, including in MCP launch arguments, headers and env values of a matching config; other credential findings there, such as a generic secret in an env value, stay. A fingerprint entry suppresses that spelling in every collected file. At most 256 entries.
 

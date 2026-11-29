@@ -921,8 +921,9 @@ def run(
         # What the allowlist did belongs in the summary a reviewer reads, not only the log.
         from nexus_symbiote.credential_allowlist import credential_allowlist_record
 
-        # Risk and validate repeat one collection; whichever report was read carries it.
-        weakened = report or document or {}
+        # Risk and validate repeat one collection; whichever report was read carries it,
+        # and without either gate the scan's own record in the inventory does.
+        weakened = report or document or inventory.get("metadata") or {}
         notes.extend(
             f"Credential allowlist: {_markdown(line)}"
             for line in credential_allowlist_record(weakened.get("policy_weakened"))
