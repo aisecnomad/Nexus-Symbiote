@@ -337,3 +337,15 @@ def test_a_receipt_that_drops_or_garbles_a_count_narrows(tmp_path: Path) -> None
         code, report = _diff(old, new)
         assert code == 1, (name, report)
         assert any("coverage narrowed" in str(a) for a in report["security_alerts"]), name
+
+
+def test_identical_snapshots_with_recorded_advisories_stay_quiet(tmp_path: Path) -> None:
+    project = _project(tmp_path, "pillow==9.0.0\n")
+    feed = _write_feed(tmp_path / "feed" / "osv.json", [_record("PYSEC-1", version="9.0.0")])
+    scanned = _scan(project, tmp_path / "scan.json", "--all-packages", "--advisory-db", str(feed))
+    copy = tmp_path / "copy.json"
+    copy.write_text(scanned.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _recorded(scanned) == ["PYSEC-1"]
+    code, report = _diff(scanned, copy)
+    assert code == 0, report
+    assert report["security_alerts"] == []
