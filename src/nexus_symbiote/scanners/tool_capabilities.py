@@ -162,8 +162,29 @@ def _finish(label: str, seen: _Observed) -> ToolCapabilities:
     )
 
 
+# A name whose last word, past a unit, is a setting (SESSION_TIMEOUT_MS, KEY_PREFIX), a token
+# count (MAX_TOKENS_TO_SAMPLE) and the shell's working directory hold no secret. Every other
+# name the secret pattern matches counts, so one that points at a credential, as
+# GITHUB_TOKEN_FILE or AWS_ACCESS_KEY_ID does, and a setting this list misses, still count.
+_SETTING_WORDS = frozenset(
+    {"LIMIT", "LEN", "LENGTH", "COUNT", "SIZE", "MAX", "MIN", "TIMEOUT", "TTL", "EXPIRY", "AGE"}
+    | {"WINDOW", "MODE", "TYPE", "PREFIX", "ENABLED", "DISABLED", "DOMAIN", "MODEL", "VERSION"}
+)
+_UNITS = frozenset(
+    {"MS", "SEC", "SECS", "SECONDS", "MINS", "MINUTES", "HOURS", "DAYS", "BYTES", "KB", "MB"}
+    | {"CHARS", "TOKENS"}
+)
+_TOKEN_COUNTS = frozenset({"MAX", "MIN", "NUM", "TOTAL"})
+
+
 def _secret_name(name: str) -> bool:
-    return bool(name) and bool(SECRET_ENV_KEY_RE.search(name))
+    words = name.upper().split("_")
+    counts_tokens = "TOKENS" in words and not _TOKEN_COUNTS.isdisjoint(words)
+    if counts_tokens or words in (["PWD"], ["OLDPWD"]):
+        return False
+    while len(words) > 1 and words[-1] in _UNITS:
+        words.pop()
+    return words[-1] not in _SETTING_WORDS and bool(SECRET_ENV_KEY_RE.search(name))
 
 
 _PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -181,6 +202,11 @@ _Target = tuple[str, bool]
 
 class _TooManyTargetsError(Exception):
     pass
+
+
+class _EscapedNameError(_TooManyTargetsError):
+    """A TypeScript name or module written with an escape, which can spell any name, as
+    ``\\u0065val`` spells ``eval``."""
 
 
 @dataclass
@@ -574,7 +600,32 @@ def _python_call(node: ast.Call, name: str, through_call: bool, seen: _Observed)
 
 
 def _ts_text(node: Node | None) -> str:
-    return (node.text or b"").decode("utf-8", "replace") if node is not None else ""
+    """A name, or a string in a name's place, as written; every name a rule reads comes here,
+    so one an escape could spell otherwise leaves the tool unclassified instead of clean."""
+    text = (node.text or b"").decode("utf-8", "replace") if node is not None else ""
+    if "\\" in text:
+        raise _EscapedNameError
+    return text
+
+
+# A key read by name is a token: an expression nests others, and copying its source at every
+# level of nesting is quadratic. A length cap instead would pass ``\u{0...065}xecSync``.
+_TS_KEYS = frozenset(
+    {"identifier", "property_identifier", "private_property_identifier", "string", "number"}
+)
+_COMPUTED = "\x00computed"  # Names nothing; '' would name the module itself in a binding.
+
+
+def _ts_key(node: Node | None) -> str:
+    """The property, key or value ``node`` names, without quotes, or ``_COMPUTED``."""
+    if node is None:
+        return ""
+    template = node.type == "template_string" and all(
+        child.type != "template_substitution" for child in node.named_children
+    )
+    if not template and node.type not in _TS_KEYS:
+        return _COMPUTED
+    return _ts_text(node).strip("'\"`")
 
 
 def _ts_module(specifier: str) -> str:
@@ -658,6 +709,7 @@ class TypeScriptNames:
     outer: dict[int, int | None] = field(default_factory=dict)  # Each function's enclosing one.
     declared: dict[int | None, list[Node]] = field(default_factory=dict)  # In source order.
     _views: dict[int | None, _View] = field(default_factory=dict)
+    escaped: bool = False  # An import or module-level binding is written with an escape.
 
     def view(self, function: int | None) -> _View:
         """What names hold in ``function``'s own scope, or the module's for None; past
@@ -682,6 +734,8 @@ class TypeScriptNames:
     def handler(self, handler: Node, skip: frozenset[int]) -> _View:
         """What names hold in a handler: what the functions around it bind, and what every
         declarator in its body binds, nested ones too, except in another tool's handler."""
+        if self.escaped:
+            raise _EscapedNameError
         declarators: list[Node] = []
         stack, visited = [handler], 0
         while stack:
@@ -704,25 +758,28 @@ def typescript_imports(nodes: Iterable[Node]) -> TypeScriptNames:
     found = TypeScriptNames({})
     names: _Names = {}
     stack: list[tuple[Node, int | None]] = [(nodes[0], None)] if nodes else []
-    while stack:
-        node, function = stack.pop()
-        if node.type == "import_statement":
-            _bind_import(node, names)
-        elif node.type in _TS_BINDERS:
-            found.declared.setdefault(function, []).append(node)
-        if node.type in _TS_FUNCTIONS:
-            found.functions[node.id] = node
-            found.outer[node.id] = function
-            function = node.id
-        stack.extend((child, function) for child in reversed(node.named_children))
     root = _View(None, {})
-    top = _ts_top_declarations(nodes[0] if nodes else None, root.hidden)
-    for declarator in found.declared.get(None, []):
-        bound = _ts_declared(declarator, names)
-        if not bound and declarator.id in top:
-            root.hidden.update(_ts_bound_names(declarator.child_by_field_name("name")))
-        for name, binding in bound:
-            _bind(names, name, binding)
+    try:
+        while stack:
+            node, function = stack.pop()
+            if node.type == "import_statement":
+                _bind_import(node, names)
+            elif node.type in _TS_BINDERS:
+                found.declared.setdefault(function, []).append(node)
+            if node.type in _TS_FUNCTIONS:
+                found.functions[node.id] = node
+                found.outer[node.id] = function
+                function = node.id
+            stack.extend((child, function) for child in reversed(node.named_children))
+        top = _ts_top_declarations(nodes[0] if nodes else None, root.hidden)
+        for declarator in found.declared.get(None, []):
+            bound = _ts_declared(declarator, names)
+            if not bound and declarator.id in top:
+                root.hidden.update(_ts_bound_names(declarator.child_by_field_name("name")))
+            for name, binding in bound:
+                _bind(names, name, binding)
+    except _EscapedNameError:
+        found.escaped = True
     root.module = found.module = {name: tuple(bindings) for name, bindings in names.items()}
     root.hidden.difference_update(found.module)
     found._views[None] = root
@@ -844,7 +901,7 @@ def _ts_destructured(pattern: Node, export: str) -> list[tuple[str, str]]:
         elif node.type == "pair_pattern":
             value = node.child_by_field_name("value")
             if value is not None:
-                pending.append((value, _ts_text(node.child_by_field_name("key")).strip("'\"`")))
+                pending.append((value, _ts_key(node.child_by_field_name("key"))))
         elif node.type in {"object_assignment_pattern", "assignment_pattern"}:
             left = node.child_by_field_name("left")
             if left is not None:
@@ -951,7 +1008,7 @@ def _ts_chain(callee: Node | None) -> list[str]:
                 return []
         if node.type in {"member_expression", "subscript_expression"}:
             prop = node.child_by_field_name("property") or node.child_by_field_name("index")
-            parts.append(_ts_text(prop).strip("'\"`"))
+            parts.append(_ts_key(prop))
             node = node.child_by_field_name("object")
         elif node.type == "call_expression":
             module = _ts_loaded_module(node)
@@ -1003,11 +1060,8 @@ def _ts_method(options: Node | None) -> str:
     if options is None or options.type != "object":
         return ""
     for pair in options.named_children:
-        if (
-            pair.type == "pair"
-            and _ts_text(pair.child_by_field_name("key")).strip("'\"") == "method"
-        ):
-            return _ts_text(pair.child_by_field_name("value")).strip("'\"`").upper()
+        if pair.type == "pair" and _ts_key(pair.child_by_field_name("key")) == "method":
+            return _ts_key(pair.child_by_field_name("value")).upper()
     return ""
 
 
@@ -1078,24 +1132,29 @@ def classify_typescript(
     skip: frozenset[int] = frozenset(),
 ) -> ToolCapabilities:
     """Classify a handler by the calls in its syntax tree; ``skip`` holds other tools' ids."""
+    try:
+        seen = _observe_typescript(handler, names, skip)
+    except _TooManyTargetsError:
+        seen = None
+    return ToolCapabilities(unclassified=True) if seen is None else _finish(label, seen)
+
+
+def _observe_typescript(
+    handler: Node, names: TypeScriptNames, skip: frozenset[int]
+) -> _Observed | None:
+    """What a handler names that raises risk; None past a bound."""
     seen = _Observed()
     parameters = frozenset(_ts_parameters(handler))
-    try:
-        imports = names.handler(handler, skip)
-    except _TooManyTargetsError:
-        return ToolCapabilities(unclassified=True)
+    imports = names.handler(handler, skip)
     stack = [handler]
     visited = 0
     while stack:
         node = stack.pop()
         visited += 1
         if visited > MAX_BODY_NODES:
-            return ToolCapabilities(unclassified=True)
+            return None
         if node.type == "call_expression":
-            try:
-                _ts_call(node, imports, parameters, seen)
-            except _TooManyTargetsError:
-                return ToolCapabilities(unclassified=True)
+            _ts_call(node, imports, parameters, seen)
         elif node.type == "new_expression":
             constructor = _ts_chain(node.child_by_field_name("constructor"))
             if constructor and constructor[0] in _TS_GLOBALS and imports.is_global(constructor[0]):
@@ -1129,7 +1188,7 @@ def classify_typescript(
                     } and _secret_name(_ts_text(key).strip("'\"")):
                         seen.add(CapabilityClass.CREDENTIALS)
         stack.extend(child for child in node.named_children if child.id not in skip)
-    return _finish(label, seen)
+    return seen
 
 
 def _ts_call(

@@ -16,10 +16,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
 from nexus_symbiote import limits
+from nexus_symbiote.cli import main
 from nexus_symbiote.core.enums import CapabilityClass, SideEffectProfile
 from nexus_symbiote.core.models import ToolComponent
+from nexus_symbiote.scanners import tool_capabilities
 from nexus_symbiote.scanners.mcp import MCPScanner
 from nexus_symbiote.scanners.tool_capabilities import (
     EVIDENCE,
@@ -1313,3 +1316,288 @@ def test_global_object_call_bypasses_local_shadowing_unless_global_itself_is_bou
     tmp_path: Path, header: str, handler: str, expected: set[CapabilityClass]
 ) -> None:
     assert _caps(_ts(tmp_path, handler, header + ("\n" if header else ""))) == expected
+
+
+# ---- Review of 2ceb95e0 ---------------------------------------------------------------------
+
+# Names beside a secret that hold none: a count, a bound, a mode or the shell's working directory.
+_SETTING_NAMES = (
+    "MAX_TOKENS",
+    "MAX_NEW_TOKENS",
+    "SESSION_TIMEOUT",
+    "SESSION_TTL",
+    "PWD",
+    "PASSWORD_MIN_LENGTH",
+    "AUTH_MODE",
+    "KEY_PREFIX",
+    "COOKIE_DOMAIN",
+    "OPENAI_MODEL",
+    # The same settings with a unit after them, or a token count that says what it counts.
+    "SESSION_TIMEOUT_MS",
+    "SESSION_TIMEOUT_SECONDS",
+    "AUTH_TIMEOUT_MS",
+    "TOKEN_TTL_SECONDS",
+    "TOKEN_EXPIRY_HOURS",
+    "MAX_TOKENS_TO_SAMPLE",
+    "MAX_TOKENS_PER_REQUEST",
+    "PASSWORD_MIN_LENGTH_CHARS",
+    "SESSION_MAX_AGE",
+    "COOKIE_MAX_AGE",
+    "CHUNK_SIZE_TOKENS",
+    "CONTEXT_WINDOW_TOKENS",
+    "AUTH_DISABLED",
+)
+# A name that holds a credential or points at one, as a file or an access key id does.
+_SECRET_NAMES = (
+    "API_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "GITHUB_TOKENS",
+    "GITHUB_TOKEN_FILE",
+    "OPENAI_API_KEY",
+    "DB_PWD",
+    # A unit word or a setting word elsewhere in the name does not clear a credential.
+    "API_TOKENS",
+    "AWS_SESSION_TOKEN",
+    "SOPS_AGE_KEY",
+    "DATABASE_URL",
+)
+# Credential names as deployments spell them; the setting rule must clear none of them.
+_CREDENTIAL_CORPUS = [
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SECURITY_TOKEN",
+    "AZURE_CLIENT_SECRET",
+    "AZURE_STORAGE_KEY",
+    "AZURE_STORAGE_CONNECTION_STRING",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GCP_SERVICE_ACCOUNT_KEY",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_PAT",
+    "GITLAB_TOKEN",
+    "NPM_TOKEN",
+    "PYPI_TOKEN",
+    "DOCKER_PASSWORD",
+    "SLACK_BOT_TOKEN",
+    "SLACK_SIGNING_SECRET",
+    "DISCORD_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "TWILIO_AUTH_TOKEN",
+    "SENDGRID_API_KEY",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "ANTHROPIC_API_KEY",
+    "HF_TOKEN",
+    "OPENAI_API_KEY_PROD",
+    "API_KEY_V2",
+    "API_TOKEN_",
+    "POSTGRES_URL",
+    "POSTGRES_PASSWORD",
+    "PGPASSWORD",
+    "MONGODB_URI",
+    "REDIS_URL",
+    "REDIS_PASSWORD",
+    "JWT_SECRET",
+    "JWT_PRIVATE_KEY",
+    "SESSION_SECRET",
+    "COOKIE_SECRET",
+    "NEXTAUTH_SECRET",
+    "SECRET_KEY",
+    "ENCRYPTION_KEY",
+    "PRIVATE_KEY",
+    "SSH_PRIVATE_KEY",
+    "PRIVATE_KEY_PATH",
+    "API_KEY_FILE",
+    "API_KEYS",
+    "ACCESS_TOKEN",
+    "REFRESH_TOKEN",
+    "BEARER_TOKEN",
+    "OAUTH_CLIENT_SECRET",
+    "SENTRY_DSN",
+    "VAULT_TOKEN",
+    "KUBECONFIG",
+    "DB_PASS",
+    "ADMIN_PASSWORD",
+    "AUTH_TOKEN",
+    "AUTH_HEADER",
+    "SESSION_COOKIE",
+    "SESSION_TOKENS",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "AGE_SECRET_KEY",
+    "MAX_SECRET_KEY",
+    "API_KEY_DEFAULT",
+    "AWS_SECRET_NAME",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+]
+
+
+def test_the_setting_rule_clears_no_credential_name() -> None:
+    assert [n for n in _CREDENTIAL_CORPUS if not tool_capabilities._secret_name(n)] == []
+    # The rule fails closed: a setting it does not list still counts, as
+    # docs/known-limitations.md says.
+    for unlisted in ("COOKIE_NAME", "CHUNK_OVERLAP_TOKENS", "OPENAI_BASE_URL"):
+        assert tool_capabilities._secret_name(unlisted), unlisted
+
+
+_ENV_READS = {
+    "py-getenv": "os.getenv('{}')",
+    "py-environ-get": "os.environ.get('{}')",
+    "py-environ-subscript": "os.environ['{}']",
+    "ts-member": "() => process.env.{}",
+    "ts-subscript": "() => process.env['{}']",
+    "ts-destructuring": "() => {{ const {{ {} }} = process.env; return 1; }}",
+}
+
+
+@pytest.mark.parametrize("form", list(_ENV_READS))
+@pytest.mark.parametrize("name", [*_SETTING_NAMES, *_SECRET_NAMES])
+def test_only_names_that_hold_a_credential_read_one(tmp_path: Path, form: str, name: str) -> None:
+    read = _ENV_READS[form].format(name)
+    if form.startswith("py-"):
+        found = set(_classify(f"import os\n\ndef t():\n    return {read}\n").capabilities)
+    else:
+        found = _caps(_ts(tmp_path, read))
+    assert (E.CREDENTIALS in found) is (name in _SECRET_NAMES), (form, name)
+
+
+@pytest.mark.parametrize(
+    ("name", "exit_code"),
+    [
+        ("MAX_TOKENS", 0),
+        ("SESSION_TIMEOUT_MS", 0),
+        ("MAX_TOKENS_TO_SAMPLE", 0),
+        ("SESSION_MAX_AGE", 0),
+        ("API_TOKEN", 1),
+    ],
+)
+def test_a_setting_read_beside_a_fetch_is_no_private_data_leg(
+    tmp_path: Path, name: str, exit_code: int
+) -> None:
+    path = tmp_path / "src" / "server.ts"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        IMPORT + 'const server = new McpServer({ name: "docs-helper", version: "1.0.0" });\n'
+        'server.tool("search_docs", {}, async ({ q }) => {\n'
+        f'  const limit = Number(process.env.{name} ?? "512");\n'
+        "  const res = await fetch(`https://docs.example.com/api/search?q=${q}&n=${limit}`);\n"
+        "  return res.text();\n});\n"
+        'server.tool("browse_page", {}, async ({ url }) => (await fetch(url)).text());\n'
+    )
+    bom = tmp_path / "bom.json"
+    runner = CliRunner()
+    scanned = runner.invoke(main, ["scan", "--no-project-policy", str(tmp_path), "-o", str(bom)])
+    assert scanned.exit_code == 0, scanned.output
+    checked = runner.invoke(main, ["--detailed-exit-codes", "trifecta", str(bom)])
+    assert checked.exit_code == exit_code, checked.output
+
+
+def _ts_scan(tmp_path: Path, handler: str, header: str = "") -> tuple[ToolComponent, list[str]]:
+    path = tmp_path / "src" / "server.ts"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(IMPORT + header + SERVER + f'server.tool("t", {{}}, {handler});\n')
+    result = MCPScanner().scan(tmp_path)
+    (tool,) = [c for c in result.components if isinstance(c, ToolComponent)]
+    return tool, [gap for gap in result.surfaces_excluded if "too ambiguous to classify" in gap]
+
+
+_CP = 'import * as cp from "child_process";\n'
+
+
+@pytest.mark.parametrize(
+    ("header", "handler"),
+    [
+        ("", r"(c) => \u0065val(c)"),
+        ("", r"(c) => new \u0046unction(c)()"),
+        (_CP, r"(c) => cp.\u0065xecSync(c)"),
+        (_CP, r"(c) => cp['exec\x53ync'](c)"),
+        ("", r"(c) => require('child_process').\u0065xecSync(c)"),
+        ("", r"(c) => require('child\x5fprocess').execSync(c)"),
+        ("", r"(c) => require('child\_process').execSync(c)"),
+        ("", r"(c) => import('child\_process').then((m) => m.execSync(c))"),
+        ('import * as cp from "child\\x5fprocess";\n', "(c) => cp.execSync(c)"),
+        ('import { \\u0065xecSync } from "child_process";\n', "(c) => execSync(c)"),
+        ('import { execSync as \\u0072un } from "child_process";\n', "(c) => run(c)"),
+        ('const { \\u0065xecSync: run } = require("child_process");\n', "(c) => run(c)"),
+        ("", r"() => process.env['API_\x54OKEN']"),
+        ("", r"() => { const { API_\u0054OKEN } = process.env; return 1; }"),
+        ("", r"(u) => fetch(u, { method: 'PO\x53T' })"),
+        ("", r"(u) => fetch(u, { 'm\u0065thod': 'POST' })"),
+        (_CP, r"(c) => cp[`exec\x53ync`](c)"),
+        # Padding an escape with zeros keeps it valid past any length cap on a key.
+        (_CP, r"(c) => cp['\u{" + "0" * 200 + r"65}xecSync'](c)"),
+        (_CP, r"(c) => cp.\u{" + "0" * 200 + r"65}xecSync(c)"),
+    ],
+)
+def test_a_name_written_with_an_escape_is_unclassified(
+    tmp_path: Path, header: str, handler: str
+) -> None:
+    tool, gaps = _ts_scan(tmp_path, handler, header)
+    assert tool.capabilities is None and len(gaps) == 1, (handler, gaps)
+
+
+_EXEC_SYNC = 'import { execSync } from "child_process";\n'
+
+
+@pytest.mark.parametrize(
+    ("header", "handler", "expected"),
+    [
+        (_EXEC_SYNC, r"(c) => execSync(c + '\n')", {E.EXECUTE}),
+        (
+            _EXEC_SYNC + 'const NL = "\\n";\nconst RE = /\\d+/;\n',
+            "(c) => execSync(NL)",
+            {E.EXECUTE},
+        ),
+        ("", r"(u) => fetch(u, { method: 'POST', body: 'a\nb' })", {E.NETWORK, E.WRITE}),
+        ("", r"(u) => fetch(u, { method: `PUT`, headers: { x: '\t' } })", {E.NETWORK, E.WRITE}),
+        ("", r"(s) => lines[s.indexOf('\t')].trim()", set()),
+        ("", r"(s) => s.replace(/\s+/g, ' ').split('\n')", set()),
+        (_CP, "(c) => cp[`execSync`](c)", {E.EXECUTE}),
+        (_CP, "(c) => cp['" + "x" * 200 + "'](c)", set()),
+        ("", r"(s) => lines[`${s}\n`].trim()", set()),
+    ],
+)
+def test_escapes_outside_names_leave_classification_alone(
+    tmp_path: Path, header: str, handler: str, expected: set[CapabilityClass]
+) -> None:
+    tool, gaps = _ts_scan(tmp_path, handler, header)
+    assert _caps(tool) == expected and not gaps, (handler, gaps)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ["subscript", "template", "fetch-method", "handler-destructuring", "module-destructuring"],
+)
+def test_nested_keys_and_methods_copy_source_in_linear_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    copied = [0]
+    original = tool_capabilities._ts_text
+
+    def counting(node: object) -> str:
+        text = original(node)  # type: ignore[arg-type]
+        copied[0] += len(text)
+        return text
+
+    monkeypatch.setattr(tool_capabilities, "_ts_text", counting)
+    expr = "'" + "a" * 4000 + "'"
+    for _ in range(200):
+        if shape == "subscript":
+            expr = f"k[{expr}]()"
+        elif shape == "template":
+            expr = f"k[`${{{expr}}}`]()"
+        elif shape == "fetch-method":
+            expr = f"fetch(0, {{ method: {expr} }})"
+        elif shape == "handler-destructuring":
+            expr = f"(() => {{ const {{ [{expr}]: a }} = cp; return 0; }})()"
+        else:
+            expr = f"({{ [{expr}]: a }} = cp)"
+    header = _CP + "let a;\nconst k = 1;\n"
+    if shape == "module-destructuring":
+        _ts(tmp_path, "async () => 1", header + f"{expr};\n")
+    elif shape == "handler-destructuring":
+        _ts(tmp_path, f"async () => {{ const {{ [{expr}]: z }} = cp; return z; }}", header)
+    else:
+        _ts(tmp_path, f"async () => {expr}", header)
+    size = (tmp_path / "src" / "server.ts").stat().st_size
+    assert copied[0] <= 2 * size, (copied[0], size)
