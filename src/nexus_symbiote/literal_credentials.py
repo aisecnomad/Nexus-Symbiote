@@ -488,9 +488,6 @@ def _shifted(boundaries: list[int], matches: Iterator[re.Match[str]]) -> list[in
 
 
 _PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[ru]?)(?P<quote>"{3}|'{3}|"|')""")
-_POSSIBLE_PYTHON_JOIN = re.compile(
-    r"""['"][ \t]*(?:\+[ \t]*)?(?:\r\n?|\n)[ \t]*(?:\+[ \t]*)?[rRuU]?['"]"""
-)
 
 
 # Python 3.12 splits an f-string into start, middle and end tokens, and 3.14 a t-string.
