@@ -543,7 +543,8 @@ def test_evidence_profile_matches_original_ref_before_display_redaction():
     missing = _call_tool(
         server, "evidence_profile", {"component_ref": f"{origin}/components/missing"}
     )
-    assert missing["structuredContent"]["total"] == 0
+    assert missing["isError"] is True
+    assert missing["structuredContent"] == {"error": "Unknown component_ref"}
 
 
 def test_unscored_and_unchecked_advisories_remain_distinct(tmp_path):
@@ -1329,7 +1330,8 @@ def test_field_truncation_reply_cap_untrusted_notices_and_blast_radius_paginatio
     findings = _call_tool(server, "get_findings", {"limit": 1})["structuredContent"]
     detail = findings["findings"][0]["detail"]
     assert len(detail) < 2200
-    assert f"[truncated; sha256={expected_sha}]" in detail
+    assert "[truncated; redacted_sha256=" in detail
+    assert expected_sha not in detail
 
     # Blast radius pagination
     deps = [ToolComponent(bom_ref=f"tool:leaf-{i}", name=f"leaf-{i}") for i in range(5)]
@@ -1469,3 +1471,163 @@ def test_straddling_secret_and_wire_envelope_limit_and_surrogate_handle():
     all_details = "\n".join(f["detail"] for f in content["findings"])
     assert "sk-ant-" not in all_details
     assert "ghp_" not in all_details
+
+
+@pytest.mark.parametrize(
+    "tool", ["get_findings", "get_advisories", "evidence_profile", "blast_radius"]
+)
+def test_a_reference_that_names_no_component_is_refused(tool: str):
+    bom = _build_rich_bom()
+    stale = _call_tool(OfflineMCPServer(bom), "list_components")["structuredContent"]["components"][
+        0
+    ]["ref_handle"]
+    server = OfflineMCPServer(bom)
+    real = _call_tool(server, "list_components")["structuredContent"]["components"][0]
+    for ref in (stale, "ref:" + "0" * 24, real["bom_ref"] + "x"):
+        result = _call_tool(server, tool, {"component_ref": ref})
+        assert result["isError"] is True
+        assert result["structuredContent"] == {"error": "Unknown component_ref"}
+
+
+def test_non_idempotent_altered_display_cannot_resolve_to_different_component():
+    from nexus_symbiote.mcp_server import _clean_text
+
+    altered_raw = "model:models/token:secretvalue\nweights.pkl"
+    colliding_display = _clean_text(altered_raw)
+    assert colliding_display != altered_raw
+    comp_a = ModelComponent(
+        bom_ref=altered_raw,
+        name="critical-a",
+        serialization_safety=SerializationSafety.UNSAFE_CODE_EXECUTION,
+    )
+    comp_b = ModelComponent(bom_ref=colliding_display, name="clean-b")
+    server = OfflineMCPServer(AIBOM(components=[comp_a, comp_b]))
+
+    listed = _call_tool(server, "list_components")["structuredContent"]["components"]
+    by_name = {row["name"]: row for row in listed}
+    assert by_name["critical-a"]["bom_ref_ambiguous"] is True
+    assert by_name["clean-b"]["bom_ref_ambiguous"] is True
+
+    # Querying by colliding_display MUST be refused, NOT routed to clean-b!
+    for tool in ("get_findings", "evidence_profile", "blast_radius"):
+        res = _call_tool(server, tool, {"component_ref": colliding_display})
+        assert res["isError"] is True
+        assert "ref_handle" in res["structuredContent"]["error"]
+
+    # Querying by each component's ref_handle reaches the exact component.
+    crit_findings = _call_tool(
+        server, "get_findings", {"component_ref": by_name["critical-a"]["ref_handle"]}
+    )["structuredContent"]
+    assert crit_findings["total"] >= 1
+    clean_findings = _call_tool(
+        server, "get_findings", {"component_ref": by_name["clean-b"]["ref_handle"]}
+    )["structuredContent"]
+    assert clean_findings["total"] == 0
+
+
+def test_evidence_profile_entry_carries_the_queried_handle():
+    a = ModelComponent(
+        bom_ref="model:models/evil" + chr(0x2764) + chr(0xFE0F) + ".pkl",
+        name="evil",
+        serialization_safety=SerializationSafety.UNSAFE_CODE_EXECUTION,
+    )
+    b = ModelComponent(
+        bom_ref="model:models/evil" + chr(0x2764) + chr(0xFFFD) + ".pkl",
+        name="clean",
+    )
+    c = ModelComponent(bom_ref="model:models/zwsp\u200b.pkl", name="zwsp")
+    server = OfflineMCPServer(AIBOM(components=[a, b, c]))
+    for row in _call_tool(server, "list_components")["structuredContent"]["components"]:
+        entry = _call_tool(server, "evidence_profile", {"component_ref": row["ref_handle"]})[
+            "structuredContent"
+        ]["components"][0]
+        assert entry.get("ref_handle") == row["ref_handle"]
+        assert entry["name"] == row["name"]
+
+
+def test_reply_cap_evicts_self_reported_before_bound_kev_and_pages_dependents(tmp_path):
+    # 1. 60 large self-reported advisories + 1 real bound KEV row -> bound KEV MUST survive cap!
+    fake_embedded = [
+        {"id": f"CVE-FAKE-{i:04d}", "severity": "critical", "summary": "S" * 1900}
+        for i in range(60)
+    ]
+    pkg = RegistryEntryComponent(
+        bom_ref="pkg:pypi/core@1.0.0",
+        name="core",
+        properties={"advisories": fake_embedded},
+    )
+    bom = AIBOM(components=[pkg])
+    digest = hash_bytes(bom.to_native_json().encode())
+    report = AdvisoryReport(
+        components_checked=1,
+        inventory_sha256=digest,
+        errors=[],
+        advisories=[
+            {
+                "id": "CVE-BOUND-KEV",
+                "component_ref": "pkg:pypi/core@1.0.0",
+                "severity": "critical",
+                "in_kev": True,
+                "epss_score": 0.95,
+            }
+        ],
+    ).to_dict()
+    adv_path = tmp_path / "bound.json"
+    adv_path.write_text(json.dumps(report), encoding="utf-8")
+    loaded = load_advisory_report(adv_path, expected_inventory_sha256=digest)
+    server = OfflineMCPServer(bom, advisory_report=loaded)
+    res = _call_tool(server, "get_advisories", {"limit": 60})
+    assert res["isError"] is False
+    sc = res["structuredContent"]
+    assert [a["id"] for a in sc["advisories"]] == ["CVE-BOUND-KEV"]
+
+    # 2. Large dependent graph in blast_radius stays cleanly paged (never hits fallback error!).
+    target = ToolComponent(bom_ref="tool:target", name="target")
+    dependents = [AgentComponent(bom_ref=f"agent:dep-{i}", name=f"dep-{i}") for i in range(120)]
+    edges = [
+        DependencyEdge(
+            source_ref=f"agent:dep-{i}", target_ref="tool:target", relationship="invokes"
+        )
+        for i in range(120)
+    ]
+    srv_dep = OfflineMCPServer(AIBOM(components=[target, *dependents], dependencies=edges))
+    br = _call_tool(srv_dep, "blast_radius", {"component_ref": "tool:target", "limit": 10})
+    assert br["isError"] is False
+    assert br["structuredContent"]["affected_agents_total"] == 120
+    assert len(br["structuredContent"]["affected_agents"]) == 10
+    assert br["structuredContent"]["truncated"] is True
+
+
+def test_clean_text_oversized_neutralizes_highest_sev_worst_key_collision_and_stray_colon():
+    from nexus_symbiote.mcp_server import _clean_text, _clean_value, _highest_sev
+
+    # Over-2KiB string still neutralizes ESC/bidi and redacts secrets inside the head.
+    dirty = f"\x1b[31m\u202e {_SYNTHETIC_FIXTURE} " + ("x" * 3000)
+    cleaned = _clean_text(dirty)
+    assert "\x1b" not in cleaned
+    assert "\u202e" not in cleaned
+    assert _SYNTHETIC_FIXTURE not in cleaned
+    assert "[truncated; redacted_sha256=" in cleaned
+
+    # _highest_sev picks worst severity even when low comes first.
+    low = RiskAssessment(severity=RiskSeverity.LOW, category="c", detail="l")
+    crit = RiskAssessment(severity=RiskSeverity.CRITICAL, category="c", detail="h")
+    assert _highest_sev([low, crit]) == "critical"
+
+    # _clean_value preserves colliding cleaned dict keys without dropping values.
+    colliding = _clean_value({"a\u200b": 1, "a\u200c": 2})
+    assert len(colliding) == 2 and sorted(colliding.values()) == [1, 2]
+
+    # Arbitrary 'word: value' line does NOT enter Content-Length header mode and swallow next request.
+    server = OfflineMCPServer(_build_rich_bom())
+    stream = (
+        b"note: not-a-header\n"
+        + json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}).encode()
+        + b"\n"
+    )
+    out = io.BytesIO()
+    assert run_mcp_server_streams(server, client_in=io.BytesIO(stream), client_out=out) == 0
+    replies = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+    assert len(replies) == 2
+    assert replies[0]["error"]["code"] == -32700
+    assert replies[1] == {"id": 9, "jsonrpc": "2.0", "result": {}}

@@ -63,7 +63,7 @@ _SEVERITY_ORDER: dict[str, int] = {
     "info": 0,
 }
 _CONTENT_LENGTH_RE = re.compile(r"^content-length:\s*(\d+)$", re.IGNORECASE | re.ASCII)
-_HEADER_LINE_RE = re.compile(rb"^[A-Za-z0-9-]+:")
+_TRAILING_TOKEN_RUN = re.compile(r"[A-Za-z0-9_.-]{8,}$")
 
 _READ_ONLY_ANNOTATIONS: dict[str, bool] = {
     "readOnlyHint": True,
@@ -72,190 +72,110 @@ _READ_ONLY_ANNOTATIONS: dict[str, bool] = {
     "openWorldHint": False,
 }
 
+_SEV_PROP: dict[str, Any] = {
+    "type": "string",
+    "enum": ["critical", "high", "medium", "low", "info"],
+}
+_PAGE_PROPS: dict[str, Any] = {
+    "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
+    "limit": {"type": "integer", "minimum": 1, "maximum": DEFAULT_MAX_ITEMS},
+}
+_REF_PROP: dict[str, Any] = {
+    "type": "string",
+    "maxLength": MAX_FILTER_CHARS,
+    "description": "Component ref_handle or exact unaltered bom_ref.",
+}
+
+
+def _tool_def(
+    name: str,
+    description: str,
+    properties: dict[str, Any],
+    *,
+    required: list[str] | None = None,
+) -> dict[str, Any]:
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = required
+    return {
+        "name": name,
+        "description": description + _UNTRUSTED_DATA_NOTICE,
+        "inputSchema": schema,
+        "annotations": dict(_READ_ONLY_ANNOTATIONS),
+    }
+
+
 _TOOLS: tuple[dict[str, Any], ...] = (
-    {
-        "name": "inventory_summary",
-        "description": (
-            "Summarize AgentBOM component types, finding severities, coverage status, "
-            "trifecta counts, and loaded advisory counts." + _UNTRUSTED_DATA_NOTICE
-        ),
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-    },
-    {
-        "name": "list_components",
-        "description": (
-            "List components in the AgentBOM with opaque per-session ref_handle values, "
-            "risk classes, versions, assurance levels, and highest severities."
-            + _UNTRUSTED_DATA_NOTICE
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "component_type": {
-                    "type": "string",
-                    "maxLength": MAX_FILTER_CHARS,
-                    "description": "Optional exact ComponentType filter (e.g. mcp-server, model).",
-                },
-                "name_contains": {
-                    "type": "string",
-                    "maxLength": MAX_FILTER_CHARS,
-                    "description": "Case-insensitive substring filter on component name.",
-                },
-                "min_severity": {
-                    "type": "string",
-                    "enum": ["critical", "high", "medium", "low", "info"],
-                },
-                "assurance_level": {
-                    "type": "string",
-                    "enum": ["declared", "observed", "verified"],
-                },
-                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-                "limit": {"type": "integer", "minimum": 1, "maximum": DEFAULT_MAX_ITEMS},
-            },
-            "additionalProperties": False,
+    _tool_def(
+        "inventory_summary",
+        "Summarize AgentBOM component types, finding severities, coverage status, "
+        "trifecta counts, and loaded advisory counts.",
+        {},
+    ),
+    _tool_def(
+        "list_components",
+        "List components in the AgentBOM with opaque per-session ref_handle values, "
+        "risk classes, versions, assurance levels, and highest severities.",
+        {
+            "component_type": {"type": "string", "maxLength": MAX_FILTER_CHARS},
+            "name_contains": {"type": "string", "maxLength": MAX_FILTER_CHARS},
+            "min_severity": dict(_SEV_PROP),
+            "assurance_level": {"type": "string", "enum": ["declared", "observed", "verified"]},
+            **_PAGE_PROPS,
         },
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-    },
-    {
-        "name": "get_findings",
-        "description": (
-            "Query findings in the AgentBOM with OWASP LLM/ASI, MITRE ATLAS, NIST AI RMF, "
-            "EU AI Act, ISO 42001, and CWE crosswalk references." + _UNTRUSTED_DATA_NOTICE
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "severity": {
-                    "type": "string",
-                    "enum": ["critical", "high", "medium", "low", "info"],
-                },
-                "category": {
-                    "type": "string",
-                    "maxLength": MAX_FILTER_CHARS,
-                    "description": "Optional exact finding category filter.",
-                },
-                "component_ref": {
-                    "type": "string",
-                    "maxLength": MAX_FILTER_CHARS,
-                    "description": "Optional component ref_handle or exact unaltered bom_ref.",
-                },
-                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-                "limit": {"type": "integer", "minimum": 1, "maximum": DEFAULT_MAX_ITEMS},
-            },
-            "additionalProperties": False,
+    ),
+    _tool_def(
+        "get_findings",
+        "Query findings in the AgentBOM with OWASP LLM/ASI, MITRE ATLAS, NIST AI RMF, "
+        "EU AI Act, ISO 42001, and CWE crosswalk references.",
+        {
+            "severity": dict(_SEV_PROP),
+            "category": {"type": "string", "maxLength": MAX_FILTER_CHARS},
+            "component_ref": dict(_REF_PROP),
+            **_PAGE_PROPS,
         },
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-    },
-    {
-        "name": "get_advisories",
-        "description": (
-            "Query matched advisories from an attached SHA-bound --advisories report "
-            "(untrusted embedded component advisories are returned separately without KEV/EPSS)."
-            + _UNTRUSTED_DATA_NOTICE
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "component_ref": {
-                    "type": "string",
-                    "maxLength": MAX_FILTER_CHARS,
-                    "description": "Optional component ref_handle or exact unaltered bom_ref.",
-                },
-                "min_severity": {
-                    "type": "string",
-                    "enum": ["critical", "high", "medium", "low", "info"],
-                },
-                "kev_only": {"type": "boolean"},
-                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-                "limit": {"type": "integer", "minimum": 1, "maximum": DEFAULT_MAX_ITEMS},
-            },
-            "additionalProperties": False,
+    ),
+    _tool_def(
+        "get_advisories",
+        "Query matched advisories from an attached SHA-bound --advisories report "
+        "(untrusted embedded component advisories are returned separately without KEV/EPSS).",
+        {
+            "component_ref": dict(_REF_PROP),
+            "min_severity": dict(_SEV_PROP),
+            "kev_only": {"type": "boolean"},
+            **_PAGE_PROPS,
         },
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-    },
-    {
-        "name": "blast_radius",
-        "description": (
-            "Compute repository association blast radius for a component (affected agents, "
-            "reachable components, shared credential env names, and reachable bound advisories)."
-            + _UNTRUSTED_DATA_NOTICE
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "component_ref": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": MAX_FILTER_CHARS,
-                    "description": "Target component ref_handle or exact unaltered bom_ref.",
-                },
-                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-                "limit": {"type": "integer", "minimum": 1, "maximum": DEFAULT_MAX_ITEMS},
-            },
-            "required": ["component_ref"],
-            "additionalProperties": False,
+    ),
+    _tool_def(
+        "blast_radius",
+        "Compute repository association blast radius for a component (affected agents, "
+        "reachable components, shared credential env names, and reachable bound advisories).",
+        {"component_ref": {**_REF_PROP, "minLength": 1}, **_PAGE_PROPS},
+        required=["component_ref"],
+    ),
+    _tool_def(
+        "trifecta_flows",
+        "Query lethal-trifecta, chained toxic-flow, and cross-server tool-shadowing findings.",
+        {"min_severity": dict(_SEV_PROP), "include_shadowing": {"type": "boolean"}, **_PAGE_PROPS},
+    ),
+    _tool_def(
+        "evidence_profile",
+        "Inspect per-component pinning, digest, signature, and claim evidence status "
+        "without synthetic trust scores.",
+        {"component_ref": dict(_REF_PROP), **_PAGE_PROPS},
+    ),
+    _tool_def(
+        "minimum_elements",
+        "Evaluate G7 AI SBOM minimum-element coverage of the AgentBOM CycloneDX 1.7 export.",
+        {
+            "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
         },
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-    },
-    {
-        "name": "trifecta_flows",
-        "description": (
-            "Query lethal-trifecta, chained toxic-flow, and cross-server tool-shadowing findings."
-            + _UNTRUSTED_DATA_NOTICE
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "min_severity": {
-                    "type": "string",
-                    "enum": ["critical", "high", "medium", "low", "info"],
-                },
-                "include_shadowing": {"type": "boolean"},
-                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-                "limit": {"type": "integer", "minimum": 1, "maximum": DEFAULT_MAX_ITEMS},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-    },
-    {
-        "name": "evidence_profile",
-        "description": (
-            "Inspect per-component pinning, digest, signature, and claim evidence status "
-            "without synthetic trust scores." + _UNTRUSTED_DATA_NOTICE
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "component_ref": {
-                    "type": "string",
-                    "maxLength": MAX_FILTER_CHARS,
-                    "description": "Optional component ref_handle or exact unaltered bom_ref.",
-                },
-                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-                "limit": {"type": "integer", "minimum": 1, "maximum": DEFAULT_MAX_ITEMS},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-    },
-    {
-        "name": "minimum_elements",
-        "description": (
-            "Evaluate G7 AI SBOM minimum-element coverage of the AgentBOM CycloneDX 1.7 export."
-            + _UNTRUSTED_DATA_NOTICE
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": dict(_READ_ONLY_ANNOTATIONS),
-    },
+    ),
 )
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {tool["name"]: tool["inputSchema"] for tool in _TOOLS}
 
@@ -283,8 +203,13 @@ def _clean_text(value: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
     probe = raw[: max_chars + 512] if len(raw) > max_chars else raw
     cleaned = neutralize(redact_text(probe))
     if len(raw) > max_chars or len(cleaned) > max_chars:
-        digest = hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()
-        return f"{cleaned[:max_chars]}... [truncated; sha256={digest}]"
+        head = cleaned[:max_chars]
+        # Drop any trailing partial token fragment cut at the boundary.
+        if len(cleaned) > max_chars and not cleaned[max_chars].isspace():
+            head = _TRAILING_TOKEN_RUN.sub("", head)
+        # Hash the redacted prefix (never the raw unredacted string) so no secret oracle exists.
+        digest = hashlib.sha256(cleaned.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+        return f"{head}... [truncated; redacted_sha256={digest}]"
     return cleaned
 
 
@@ -295,7 +220,16 @@ def _clean_value(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, str):
         return _clean_text(value)
     if isinstance(value, Mapping):
-        return {_clean_text(k): _clean_value(v, depth=depth + 1) for k, v in value.items()}
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            ck = _clean_text(k)
+            if ck in out:
+                n = 2
+                while f"{ck}#{n}" in out:
+                    n += 1
+                ck = f"{ck}#{n}"
+            out[ck] = _clean_value(v, depth=depth + 1)
+        return out
     if isinstance(value, list | tuple):
         return [_clean_value(item, depth=depth + 1) for item in value]
     return value
@@ -513,7 +447,7 @@ class OfflineMCPServer:
         self._handle_to_ref: dict[str, str] = {}
         self._ref_to_handle: dict[str, str] = {}
         self._ref_to_display: dict[str, str] = {}
-        self._display_ref_counts: dict[str, int] = {}
+        self._ref_collision_counts: dict[str, int] = {}
         self._altered_displays: set[str] = set()
         self._risks_by_ref: dict[str, list[Any]] = {}
         for comp in self._components_sorted:
@@ -526,9 +460,10 @@ class OfflineMCPServer:
             self._handle_to_ref[handle] = raw_ref
             self._ref_to_handle[raw_ref] = handle
             self._ref_to_display[raw_ref] = display
-            self._display_ref_counts[display] = self._display_ref_counts.get(display, 0) + 1
+            self._ref_collision_counts[display] = self._ref_collision_counts.get(display, 0) + 1
             if display != raw_ref:
                 self._altered_displays.add(display)
+                self._ref_collision_counts[raw_ref] = self._ref_collision_counts.get(raw_ref, 0) + 1
             self._risks_by_ref[raw_ref] = effective_component_risks(comp)
         self._advisories, self._self_reported_advisories = _collect_advisories(bom, advisory_report)
         self._advisories_by_ref: dict[str, list[_AdvisoryEntry]] = {}
@@ -536,23 +471,19 @@ class OfflineMCPServer:
             self._advisories_by_ref.setdefault(item.component_ref, []).append(item)
         self._trifecta_cache: TrifectaReport | None = None
 
-    def _resolve_component_ref(self, query: str, *, require_known: bool) -> str | None:
+    def _resolve_component_ref(self, query: str) -> str:
         if query in self._handle_to_ref:
             return self._handle_to_ref[query]
-        if query in self._ref_to_handle:
-            if self._display_ref_counts.get(query, 0) > 1:
-                raise ValueError(
-                    "Ambiguous component_ref; pass the opaque ref_handle from list_components."
-                )
-            return query
-        if query in self._altered_displays or self._display_ref_counts.get(query, 0) > 1:
+        # Refuse altered or colliding references BEFORE checking exact raw refs so a
+        # non-idempotent altered display cannot silently resolve to another component.
+        if query in self._altered_displays or self._ref_collision_counts.get(query, 0) > 1:
             raise ValueError(
                 "Displayed component_ref was altered or is ambiguous; "
                 "pass the opaque ref_handle from list_components."
             )
-        if require_known:
-            raise ValueError("Unknown component_ref")
-        return None
+        if query in self._ref_to_handle:
+            return query
+        raise ValueError("Unknown component_ref")
 
     def _trifecta(self) -> TrifectaReport:
         if self._trifecta_cache is None:
@@ -732,8 +663,12 @@ class OfflineMCPServer:
                 continue
             if isinstance(assurance_filter, str) and comp.assurance_level.value != assurance_filter:
                 continue
-            if needle is not None and needle not in _clean_text(comp.name).lower():
-                continue
+            if needle is not None:
+                raw_name = comp.name
+                if (
+                    raw_name.isascii() and needle not in raw_name.lower() and needle not in "***"
+                ) or needle not in _clean_text(raw_name).lower():
+                    continue
             risks = self._risks_by_ref[comp.bom_ref]
             highest = _highest_sev(risks)
             if min_rank >= 0 and _severity_rank(highest) < min_rank:
@@ -746,12 +681,16 @@ class OfflineMCPServer:
             cls = classify(comp)
             purl = getattr(comp, "package_url", None)
             display_ref = self._ref_to_display[comp.bom_ref]
+            ambiguous = (
+                self._ref_collision_counts.get(display_ref, 0) > 1
+                or self._ref_collision_counts.get(comp.bom_ref, 0) > 1
+            )
             page.append(
                 {
                     "ref_handle": self._ref_to_handle[comp.bom_ref],
                     "bom_ref": display_ref,
                     "bom_ref_altered": display_ref != comp.bom_ref,
-                    "bom_ref_ambiguous": self._display_ref_counts.get(display_ref, 0) > 1,
+                    "bom_ref_ambiguous": ambiguous,
                     "name": _clean_text(comp.name),
                     "component_type": comp.component_type.value,
                     "version": _clean_text(comp.version) if comp.version else None,
@@ -779,17 +718,9 @@ class OfflineMCPServer:
         offset = args.get("offset", 0)
         limit = args.get("limit", DEFAULT_LIST_LIMIT)
 
-        resolved_ref: str | None = None
-        if isinstance(ref_filter, str):
-            resolved_ref = self._resolve_component_ref(ref_filter, require_known=False)
-            if resolved_ref is None:
-                return {
-                    "total": 0,
-                    "offset": offset,
-                    "count": 0,
-                    "truncated": False,
-                    "findings": [],
-                }
+        resolved_ref = (
+            self._resolve_component_ref(ref_filter) if isinstance(ref_filter, str) else None
+        )
 
         raw_items: list[tuple[int, str, str, str, Any, Any]] = []
         for comp in self._components_sorted:
@@ -845,23 +776,9 @@ class OfflineMCPServer:
         limit = args.get("limit", DEFAULT_LIST_LIMIT)
         min_rank = _severity_rank(min_sev)
 
-        resolved_ref: str | None = None
-        if isinstance(ref_filter, str):
-            resolved_ref = self._resolve_component_ref(ref_filter, require_known=False)
-            if resolved_ref is None:
-                result: dict[str, Any] = {
-                    "total": 0,
-                    "offset": offset,
-                    "count": 0,
-                    "truncated": False,
-                    "advisories": [],
-                }
-                if self.advisory_report is not None:
-                    result["report"] = {
-                        "sha256": self.advisory_report.sha256,
-                        "coverage": self.advisory_report.coverage,
-                    }
-                return result
+        resolved_ref = (
+            self._resolve_component_ref(ref_filter) if isinstance(ref_filter, str) else None
+        )
 
         matched_entries = [
             entry
@@ -903,6 +820,9 @@ class OfflineMCPServer:
             if self_matched:
                 self_page = self_matched[offset : offset + limit]
                 result["self_reported_advisories_total"] = len(self_matched)
+                result["self_reported_advisories_truncated"] = offset + len(self_page) < len(
+                    self_matched
+                )
                 result["self_reported_advisories"] = [entry.to_dict() for entry in self_page]
         if self.advisory_report is not None:
             result["report"] = {
@@ -912,46 +832,65 @@ class OfflineMCPServer:
         return result
 
     def _tool_blast_radius(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        component_ref = self._resolve_component_ref(args["component_ref"], require_known=True)
-        assert component_ref is not None
+        component_ref = self._resolve_component_ref(args["component_ref"])
         offset = args.get("offset", 0)
         limit = args.get("limit", DEFAULT_LIST_LIMIT)
         raw = compute_blast_radius(self.bom, component_ref)
-        affected_all = list(raw.get("affected_agents", []))
-        reachable_all = list(raw.get("reachable_components", []))
-        reachable_set = {component_ref, *reachable_all}
-        adv_entries = [entry for entry in self._advisories if entry.component_ref in reachable_set]
-        self_adv_entries = [
-            entry
-            for entry in self._self_reported_advisories
-            if entry.component_ref in reachable_set
-        ]
-        cleaned = _clean_value(
-            {k: v for k, v in raw.items() if k not in ("affected_agents", "reachable_components")}
+        paged_keys = (
+            "affected_agents",
+            "reachable_components",
+            "dependent_components",
+            "declared_principals",
+            "mcp_gateways",
         )
-        aff_page = [_clean_text(r) for r in affected_all[offset : offset + limit]]
-        reach_page = [_clean_text(r) for r in reachable_all[offset : offset + limit]]
+        reachable_set = {component_ref, *raw.get("reachable_components", [])}
+        adv_entries = [e for e in self._advisories if e.component_ref in reachable_set]
+        self_adv_entries = [
+            e for e in self._self_reported_advisories if e.component_ref in reachable_set
+        ]
+        cleaned: dict[str, Any] = _clean_value(
+            {k: v for k, v in raw.items() if k not in (*paged_keys, "shared_credential_surfaces")}
+        )
+        truncated = False
+        for key in paged_keys:
+            if key in raw and isinstance(raw[key], list):
+                all_items = raw[key]
+                page_items = [_clean_text(r) for r in all_items[offset : offset + limit]]
+                cleaned[key], cleaned[f"{key}_total"] = page_items, len(all_items)
+                truncated = truncated or (offset + len(page_items) < len(all_items))
+        raw_shared = raw.get("shared_credential_surfaces")
+        if isinstance(raw_shared, Mapping):
+            items_all = list(raw_shared.items())
+            shared_page = {
+                _clean_text(k): [
+                    _clean_text(h) for h in (list(v) if isinstance(v, list) else [])[:limit]
+                ]
+                for k, v in items_all[offset : offset + limit]
+            }
+            cleaned["shared_credential_surfaces"] = shared_page
+            cleaned["shared_credential_surfaces_total"] = len(items_all)
+            truncated = (
+                truncated
+                or offset + len(shared_page) < len(items_all)
+                or any(
+                    isinstance(v, list) and len(v) > limit
+                    for _, v in items_all[offset : offset + limit]
+                )
+            )
         adv_page = [e.to_dict() for e in adv_entries[offset : offset + limit]]
         cleaned["ref_handle"] = self._ref_to_handle[component_ref]
-        cleaned["offset"] = offset
-        cleaned["limit"] = limit
-        cleaned["affected_agents"] = aff_page
-        cleaned["affected_agents_total"] = len(affected_all)
-        cleaned["reachable_components"] = reach_page
-        cleaned["reachable_components_total"] = len(reachable_all)
+        cleaned["offset"], cleaned["limit"] = offset, limit
         cleaned["reachable_advisories"] = adv_page
         cleaned["reachable_advisories_total"] = len(adv_entries)
-        cleaned["truncated"] = (
-            offset + len(aff_page) < len(affected_all)
-            or offset + len(reach_page) < len(reachable_all)
-            or offset + len(adv_page) < len(adv_entries)
-        )
+        cleaned["truncated"] = truncated or (offset + len(adv_page) < len(adv_entries))
         if self_adv_entries:
+            self_page = [e.to_dict() for e in self_adv_entries[offset : offset + limit]]
             cleaned["self_reported_advisories_total"] = len(self_adv_entries)
-            cleaned["self_reported_advisories"] = [
-                e.to_dict() for e in self_adv_entries[offset : offset + limit]
-            ]
-        return dict(cleaned)
+            cleaned["self_reported_advisories_truncated"] = offset + len(self_page) < len(
+                self_adv_entries
+            )
+            cleaned["self_reported_advisories"] = self_page
+        return cleaned
 
     def _tool_trifecta_flows(self, args: Mapping[str, Any]) -> dict[str, Any]:
         min_sev = args.get("min_severity")
@@ -968,14 +907,20 @@ class OfflineMCPServer:
             and (min_rank < 0 or _severity_rank(finding.severity.value) >= min_rank)
         ]
         page = [_clean_value(f.to_dict()) for f in matched_raw[offset : offset + limit]]
+        shadowed_all = list(report.shadowed_refs)
+        shadowed_page = [_clean_text(ref) for ref in shadowed_all[offset : offset + limit]]
         return {
             "scopes_evaluated": report.scopes_evaluated,
             "has_critical": report.has_critical,
-            "shadowed_refs": [_clean_text(ref) for ref in report.shadowed_refs[:DEFAULT_MAX_ITEMS]],
+            "shadowed_refs": shadowed_page,
+            "shadowed_refs_total": len(shadowed_all),
             "total": len(matched_raw),
             "offset": offset,
             "count": len(page),
-            "truncated": offset + len(page) < len(matched_raw),
+            "truncated": (
+                offset + len(page) < len(matched_raw)
+                or offset + len(shadowed_page) < len(shadowed_all)
+            ),
             "findings": page,
         }
 
@@ -985,25 +930,15 @@ class OfflineMCPServer:
         limit = args.get("limit", DEFAULT_LIST_LIMIT)
         matched = self._components_sorted
         if isinstance(ref_filter, str):
-            resolved_ref = self._resolve_component_ref(ref_filter, require_known=False)
-            if resolved_ref is None:
-                return {
-                    "schema": "nexus-symbiote.evidence-profile/v1",
-                    "total": 0,
-                    "offset": offset,
-                    "count": 0,
-                    "truncated": False,
-                    "components": [],
-                }
+            resolved_ref = self._resolve_component_ref(ref_filter)
             matched = [comp for comp in self._components_sorted if comp.bom_ref == resolved_ref]
         page_comps = matched[offset : offset + limit]
         profile = build_evidence_profile(AIBOM(components=page_comps))
         page: list[dict[str, Any]] = []
-        for item in profile["components"]:
+        for comp, item in zip(page_comps, profile["components"], strict=True):
             cleaned_item = _clean_value(item)
-            raw_ref = item.get("bom_ref") if isinstance(item, Mapping) else None
-            if isinstance(raw_ref, str) and raw_ref in self._ref_to_handle:
-                cleaned_item["ref_handle"] = self._ref_to_handle[raw_ref]
+            cleaned_item["ref_handle"] = self._ref_to_handle[comp.bom_ref]
+            cleaned_item["bom_ref"] = self._ref_to_display[comp.bom_ref]
             page.append(cleaned_item)
         return {
             "schema": _clean_value(profile.get("schema")),
@@ -1053,7 +988,8 @@ class OfflineMCPServer:
             text = json.dumps(bounded, indent=2, sort_keys=True, ensure_ascii=False)
             result_body: dict[str, Any] = {
                 "content": [{"type": "text", "text": text}],
-                "isError": is_error,
+                "isError": is_error
+                or ("error" in bounded and bounded.get("reply_truncated") is True),
             }
             if include_sc:
                 result_body["structuredContent"] = bounded
@@ -1087,21 +1023,29 @@ class OfflineMCPServer:
 
 
 _LIST_PAYLOAD_KEYS = (
+    # Always evict untrusted/self-reported and attacker-named lists BEFORE SHA-bound advisories.
+    "self_reported_advisories",
+    "shadowed_refs",
+    "dependent_components",
+    "declared_principals",
+    "mcp_gateways",
+    "reachable_components",
+    "affected_agents",
+    "non_present_elements",
     "components",
     "findings",
     "advisories",
-    "self_reported_advisories",
-    "non_present_elements",
     "reachable_advisories",
-    "reachable_components",
-    "affected_agents",
 )
 
 
 def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any]:
-    """Bound serialized reply size to ``max_bytes`` by trimming list tails cleanly."""
-    encoded = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8")
-    if len(encoded) <= max_bytes:
+    """Bound serialized reply size to ``max_bytes`` via O(log N) trimming."""
+
+    def _size(doc: Mapping[str, Any]) -> int:
+        return len(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+
+    if _size(payload) <= max_bytes:
         return payload
     trimmed = dict(payload)
     trimmed["reply_truncated"] = True
@@ -1110,22 +1054,43 @@ def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any
         items = trimmed.get(key)
         if not isinstance(items, list) or not items:
             continue
-        items = list(items)
-        while items:
-            items.pop()
-            trimmed[key] = items
+        # Test empty first; if still too large, drop whole list and move to next key.
+        trimmed[key] = []
+        if key == "self_reported_advisories":
+            trimmed["self_reported_advisories_truncated"] = True
+        if "count" in trimmed and key in (
+            "components",
+            "findings",
+            "advisories",
+            "non_present_elements",
+        ):
+            trimmed["count"] = 0
+        if _size(trimmed) > max_bytes:
+            continue
+        lo, hi = 0, len(items) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            trimmed[key] = items[:mid]
             if "count" in trimmed and key in (
                 "components",
                 "findings",
                 "advisories",
                 "non_present_elements",
             ):
-                trimmed["count"] = len(items)
-            encoded = json.dumps(trimmed, indent=2, sort_keys=True, ensure_ascii=False).encode(
-                "utf-8"
-            )
-            if len(encoded) <= max_bytes:
-                return trimmed
+                trimmed["count"] = mid
+            if _size(trimmed) <= max_bytes:
+                lo = mid
+            else:
+                hi = mid - 1
+        trimmed[key] = items[:lo]
+        if "count" in trimmed and key in (
+            "components",
+            "findings",
+            "advisories",
+            "non_present_elements",
+        ):
+            trimmed["count"] = lo
+        return trimmed
     return {
         "error": f"Reply exceeded {max_bytes} byte limit; retry with a smaller limit.",
         "reply_truncated": True,
@@ -1214,12 +1179,8 @@ def _next_frame(client_in: IO[bytes]) -> tuple[bytes, Literal["ndjson", "content
             )
         if not line.strip():
             continue
-        stripped_left = line.lstrip()
-        lower = stripped_left.lower()
-        if lower.startswith((b"content-length:", b"content-type:")) or (
-            not stripped_left.startswith((b"{", b"["))
-            and _HEADER_LINE_RE.match(stripped_left) is not None
-        ):
+        lower = line.lstrip().lower()
+        if lower.startswith((b"content-length:", b"content-type:")):
             if len(line) > MAX_HEADER_BYTES:
                 raise FrameError(
                     -32700,
