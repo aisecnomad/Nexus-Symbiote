@@ -39,6 +39,7 @@ _CANDIDATE_CHARS = 256
 _BACKSLASH_JOIN = re.compile(r"\\\n")
 _PLUS_JOIN = re.compile(r"""(?s)(['"])\s*\+\s*\1""")
 _ADJACENT_QUOTES = re.compile(r"""(?s)(['"])\s*\1""")
+_SPACE_RUN = re.compile(r"[ \t]{2,}")
 _CONFIG_SUFFIXES = frozenset({".json", ".jsonc", ".yaml", ".yml", ".toml"})
 _TEXT_SUFFIXES = frozenset(
     {
@@ -81,6 +82,9 @@ def _visible(text: str) -> str:
     ``normalize_credential`` also drops spaces, which glues a token to the words
     around it. That form is only for a space or mark inside the token's own body.
     """
+    if text.isascii():
+        # ASCII is its own NFKC form and holds no format character or variation selector.
+        return text
     folded = unicodedata.normalize("NFKC", text)
     kept: list[str] = []
     for char in folded:
@@ -267,6 +271,25 @@ def _cut_off_token(visible: str) -> bool:
     return False
 
 
+def _token_text_at_join(visible: str) -> bool:
+    """Whether token text touches the explicit join that ends ``visible``.
+
+    Only then can a match cross the cut with no whole prefix before it: after a space,
+    as in a continued argument list, the two sides stay separate words.
+    """
+    text = visible.rstrip()
+    if text.endswith("+"):
+        text = text[:-1].rstrip()
+        if not text.endswith(("'", '"')):
+            return False
+        text = text[:-1]
+    elif text.endswith("\\"):
+        text = text[:-1]
+    else:
+        return False
+    return bool(text) and (text[-1].isalnum() or text[-1] in "_.=-")
+
+
 def _continues_after_cut(parts: list[str], following: list[str], *, clipped: bool) -> bool:
     """Whether a token starts in this window and ends in the text that follows it.
 
@@ -277,7 +300,7 @@ def _continues_after_cut(parts: list[str], following: list[str], *, clipped: boo
     preview, offsets = _normalized_window(["\n".join(parts), "\n".join(following)])
     boundary = offsets[0]
     if clipped and len(preview) - boundary <= _CANDIDATE_CHARS:
-        # Hidden characters used up the preview, so a candidate could outrun it.
+        # Too little of the span could be read for a candidate to be ruled out.
         return True
 
     # A direct match across an explicit join can have a body longer than the
@@ -302,33 +325,41 @@ def _continues_after_cut(parts: list[str], following: list[str], *, clipped: boo
 
 def _following(
     lines: list[str], original: list[str], joins: dict[int, tuple[int, int]], first: int, last: int
-) -> tuple[list[str], bool]:
-    """The lines that continue the span ``first``..``last``, and whether they were clipped.
+) -> tuple[list[str], bool, bool]:
+    """The text that continues the span ``first``..``last``, ready for the join patterns.
 
-    Twice the candidate length is read, so that characters normalization removes still
-    leave a whole candidate and the character that ends it.
+    Returns the lines, whether they were clipped, and whether the raw allowance ran out
+    before a whole candidate was read. Hidden characters and runs of padding are not
+    token text: charged in full, enough of either before the next literal would hide the
+    second half of a split token. Twice the candidate length is kept, so that what the
+    join patterns remove still leaves a candidate and the character that ends it.
     """
     budget = 2 * _CANDIDATE_CHARS + 2
+    allowance = 8 * budget
     taken: list[str] = []
     quotes_open = _quotes_open("\n".join(original[first : last + 1]))
     cursor = last + 1
     while cursor < len(lines):
-        line = lines[cursor]
+        raw = lines[cursor][:allowance]
+        allowance -= len(raw) + 1
+        line = _SPACE_RUN.sub(" ", _visible(raw))
         if len(line) >= budget:
             taken.append(line[:budget])
-            return taken, True
+            return taken, True, False
         taken.append(line)
         budget -= len(line) + 1
+        if len(raw) < len(lines[cursor]) or allowance <= 0:
+            return taken, True, True
         quotes_open ^= _quotes_open(original[cursor])
         continues = (
             cursor + 1 in joins or original[cursor].rstrip().endswith(("\\", "+")) or quotes_open
         )
         if not continues:
-            return taken, False
+            return taken, False, False
         if budget <= 0:
-            return taken, True
+            return taken, True, False
         cursor += 1
-    return taken, False
+    return taken, False, False
 
 
 _PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[ru]?)(?P<quote>"{3}|'{3}|"|')""")
@@ -400,9 +431,18 @@ def _literal_windows(
             parts.append(lines[index])
         normalized, boundaries = _normalized_window(parts)
         incomplete = False
-        if continuation is not None and _cut_off_token(normalized):
-            following, clipped = _following(lines, original, joins, start - 1, index)
-            incomplete = _continues_after_cut(parts, following, clipped=clipped)
+        if continuation is not None:
+            prefix_at_cut = _cut_off_token(normalized)
+            # An explicit join glues the two sides, so a token can cross the cut with no
+            # whole prefix on this side of it. A direct match needs no prefix.
+            glued = (
+                index + 1 in joins or original[index].rstrip().endswith(("\\", "+"))
+            ) and _token_text_at_join(normalized)
+            if prefix_at_cut or glued:
+                following, clipped, starved = _following(lines, original, joins, start - 1, index)
+                incomplete = _continues_after_cut(
+                    parts, following, clipped=starved or (clipped and prefix_at_cut)
+                )
         yield start, normalized, boundaries, incomplete
         index += 1
 
