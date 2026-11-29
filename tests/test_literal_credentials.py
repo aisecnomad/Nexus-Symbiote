@@ -1777,7 +1777,7 @@ def test_a_split_token_assigned_or_split_inside_its_prefix_is_still_found(
 def test_a_line_of_many_joined_literals_is_cut_in_one_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import nexus_symbiote.literal_credentials as literals
+    from nexus_symbiote import literal_credentials as literals
 
     calls: list[int] = []
     original = literals._cut_line
