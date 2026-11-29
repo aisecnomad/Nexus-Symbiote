@@ -1286,3 +1286,30 @@ def test_shadowed_function_constructor_and_renamed_public_env_key(tmp_path: Path
 )
 def test_env_capability_follows_the_process_binding(tmp_path, header, handler, expected):
     assert (E.CREDENTIALS in _caps(_ts(tmp_path, handler, header + "\n"))) is expected
+
+
+@pytest.mark.parametrize(
+    ("header", "handler", "expected"),
+    [
+        ("", "(Function, x) => globalThis.Function(x)()", {E.EXECUTE}),
+        ("", "(eval, x) => globalThis.eval(x)", {E.EXECUTE}),
+        ("", "(x) => { const eval = () => {}; return globalThis.eval(x); }", {E.EXECUTE}),
+        ("import { eval } from './safe';", "(x) => globalThis.eval(x)", {E.EXECUTE}),
+        ("", "(fetch, u) => globalThis.fetch(u)", {E.NETWORK}),
+        ("", "(fetch, u) => globalThis.fetch(u, { method: 'POST' })", {E.NETWORK, E.WRITE}),
+        ("", "(eval, x) => globalThis.globalThis.eval(x)", {E.EXECUTE}),
+        ("", "(Function, x) => new globalThis.globalThis.Function(x)()", {E.EXECUTE}),
+        ("", "(globalThis, x) => globalThis.eval(x)", set()),
+        ("import { globalThis } from './safe';", "(x) => globalThis.eval(x)", set()),
+        ("const globalThis = { eval: (x: string) => x };", "(x) => globalThis.eval(x)", set()),
+        (
+            "const globalThis = { Function: class { constructor(_: string) {} } };",
+            "(x) => new globalThis.Function(x)",
+            set(),
+        ),
+    ],
+)
+def test_global_object_call_bypasses_local_shadowing_unless_global_itself_is_bound(
+    tmp_path: Path, header: str, handler: str, expected: set[CapabilityClass]
+) -> None:
+    assert _caps(_ts(tmp_path, handler, header + ("\n" if header else ""))) == expected
