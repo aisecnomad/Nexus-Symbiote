@@ -310,22 +310,100 @@ def test_an_unterminated_quoted_value_fails_closed(tmp_path: Path) -> None:
     assert failures == ["an env file: env file has an unterminated quoted value; not collected"]
 
 
-def test_backtick_continuations_stay_private_and_single_quotes_are_literal(tmp_path: Path) -> None:
+def test_a_backtick_value_hides_no_line_and_exports_no_name(tmp_path: Path) -> None:
+    # Some loaders read a backtick value to its closing backtick; python-dotenv does not
+    # treat a backtick as a quote. Both readings are covered: every assignment-shaped line
+    # is a finding, and no key name from the file is exported.
     (tmp_path / ".env").write_text(
-        "NOTE=`first\nprivateBody=padded\nlast`\nWIN='path\\'\nNEXT='ordinary'\n"
+        f"NOTE=`first\nprivateBody=padded\nGITHUB_TOKEN={_SAMPLE}\nlast`\nNEXT='ordinary'\n"
     )
     notes = _bom(tmp_path)
     failures: list[str] = []
     assert (
-        apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures) == 3
+        apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures) == 4
     )
     assert failures == []
-    assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
-        ".env:1: NOTE",
-        ".env:4: WIN",
-        ".env:5: NEXT",
+    assert [risk.detail for risk in notes.risks] == [
+        ".env:1: a key name holds an unspecified credential.",
+        ".env:2: a key name holds an unspecified credential.",
+        ".env:3: a key name holds an openai credential.",
+        ".env:5: a key name holds an unspecified credential.",
     ]
     assert "privateBody" not in notes.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "opener", ["K1='esc\\'", 'K1="esc\\\\"', "K1=`open", "K1=it's", "stray words"]
+)
+def test_after_a_value_whose_end_is_in_doubt_no_later_line_is_taken_for_value_text(
+    tmp_path: Path, opener: str
+) -> None:
+    # python-dotenv reads K1='esc\' on into the next line, so its quotes pair up
+    # differently from here on and it binds the two tokens that K2 seems to span.
+    lines = [opener, "K2='open", f"FIRST_TOKEN={_SAMPLE}", f"SECOND_TOKEN={_SAMPLE}", "tail'"]
+    (tmp_path / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    notes = _bom(tmp_path)
+    failures: list[str] = []
+    apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures)
+    details = [risk.detail for risk in notes.risks]
+    assert not failures and _SAMPLE not in " ".join(details)
+    assert ".env:3: a key name holds an openai credential." in details
+    assert ".env:4: a key name holds an openai credential." in details
+
+
+# A second line that one loader or a shell reads as part of the first value. The word
+# before "=" on it is value text and must not be exported.
+_VALUE_READS_ON = {
+    "quoted-then-backslash": ("export PASSPHRASE='first'\\", ".envrc"),
+    "escaped-single-quote": ("MOTD='Don\\'t share", ".env"),
+    "single-quote-ends-in-backslash": ("WIN='C:\\tmp\\'", ".env"),
+    "double-quote-then-text": ('GREETING="hello" and', ".env"),
+    "unquoted-apostrophe": ("MOTD=Don't share", ".env"),
+    "unquoted-command-substitution": ("CERT=$(cat", ".env"),
+    "unquoted-here-document": ("CERT=<<EOF", ".env"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_VALUE_READS_ON))
+def test_a_line_after_a_value_that_may_read_on_exports_no_name(tmp_path: Path, case: str) -> None:
+    first, name = _VALUE_READS_ON[case]
+    (tmp_path / name).write_text(f"{first}\nprivateword=tail'\nPORT=3000\n", encoding="utf-8")
+    notes = _bom(tmp_path)
+    failures: list[str] = []
+    added = apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures)
+    assert "privateword" not in notes.model_dump_json() + " ".join(failures)
+    assert added == 3 and not failures
+    assert all(": a key name holds" in risk.detail for risk in notes.risks)
+
+
+def test_an_unquoted_value_with_paired_quotes_keeps_its_key_names(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(
+        'FEATURE_FLAGS={"beta": true}\nALLOWED_ORIGINS=["http://localhost:3000"]\nPORT=1\n',
+        encoding="utf-8",
+    )
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 3
+    assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
+        ".env:1: FEATURE_FLAGS",
+        ".env:2: ALLOWED_ORIGINS",
+        ".env:3: PORT",
+    ]
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["JBSWY3DPEHPK3PXPMFRGGZDF", "c0ffee1234deadbeef5678aa", "INTERNATIONALIZATION_KEYS"],
+)
+def test_a_name_with_a_word_longer_than_fifteen_characters_is_not_exported(
+    tmp_path: Path, key: str
+) -> None:
+    (tmp_path / ".env").write_text(f"{key}=owner\nAWS_SECRET_ACCESS_KEY=x\n", encoding="utf-8")
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 2
+    assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
+        ".env:1: a key name",
+        ".env:2: AWS_SECRET_ACCESS_KEY",
+    ]
 
 
 def test_store_assignments_never_use_fingerprint_matching(

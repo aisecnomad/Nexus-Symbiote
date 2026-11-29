@@ -29,10 +29,16 @@ MAX_ENV_BYTES = 1_048_576
 MAX_ENV_LINES = 10_000
 MAX_ENV_LINE_CHARS = 8_192
 _TEMPLATE_SUFFIXES = frozenset({".example", ".sample", ".template"})
-# A value written across lines without quotes puts its own text before "=". Base64 mixes
-# case, so only a name in one case is exported; any other is reported as "a key name".
+# A value written across lines without quotes puts its own text before "=". Encoded text
+# mixes case or runs long without a break, so only a name in one case, made of words of
+# at most 15 characters, is exported; any other is reported as "a key name".
 _KEY = re.compile(r"[A-Z_][A-Z0-9_]{0,63}|[a-z_][a-z0-9_]{0,63}")
+_KEY_WORD_CHARS = 15
 _WITHHELD_KEY = "a key name"
+# In an unquoted value a shell reads on across lines from a command substitution, a
+# here-document, or a quote character left without its pair.
+_SHELL_SPANS = ("$(", "<<")
+_QUOTES = ('"', "'", "`")
 _PREFIXES = (
     ("github_pat_", "github"),
     ("ghp_", "github"),
@@ -80,9 +86,15 @@ def _vendor(value: str) -> str:
     return "vendor-token"
 
 
+def _name_like(key: str) -> bool:
+    return _KEY.fullmatch(key) is not None and all(
+        len(word) <= _KEY_WORD_CHARS for word in key.split("_")
+    )
+
+
 def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
-    """Key, value, the quote a value opens without closing on this line, and whether an
-    unquoted value ends in the backslash that continues it on the next line."""
+    """Key, value, the quote a value opens without closing on this line, and whether
+    loaders can disagree on where this value ends."""
     body = line.strip()
     if not body or body.startswith("#"):
         return None
@@ -94,22 +106,32 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
     key = key.strip()
     value = value.strip()
     opened = None
-    continued = False
+    unclear = False
     if value.startswith(('"', "'", "`")):
         quote = value[0]
         end = _quote_end(value, quote, 1)
         if end is None:
             opened = quote
         elif not value[end + 1 :].strip() or value[end + 1 :].lstrip().startswith("#"):
+            # A backslash before the closing quote: loaders and shells differ on whether
+            # it escapes the quote, so one of them reads on.
+            unclear = value[end - 1] == "\\"
             value = value[1:end]
+        else:
+            # Text after the closing quote: a shell joins it, loaders differ.
+            unclear = True
     else:
         value = re.split(r"(?<=\s)#", value, maxsplit=1)[0].rstrip()
-        continued = value.endswith("\\")
+        unclear = (
+            value.endswith("\\")
+            or any(mark in value for mark in _SHELL_SPANS)
+            or any(value.count(quote) % 2 for quote in _QUOTES)
+        )
     # "=" alone after the name is the padding that ends an encoded value.
     padding = bool(value) and not value.strip("=")
-    if not _KEY.fullmatch(key) or TOKEN_SHAPE.search(key) or padding:
+    if not _name_like(key) or TOKEN_SHAPE.search(key) or padding:
         key = _WITHHELD_KEY
-    return key, value, opened, continued
+    return key, value, opened, unclear
 
 
 def _not_dotenv(line: str) -> bool:
@@ -313,12 +335,11 @@ def _line_findings(
 ) -> list[_EnvFinding] | None:
     path_allowed = credential_path_suppressed(rel_path)
     found: list[_EnvFinding] = []
-    # Set when a value may continue onto lines this reader takes for assignments. Their
-    # text before "=" is then value text, so no key name from the file is exported.
+    # Set when loaders can disagree on where a value ends. A line this reader takes for
+    # an assignment may then be value text, so no key name from the file is exported,
+    # and a line it would take for value text may be an assignment, so from then on
+    # every line is read on its own. That also keeps the reading linear.
     spans_lines = False
-    # Set at the first quote that closes mid-line. Later quoted values are then read on
-    # their own line, which keeps the reading linear in the number of lines.
-    line_by_line = False
     index = 0
     while index < len(lines):
         line_no = index + 1
@@ -327,8 +348,11 @@ def _line_findings(
         if parsed is None:
             spans_lines = spans_lines or _not_dotenv(lines[index - 1])
             continue
-        key, value, quote, continued = parsed
-        if quote is not None and not line_by_line:
+        key, value, quote, unclear = parsed
+        # Some loaders read a backtick value to its closing backtick and some do not
+        # treat a backtick as a quote.
+        spans_lines = spans_lines or unclear or quote == "`"
+        if quote is not None and not spans_lines:
             # dotenv reads a quoted value to its closing quote. The lines it spans are
             # value text: read as assignments, their text before "=" became the key.
             first = index
@@ -344,17 +368,16 @@ def _line_findings(
                 failures.append("env file has an unterminated quoted value; not collected")
                 return None
             rest = lines[index][end + 1 :].strip()
-            if rest and not rest.startswith("#"):
-                # Loaders disagree on a quote that closes mid-line: some end the value on
-                # its first line. Read the spanned lines as assignments too, so that a
-                # credential after the quote is still reported.
-                spans_lines = line_by_line = True
+            if lines[index][end - 1 : end] == "\\" or (rest and not rest.startswith("#")):
+                # A quote that closes mid-line, or after a backslash: some loaders end
+                # the value on its first line. Read the spanned lines as assignments
+                # too, so that a credential after the quote is still reported.
+                spans_lines = True
                 index = first
             else:
                 parts.append(lines[index][:end])
                 index += 1
                 value = "\n".join(parts)
-        spans_lines = spans_lines or continued
         known.add(value)
         if path_allowed:
             continue

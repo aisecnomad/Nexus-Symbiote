@@ -52,14 +52,19 @@ exhausted, the collector withholds all file and key names in its findings.
 `validate --project` and `risk --project` repeat this collection when checking
 an inventory against its checkout.
 
-A key name is exported only when it is written in one case (`OPENAI_API_KEY`,
-`http_proxy`) and is at most 64 characters; any other is shown as `a key name`.
-A value can also continue across lines without quotes, which puts its own text
-before an `=`. So when a file has a line that is neither blank, a comment nor an
-assignment, an unquoted value that ends in a backslash, or a quote that closes in
-the middle of a line, every finding in that file shows `a key name`. A quote that
-closes mid-line does not hide the lines it spans: each is also read as its own
-assignment.
+A key name is exported only when it reads as a name: one case (`OPENAI_API_KEY`,
+`http_proxy`), at most 64 characters, and words of at most 15 characters between
+underscores. Any other is shown as `a key name`.
+
+Loaders and shells do not agree on where every value ends, and a value that runs
+on puts its own text before an `=` on a later line. The reader treats these as
+values whose end is in doubt: a value written across lines without quotes, a
+backtick-quoted value, a backslash before a closing quote, text after a closing
+quote, an unquoted value that ends in a backslash or holds an unpaired quote, a
+`$(` or a `<<`. When a file has one of them, or a line that is neither blank, a
+comment nor an assignment, every finding in that file shows `a key name`. From
+that point each line that has the form of an assignment is reported on its own,
+so no assignment is hidden inside a value.
 
 A symlink must point to the same kind of file. Store-to-store and
 template-to-template links inside the checkout are supported. A link that
