@@ -85,6 +85,8 @@ _NODE_PRELOAD = frozenset({"-r", "--require", "--import", "--loader", "--experim
 _NODE_DEBUGGERS = frozenset({"--inspect", "--inspect-brk", "--inspect-brk-node", "--inspect-wait"})
 _NODE_DEBUGGER_NEGATIONS = {option.replace("--", "--no-", 1): option for option in _NODE_DEBUGGERS}
 _NODE_DEBUG_PORTS = frozenset({"--inspect-port", "--debug-port"})
+_WRAPPER_PREFIX_WORDS = frozenset({"exec", "run"})
+_WRAPPER_DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?", re.ASCII)
 # Node options that take a value as the next word (node --help); the value is never the script.
 _NODE_VALUES = _NODE_PRELOAD | _set(
     "--allow-fs-read --allow-fs-write --build-snapshot-config -C --conditions --cpu-prof-dir"
@@ -1493,80 +1495,81 @@ def _interpreter_reason(
     """Inline code, or a package runner run as a module, among an interpreter's options."""
     debugger_flags: set[str] = set()
     index = start
-    while index < len(words):
-        word = words[index]
-        _spend(budget, word)
-        if word == "--" or not word.startswith("-"):
-            if family in _INLINE_FLAGS and not _script_like(word):
-                index += 1
-                continue
-            return None
-        option, equals, value = word.partition("=")
-        follows = words[index + 1] if index + 1 < len(words) else ""
-        step = 1
-        if family in {"node", "ts-node"}:
-            norm = "--" + option[2:].replace("_", "-") if option.startswith("--") else option
-            target = value if equals else follows
-            if norm in _NODE_INLINE or (
-                norm in _NODE_PRELOAD and target.lower().startswith(_INLINE_SOURCES)
-            ):
-                return _inline(family, launch)
-            if norm in _NODE_PRELOAD and launch is not None:
-                launch.mark("preload_module")
-            negated = _NODE_DEBUGGER_NEGATIONS.get(norm)
-            if family == "ts-node" and (
-                norm in _NODE_DEBUGGERS or negated or norm in _NODE_DEBUG_PORTS
-            ):
-                return "direct ts-node arguments do not accept Node inspector flags"
-            if launch is not None and (norm in _NODE_DEBUGGERS or negated):
-                if negated == "--inspect":
-                    # In Node.js, --no-inspect disables the inspector even after
-                    # --inspect-brk / --inspect-wait.
-                    debugger_flags.clear()
-                elif negated:
-                    debugger_flags.discard(negated)
-                else:
-                    # Starting with a break/wait also enables the inspector. Negating
-                    # the break/wait switch alone leaves --inspect active.
-                    debugger_flags.update(("--inspect", norm))
-                if debugger_flags:
-                    launch.context["debugger_enabled"] = 1
-                else:
-                    launch.context.pop("debugger_enabled", None)
-            takes = norm in _NODE_VALUES or (
-                family == "ts-node" and (option in _TS_NODE_VALUES or norm in _TS_NODE_VALUES)
-            )
-            step = 2 if takes and not equals else 1
-        elif family == "python":
-            if word == "-":
-                return _inline(family, launch)
-            if word.startswith("--"):
-                step = 2 if word == "--check-hash-based-pycs" else 1
-            else:
-                letters = word[1:]
-                found = _PYTHON_SPECIAL.search(letters)
-                letter = found.group() if found is not None else ""
-                position = found.start() if found is not None else 0
-                if letter == "c":
+    try:
+        while index < len(words):
+            word = words[index]
+            _spend(budget, word)
+            if word == "--" or not word.startswith("-"):
+                if family in _INLINE_FLAGS and not _script_like(word):
+                    index += 1
+                    continue
+                return None
+            option, equals, value = word.partition("=")
+            follows = words[index + 1] if index + 1 < len(words) else ""
+            step = 1
+            if family in {"node", "ts-node"}:
+                norm = "--" + option[2:].replace("_", "-") if option.startswith("--") else option
+                target = value if equals else follows
+                if norm in _NODE_INLINE or (
+                    norm in _NODE_PRELOAD and target.lower().startswith(_INLINE_SOURCES)
+                ):
                     return _inline(family, launch)
-                if letter == "m":
-                    module = letters[position + 1 :] or follows
-                    name = module.split(".")[0].replace("_", "-").casefold()
-                    mod_args = words[index + (1 if letters[position + 1 :] else 2) :]
-                    if name in _PYTHON_CODE_MODULES or (
-                        name == "pdb" and _pdb_runs_commands(mod_args)
-                    ):
+                if norm in _NODE_PRELOAD and launch is not None:
+                    launch.mark("preload_module")
+                negated = _NODE_DEBUGGER_NEGATIONS.get(norm)
+                if family == "ts-node" and (
+                    norm in _NODE_DEBUGGERS or negated or norm in _NODE_DEBUG_PORTS
+                ):
+                    return "direct ts-node arguments do not accept Node inspector flags"
+                if launch is not None and (norm in _NODE_DEBUGGERS or negated):
+                    if negated == "--inspect":
+                        # In Node.js, --no-inspect disables the inspector even after
+                        # --inspect-brk / --inspect-wait.
+                        debugger_flags.clear()
+                    elif negated:
+                        debugger_flags.discard(negated)
+                    else:
+                        # Starting with a break/wait also enables the inspector. Negating
+                        # the break/wait switch alone leaves --inspect active.
+                        debugger_flags.update(("--inspect", norm))
+                takes = norm in _NODE_VALUES or (
+                    family == "ts-node" and (option in _TS_NODE_VALUES or norm in _TS_NODE_VALUES)
+                )
+                step = 2 if takes and not equals else 1
+            elif family == "python":
+                if word == "-":
+                    return _inline(family, launch)
+                if word.startswith("--"):
+                    step = 2 if word == "--check-hash-based-pycs" else 1
+                else:
+                    letters = word[1:]
+                    found = _PYTHON_SPECIAL.search(letters)
+                    letter = found.group() if found is not None else ""
+                    position = found.start() if found is not None else 0
+                    if letter == "c":
                         return _inline(family, launch)
-                    return f"python -m {name}" if name in _PROGRAM_NAMES else None
-                if letter in {"W", "X"}:
-                    step = 2 if position + 1 == len(letters) else 1
-        elif word == "-" or _INLINE_FLAGS[family].fullmatch(word):
-            # `-` reads the script from standard input, as it does for node and python.
-            return _inline(family, launch)
-        elif option in _INLINE_VALUES[family] and not equals:
-            step = 2
-        index += step
-    return None
+                    if letter == "m":
+                        module = letters[position + 1 :] or follows
+                        name = module.split(".")[0].replace("_", "-").casefold()
+                        mod_args = words[index + (1 if letters[position + 1 :] else 2) :]
+                        if name in _PYTHON_CODE_MODULES or (
+                            name == "pdb" and _pdb_runs_commands(mod_args)
+                        ):
+                            return _inline(family, launch)
+                        return f"python -m {name}" if name in _PROGRAM_NAMES else None
+                    if letter in {"W", "X"}:
+                        step = 2 if position + 1 == len(letters) else 1
+            elif word == "-" or _INLINE_FLAGS[family].fullmatch(word):
+                # `-` reads the script from standard input, as it does for node and python.
+                return _inline(family, launch)
+            elif option in _INLINE_VALUES[family] and not equals:
+                step = 2
+            index += step
+        return None
+    finally:
+        # Monotonic update: never clear an outer runner's debugger flag.
+        if launch is not None and debugger_flags:
+            launch.context["debugger_enabled"] = 1
 
 
 def _inline(family: str, launch: Launch | None) -> str:
@@ -1601,28 +1604,44 @@ def _scan_words(
     words: list[str], stop: int, budget: list[int], *, launch: Launch | None = None
 ) -> str | None:
     walks: _Walks = {}
+    accept_runtime = launch is not None
+    after_option = False
     for index in range(min(stop, len(words))):
-        word = words[index]
+        raw_word = words[index]
+        word = raw_word
         _spend(budget, word)
+        if word == "--":
+            after_option = False
+            continue
         if word.startswith("-"):
+            after_option = "=" not in word
             _, equals, word = word.partition("=")
             if not equals:
                 continue
         if _OPAQUE.search(word):
             return "arguments contain shell syntax that can start a program"
+        pass_launch = (
+            launch
+            if (accept_runtime and not after_option and not raw_word.startswith("-"))
+            else None
+        )
         if any(char.isspace() for char in word):
             # A command line a shell reads again: as written, and with its quoting removed.
             for parts in _command_line_readings(word):
-                reason = _scan_words(parts, len(parts), budget, launch=launch)
+                reason = _scan_words(parts, len(parts), budget, launch=pass_launch)
                 if reason is not None:
                     return reason
+            accept_runtime = False
+            after_option = False
             continue
         readings = _rewritten(word, budget) if _REWRITABLE.search(word) else [[word]]
         if readings is None:
             return "arguments contain an expansion too large to read"
         for reading in readings:
             if len(reading) == 1:
-                reason = _starts_code(reading[0], words, index + 1, budget, walks, launch=launch)
+                reason = _starts_code(
+                    reading[0], words, index + 1, budget, walks, launch=pass_launch
+                )
             else:
                 # Brace expansion made several words; the copy is charged, so many such
                 # readings exhaust the budget instead of costing the square of the input.
@@ -1630,10 +1649,16 @@ def _scan_words(
                 if budget[0] < 0:
                     raise _ScanLimitError
                 reason = _starts_code(
-                    reading[0], [*reading, *words[index + 1 :]], 1, budget, launch=launch
+                    reading[0], [*reading, *words[index + 1 :]], 1, budget, launch=pass_launch
                 )
             if reason is not None:
                 return reason
+        if accept_runtime and not raw_word.startswith("-"):
+            if after_option:
+                after_option = False
+            elif word not in _WRAPPER_PREFIX_WORDS and _WRAPPER_DURATION.fullmatch(word) is None:
+                # Once the wrapped program or script begins, trailing arguments belong to it.
+                accept_runtime = False
     return None
 
 
@@ -2108,7 +2133,7 @@ def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> 
     family = _interpreter_family(launch.executable)
     reason = _interpreter_reason(family, words[1:], launch) if family else None
     # What the words start in turn is the more specific reason, so it is named first.
-    reason = reason or _embedded_reason(words, launch=launch)
+    reason = reason or _embedded_reason(words, launch=None if family is not None else launch)
     if reason is None and package_entry:
         if re.search(r"[\\/]", words[0]) or words[0].startswith("."):
             reason = "runner command is a path, not a package entry point"
@@ -2122,7 +2147,7 @@ def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> 
 
 def _program_arguments(words: list[str], launch: Launch) -> None:
     """Arguments a runner passes to a package or image; they must not start another one."""
-    reason = _embedded_reason(words, launch=launch)
+    reason = _embedded_reason(words)
     if reason is not None:
         launch.fail(reason)
 
@@ -2134,7 +2159,11 @@ def _package_program(package: Package, words: list[str], launch: Launch) -> None
     if norm and norm in (_SHELLS | _INJECTORS | _WRAPPERS | _EXTRA_RUNNER_SHELLS):
         launch.fail(f"runner starts {norm} instead of a package entry point")
         return
-    _program_arguments([implied, *words] if implied else words, launch)
+    reason = (
+        _embedded_reason([implied, *words], launch=launch) if implied else _embedded_reason(words)
+    )
+    if reason is not None:
+        launch.fail(reason)
 
 
 def _command_words(command: str, args: list[str]) -> tuple[list[str] | None, str]:

@@ -858,7 +858,10 @@ def test_keras_lzma_huge_dict_misflagged_marker_numpy_prefix_budget_and_decoy(
         ("cProfile", "run"),
         ("profile", "run"),
         ("pandas", "read_pickle"),
+        ("pandas.io.pickle", "read_pickle"),
+        ("torch", "load"),
         ("torch.hub", "load"),
+        ("joblib", "load"),
         ("keras.utils", "get_file"),
     ],
 )
@@ -883,6 +886,24 @@ def test_keras_additional_dangerous_callables_are_flagged_unsafe(
         SerializationSafety.UNSAFE_CODE_EXECUTION,
         ZIP_KERAS_CODE_EXECUTION,
     )
+
+
+def test_keras_custom_layer_in_profile_package_stays_non_executable(tmp_path: Path) -> None:
+    cfg = {
+        "module": "keras",
+        "class_name": "Sequential",
+        "config": {
+            "layers": [
+                {
+                    "module": "profile.layers",
+                    "class_name": "CustomLayer",
+                    "config": {},
+                }
+            ]
+        },
+    }
+    archive = _write_keras_zip(tmp_path / "profile_custom_layer.keras", cfg)
+    assert inspect_model_format(archive) == (SerializationSafety.UNKNOWN, ZIP_WITHOUT_PICKLE)
 
 
 def test_keras_depth_and_node_guards_fail_closed_with_valid_root_class_name(

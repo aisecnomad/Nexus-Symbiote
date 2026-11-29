@@ -279,10 +279,17 @@ _KERAS_ARITHMETIC_OPS = frozenset(
 )
 _KERAS_DANGEROUS_CALLABLES = frozenset(
     {
-        ("pandas", "read_pickle"),
-        ("torch.hub", "load"),
-        ("keras.utils", "get_file"),
+        ("cprofile", "run"),
+        ("cprofile", "runctx"),
+        ("joblib", "load"),
         ("keras.src.utils.file_utils", "get_file"),
+        ("keras.utils", "get_file"),
+        ("pandas", "read_pickle"),
+        ("pandas.io.pickle", "read_pickle"),
+        ("profile", "run"),
+        ("profile", "runctx"),
+        ("torch", "load"),
+        ("torch.hub", "load"),
     }
 )
 _KERAS_DANGEROUS_MODULES = frozenset(
@@ -292,7 +299,6 @@ _KERAS_DANGEROUS_MODULES = frozenset(
         "builtins",
         "code",
         "codecs",
-        "cprofile",
         "ctypes",
         "doctest",
         "ensurepip",
@@ -313,7 +319,6 @@ _KERAS_DANGEROUS_MODULES = frozenset(
         "pipes",
         "pkgutil",
         "posix",
-        "profile",
         "pty",
         "pydoc",
         "runpy",

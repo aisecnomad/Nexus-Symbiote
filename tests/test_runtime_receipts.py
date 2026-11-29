@@ -780,15 +780,19 @@ def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warn
     assert compute_merkle_root([h1, h2]) == expected_root
     assert compute_merkle_root([h1, h2]) != "sha256:" + hashlib.sha256(leaf1 + leaf2).hexdigest()
 
-    # 3. strict_json rejects duplicate keys and non-finite NaN in receipt lines.
-    dup_path = tmp_path / "dup.jsonl"
-    dup_path.write_text('{"seq":0,"seq":0}\n', encoding="utf-8")
-    assert verify_receipt_chain(dup_path).verified is False
+    # 3. strict_json rejects duplicate keys (even on an otherwise valid chained receipt)
+    #    and non-finite NaN in receipt lines.
+    raw_valid = log.read_text(encoding="utf-8").strip()
+    dup_valid_path = tmp_path / "dup_valid.jsonl"
+    dup_valid_path.write_text(
+        raw_valid.replace('"seq":0', '"seq":0,"seq":0', 1) + "\n", encoding="utf-8"
+    )
+    assert verify_receipt_chain(dup_valid_path).verified is False
     nan_path = tmp_path / "nan.jsonl"
     nan_path.write_text('{"seq":NaN}\n', encoding="utf-8")
     assert verify_receipt_chain(nan_path).verified is False
 
-    # 4. ReceiptChainSink rejects hard-linked and symlinked log paths.
+    # 4. ReceiptChainSink rejects hard-linked, symlinked, non-regular, and foreign-owner paths.
     real_log = tmp_path / "real.jsonl"
     ReceiptChainSink(real_log)(_make_decision())
     hard_link = tmp_path / "hard.jsonl"
@@ -799,18 +803,120 @@ def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warn
     sym_link.symlink_to(real_log)
     with pytest.raises((OSError, ReceiptError)):
         ReceiptChainSink(sym_link)
+    if os.name == "posix":
+        dir_log = tmp_path / "subdir.jsonl"
+        dir_log.mkdir()
+        with pytest.raises((OSError, ReceiptError)):
+            ReceiptChainSink(dir_log)
+        foreign_log = tmp_path / "foreign.jsonl"
+        foreign_log.write_text("", encoding="utf-8")
+        os.chmod(foreign_log, 0o600)
+        orig_uid = os.stat(foreign_log).st_uid
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(os, "geteuid", lambda: orig_uid + 1)
+            with pytest.raises(ReceiptError, match="owned by the current user"):
+                ReceiptChainSink(foreign_log)
 
-    # 5. Orthographic Persian ZWNJ & Hindi ZWJ are admitted, while out-of-script ZWNJ/ZWJ
-    #    are denied, and reject_poisoned_descriptors=False opts out explicitly.
-    for idx, (desc, expected_admitted) in enumerate(
+    # 5. Orthographic Persian ZWNJ & Hindi ZWJ are admitted, while out-of-script ZWNJ/ZWJ,
+    #    joiner-colliding property dicts, and format-char/joiner runs (U+061C+U+200C) fail closed,
+    #    and reject_poisoned_descriptors=False opts out explicitly.
+    hidden_tag = "".join(chr(0xE0000 + ord(c)) for c in "hidden instruction text")
+    for idx, (defn, expected_admitted) in enumerate(
         (
-            ("می\u200cخواهم جستجو کنم", True),
-            ("क्\u200dष खोज", True),
-            ("Search\u200cdocs", False),
-            ("Search\u200ddocs", False),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "می\u200cخواهم جستجو کنم",
+                    "inputSchema": {"type": "object"},
+                },
+                True,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "क्\u200dष खोज",
+                    "inputSchema": {"type": "object"},
+                },
+                True,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search\u200cdocs",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search\u200ddocs",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search docs",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "ب\u200cب": {"type": "string", "description": "path" + hidden_tag},
+                            "بب": {"type": "string", "description": "benign"},
+                        },
+                    },
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search docs",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "क्\u200dष": {"type": "string", "description": "path" + hidden_tag},
+                            "क्ष": {"type": "string", "description": "benign"},
+                        },
+                    },
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search docs \u0628\u061c\u200c\u0628",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "می\u200c\u200cخواهم",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search \u0915\u200d\u0915",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "family \U0001f468\u200d\U0001f469\u200d\U0001f467 plan",
+                    "inputSchema": {"type": "object"},
+                },
+                True,
+            ),
         )
     ):
-        defn = {"name": "search_docs", "description": desc, "inputSchema": {"type": "object"}}
         gw_dir = tmp_path / f"gw_{idx}"
         gw_dir.mkdir()
         gw, bundle = _setup_gateway(gw_dir, tool_definition=defn)

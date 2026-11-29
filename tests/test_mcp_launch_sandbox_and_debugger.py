@@ -122,7 +122,11 @@ def test_node_debugger_activation(args: list[str], enabled: bool) -> None:
         ("timeout", ["60", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
         ("yarn", ["node", "--inspect=0.0.0.0:9229", "./server.js"]),
         ("pnpm", ["exec", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("yarn", ["node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("pnpm", ["exec", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
         ("bun", ["run", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("npx", ["tsx", "--inspect=0.0.0.0:9229", "./server.ts"]),
+        ("npx", ["--yes", "tsx", "--inspect=0.0.0.0:9229", "./server.ts"]),
     ],
 )
 def test_wrapped_node_preserves_debugger_and_tls_findings(command: str, args: list[str]) -> None:
@@ -132,6 +136,48 @@ def test_wrapped_node_preserves_debugger_and_tls_findings(command: str, args: li
     assert launch.context.get("debugger_enabled") == 1
     assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
     assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "1"}) is False
+
+
+def test_wrapped_and_script_argument_node_boundaries_do_not_clear_or_fabricate_flags() -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    # Trailing script args (`node --no-inspect`) must never clear Deno/wrapper debugger flags.
+    deno_launch = analyze(
+        "deno",
+        ["run", "--inspect=0.0.0.0:9229", "--allow-net", "server.ts", "node", "--no-inspect"],
+    )
+    assert deno_launch.context.get("debugger_enabled") == 1
+    deno_script_arg = analyze(
+        "deno",
+        ["run", "--allow-net", "server.ts", "node", "--inspect=0.0.0.0:9229"],
+    )
+    assert "debugger_enabled" not in deno_script_arg.context
+    assert node_tls_disabled(deno_script_arg, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+    nice_dbg = analyze(
+        "nice", ["node", "--inspect=0.0.0.0:9229", "./server.js", "node", "--no-inspect"]
+    )
+    assert nice_dbg.context.get("debugger_enabled") == 1
+    assert node_tls_disabled(nice_dbg, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+
+    # Wrapper options (`nice -n 5`, `timeout --signal=KILL 60`) still inspect the wrapped runtime.
+    nice_opt = analyze("nice", ["-n", "5", "node", "--inspect=0.0.0.0:9229", "./server.js"])
+    assert nice_opt.context.get("debugger_enabled") == 1
+    timeout_opt = analyze(
+        "timeout", ["--signal=KILL", "60", "node", "--inspect=0.0.0.0:9229", "./server.js"]
+    )
+    assert timeout_opt.context.get("debugger_enabled") == 1
+
+    # `--mode node` and trailing `node --inspect` script args do not fabricate flags.
+    nice_arg = analyze("nice", ["node", "./server.js", "--mode", "node", "--inspect"])
+    assert "debugger_enabled" not in nice_arg.context
+    uvx_arg = analyze("uvx", ["server", "--mode", "node", "--inspect=0.0.0.0:9229"])
+    assert "debugger_enabled" not in uvx_arg.context
+    assert uvx_arg.embedded_node_runtime is False
+    assert node_tls_disabled(uvx_arg, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    npx_arg = analyze("npx", ["mcp-server", "node", "--inspect=0.0.0.0:9229"])
+    assert "debugger_enabled" not in npx_arg.context
+    assert npx_arg.embedded_node_runtime is False
 
 
 @pytest.mark.parametrize("option", ["--inspect", "--inspect-port=9230"])
