@@ -13,6 +13,7 @@ Notable changes to Nexus SymBiote, newest release first. Follows [Keep a Changel
 - **Agent BOM regression fixture:** `benchmarks/agent-bom-fixture/` holds the 109-item, ten-decoy fixture of the external Agent BOM benchmark as hashed data with a builder; a test scans it on every run and fails if a decoy is reported, a recorded discovery floor drops, or a planted secret value reaches an export.
 - SARIF findings on static source declarations can point directly to the recorded declaration line.
 - Offline `k8s-drift` command reconciling Kubernetes/cluster CycloneDX ML-BOM snapshots (`k8s-aibom`, container images, services, and AI models) against static native AgentBOMs with canonical JSON, SARIF 2.1.0, and `--fail-on` CI gates.
+  - `--fail-on drift` also fails when a SHA-256-pinned model, package or service is reported without a SHA-256 (`digest_unverified`) or a declared version range cannot be evaluated (`version_unverified`); a tagged model declaration admits only that tag, and a model's CycloneDX `group` or Hugging Face PURL namespace is part of its name, yet still matches a bare declaration such as `import-sbom` records when both name the same supplier or provider or neither names one.
 
 ### Fixed
 

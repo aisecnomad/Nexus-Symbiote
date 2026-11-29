@@ -1611,3 +1611,363 @@ def test_digest_disagreement_is_scoped_to_the_package_artifact(tmp_path, qualifi
         "conflicting_reported_digests" in row["drift_reasons"]
         for row in conflicts["reconciliation"]["drifted"]
     )
+
+
+@pytest.mark.parametrize(
+    ("declared", "running", "matches"),
+    [
+        ("llama3:8b", "llama3:70b", False),
+        ("org/model:v1", "org/model:backdoor", False),
+        ("ft:gpt-4o-mini:acme::AAA111", "ft:gpt-4o-mini:acme::BBB222", False),
+        ("ft:gpt-4o-mini:acme:prod", "ft:gpt-4o-mini:acme:prod:BBB222", False),
+        ("llama3:8b", "llama3:8b", True),
+        ("ft:gpt-4o-mini:acme::AAA111", "ft:gpt-4o-mini:acme::AAA111", True),
+        ("llama3", "llama3:latest", True),
+        ("llama3:latest", "llama3", True),
+        ("llama3:latest", "llama3:70b", False),
+        ("ft:gpt-4o-mini:acme::AAA111", "ft:gpt-4o-mini:acme::AAA111:latest", False),
+    ],
+)
+def test_tagged_model_declaration_does_not_admit_other_variants(
+    tmp_path, declared, running, matches
+):
+    inventory = tmp_path / "static.json"
+    AIBOM(components=[ModelComponent(bom_ref="model:declared", name=declared)]).save(inventory)
+    snapshot = tmp_path / "cluster.cdx.json"
+    snapshot.write_text(
+        json.dumps(_cdx(components=[{"type": "machine-learning-model", "name": running}]))
+    )
+    for fail_on in ("undeclared", "drift"):
+        report = collect(inventory, [snapshot], fail_on=fail_on)
+        assert report["gate"]["passed"] is matches, fail_on
+        assert [row["name"] for row in report["reconciliation"]["undeclared"]] == (
+            [] if matches else [running]
+        )
+
+
+def test_model_publisher_in_group_or_huggingface_purl_is_part_of_its_name(tmp_path):
+    inventory = tmp_path / "static.json"
+    AIBOM(
+        components=[
+            ModelComponent(bom_ref="model:llama", name="Llama-3.1-8B", provider="meta-llama"),
+            ModelComponent(bom_ref="model:mistral", name="mistralai/Mistral-7B"),
+        ]
+    ).save(inventory)
+    snapshot = tmp_path / "cluster.cdx.json"
+
+    def run(name: str, **entry: str) -> dict[str, Any]:
+        row = {"type": "machine-learning-model", "name": name, **entry}
+        snapshot.write_text(json.dumps(_cdx(components=[row])))
+        return collect(inventory, [snapshot], fail_on="drift")
+
+    def hf(org: str, name: str) -> str:
+        return f"pkg:huggingface/{org}/{name}@0e9e39f"
+
+    for entry in ({"group": "evil-org", "purl": hf("evil-org", "Llama-3.1-8B")}, {"group": "x"}):
+        report = run("Llama-3.1-8B", **entry)
+        assert not report["gate"]["passed"]
+        assert report["reconciliation"]["undeclared"][0]["name"].endswith("/Llama-3.1-8B")
+    assert not run("Llama-3.1-8B", purl=hf("evil-org", "Llama-3.1-8B"))["gate"]["passed"]
+    for name, entry, ref in (
+        (
+            "Llama-3.1-8B",
+            {"group": "meta-llama", "purl": hf("meta-llama", "Llama-3.1-8B")},
+            "llama",
+        ),
+        ("Llama-3.1-8B", {"purl": hf("meta-llama", "Llama-3.1-8B")}, "llama"),
+        ("Mistral-7B", {"group": "mistralai", "purl": hf("mistralai", "Mistral-7B")}, "mistral"),
+        ("Mistral-7B", {"group": "mistralai"}, "mistral"),
+        ("mistralai/Mistral-7B", {"group": "MistralAI"}, "mistral"),
+    ):
+        report = run(name, **entry)
+        assert report["gate"]["passed"], entry
+        assert report["reconciliation"]["matched"][0]["inventory_refs"] == [f"model:{ref}"]
+    for name, entry in (
+        ("Llama-3.1-8B", {"group": "meta-llama", "purl": hf("evil-org", "Llama-3.1-8B")}),
+        ("Llama-3.1-8B", {"purl": hf("meta-llama", "Other-Model")}),
+    ):
+        with pytest.raises(RuntimeBOMInputError, match="model name and package URL disagree"):
+            run(name, **entry)
+    with pytest.raises(RuntimeBOMInputError, match="model name and group disagree"):
+        run("mistralai/Mistral-7B", group="evil-org")
+
+
+def test_huggingface_purl_accepts_legacy_namespace_and_registry_prefixed_names(tmp_path):
+    inventory = tmp_path / "static.json"
+    names = ("openai-community/gpt2", "hf.co/bartowski/Llama-GGUF:Q4_K_M", "bartowski/Tiny:Q8_0")
+    AIBOM(components=[ModelComponent(bom_ref=f"model:{n}", name=n) for n in names]).save(inventory)
+    snapshot = tmp_path / "cluster.cdx.json"
+    rows = [
+        {"name": "openai-community/gpt2", "purl": "pkg:huggingface/gpt2@11c5a3d"},
+        {"name": names[1], "purl": "pkg:huggingface/bartowski/Llama-GGUF@0e9e39f"},
+        {"name": "Tiny:Q8_0", "purl": "pkg:huggingface/bartowski/Tiny@0e9e39f"},
+    ]
+    components = [{"type": "machine-learning-model", **row} for row in rows]
+    snapshot.write_text(json.dumps(_cdx(components=components)))
+    report = collect(inventory, [snapshot])
+    assert report["gate"]["passed"]
+    assert sorted(row["name"] for row in report["reconciliation"]["matched"]) == sorted(names)
+    for name, purl in (
+        ("evil-org/gpt2", "pkg:huggingface/openai-community/gpt2"),
+        ("hf.co/evil-org/Llama-GGUF:Q4_K_M", "pkg:huggingface/bartowski/Llama-GGUF"),
+        ("Other:Q8_0", "pkg:huggingface/bartowski/Tiny"),
+    ):
+        row = {"type": "machine-learning-model", "name": name, "purl": purl}
+        snapshot.write_text(json.dumps(_cdx(components=[row])))
+        with pytest.raises(RuntimeBOMInputError, match="model name and package URL disagree"):
+            collect(inventory, [snapshot])
+
+
+def test_import_sbom_grouped_model_reconciles_with_its_own_snapshot(tmp_path, runner):
+    foreign = tmp_path / "foreign.cdx.json"
+    inventory = tmp_path / "static.aibom.json"
+    hf = "pkg:huggingface/meta-llama/Llama-3.1-8B@0e9e39f"
+    model = {"type": "machine-learning-model", "name": "Llama-3.1-8B"}
+    meta = {"supplier": {"name": "Meta"}}
+    for extra in (
+        {"group": "meta-llama", "purl": hf},
+        {"group": "meta-llama"},
+        {"purl": hf},
+        # import-sbom keeps supplier.name but drops the group and purl namespace.
+        {"group": "meta-llama", "purl": hf, **meta},
+        {"group": "meta-llama", **meta},
+        {"purl": hf, **meta},
+    ):
+        foreign.write_text(json.dumps(_cdx(components=[{**model, **extra}])))
+        imported = runner.invoke(
+            main, ["import-sbom", str(foreign), "--reveal-names", "-o", str(inventory)]
+        )
+        assert imported.exit_code == 0, imported.output
+        report = collect(inventory, [foreign])
+        assert report["gate"]["passed"], extra
+        assert [row["name"] for row in report["reconciliation"]["matched"]] == [
+            "meta-llama/Llama-3.1-8B"
+        ]
+
+    # The bare-name fallback never admits a declared publisher the snapshot does not report.
+    snapshot = tmp_path / "cluster.cdx.json"
+    grouped = {**model, "group": "evil-org"}
+    for declared in (
+        ModelComponent(bom_ref="model:p", name="Llama-3.1-8B", provider="meta-llama"),
+        ModelComponent(bom_ref="model:s", name="Llama-3.1-8B", supplier="meta-llama"),
+        ModelComponent(bom_ref="model:m", name="Llama-3.1-8B", supplier="Meta"),
+        ModelComponent(
+            bom_ref="model:a", name="meta-llama/Llama-3.1-8B", requested_alias="Llama-3.1-8B"
+        ),
+        ModelComponent(
+            bom_ref="model:b", name="Llama-3.1-8B", requested_alias="meta-llama/Llama-3.1-8B"
+        ),
+    ):
+        AIBOM(components=[declared]).save(inventory)
+        snapshot.write_text(json.dumps(_cdx(components=[grouped])))
+        report = collect(inventory, [snapshot])
+        assert not report["gate"]["passed"], declared.bom_ref
+        assert [row["name"] for row in report["reconciliation"]["undeclared"]] == [
+            "evil-org/Llama-3.1-8B"
+        ]
+
+    # A reported supplier confirms only the same declared supplier, never a provider.
+    declared = ModelComponent(bom_ref="model:p", name="Llama-3.1-8B", provider="Meta")
+    AIBOM(components=[declared]).save(inventory)
+    snapshot.write_text(json.dumps(_cdx(components=[{**grouped, **meta}])))
+    assert not collect(inventory, [snapshot])["gate"]["passed"]
+
+    # A grouped observation is not merged into a slash-named one, whatever the order.
+    AIBOM(components=[ModelComponent(bom_ref="model:bare", name="Llama-3.1-8B")]).save(inventory)
+    slashed = {**model, "name": "meta-llama/Llama-3.1-8B"}
+    for rows in (
+        [slashed, {**model, "group": "meta-llama"}],
+        [{**model, "group": "meta-llama"}, slashed],
+    ):
+        snapshot.write_text(json.dumps(_cdx(components=rows)))
+        rec = collect(inventory, [snapshot], fail_on="none")["reconciliation"]
+        assert [row["inventory_refs"] for row in rec["matched"]] == [["model:bare"]]
+
+
+def test_pinned_declaration_without_a_reported_sha256_is_unverified(tmp_path):
+    inventory = tmp_path / "static.json"
+    AIBOM(
+        components=[
+            ModelComponent(bom_ref="model:pinned", name="org/model", hashes={"SHA-256": _SHA_A}),
+            ModelComponent(bom_ref="model:dual-a", name="org/dual", hashes={"SHA-256": _SHA_A}),
+            ModelComponent(bom_ref="model:dual-b", name="org/dual"),
+            RegistryEntryComponent(
+                bom_ref="pkg:torch",
+                name="torch",
+                package_url="pkg:pypi/torch@2.5.0",
+                hashes={"SHA-256": _SHA_A},
+            ),
+        ]
+    ).save(inventory)
+    snapshot = tmp_path / "cluster.cdx.json"
+
+    def run(hashes: list[dict[str, str]], fail_on: str = "drift") -> dict[str, Any]:
+        rows = [
+            {"type": "machine-learning-model", "name": "org/model", "hashes": hashes},
+            {"type": "machine-learning-model", "name": "org/dual"},
+            {"type": "library", "name": "torch", "purl": "pkg:pypi/torch@2.5.0", "hashes": hashes},
+        ]
+        snapshot.write_text(json.dumps(_cdx(components=rows)))
+        return collect(inventory, [snapshot], fail_on=fail_on)
+
+    for hashes in (
+        [],
+        [{"alg": "SHA-512", "content": "c" * 128}],
+        [{"alg": "MD5", "content": "d" * 32}],
+    ):
+        report = run(hashes)
+        rec = report["reconciliation"]
+        assert not report["gate"]["passed"]
+        assert {row["name"]: row["drift_reasons"] for row in rec["drifted"]} == {
+            "org/model": ["digest_unverified"],
+            "torch": ["digest_unverified"],
+        }
+        assert [row["inventory_refs"] for row in rec["matched"]] == [
+            ["model:dual-a", "model:dual-b"]
+        ]
+        assert run(hashes, fail_on="undeclared")["gate"]["passed"]
+    assert run([{"alg": "SHA-256", "content": _SHA_A}])["gate"]["passed"]
+
+
+def test_mutable_deployed_tag_is_flagged_even_with_a_reported_digest(tmp_path):
+    from nexus_symbiote.runtime_bom_drift import _check_container_mutability
+
+    digest = f"sha256:{_SHA_A}"
+    inventory = _write_static_bom(tmp_path)
+    snapshot = tmp_path / "cluster.cdx.json"
+    tagged_purl = f"pkg:oci/agent-runner@{digest}?tag=latest"
+    rows = [
+        {"type": "container", "name": "ghcr.io/org/agent-runner:latest", "purl": tagged_purl},
+        {"type": "container", "name": "ghcr.io/org/agent-runner:main", "version": digest},
+        {
+            "type": "container",
+            "name": f"ghcr.io/org/agent-runner:latest@{digest}",
+            "purl": tagged_purl,
+        },
+        {"type": "container", "name": "ghcr.io/org/agent-runner", "version": digest},
+    ]
+    snapshot.write_text(json.dumps(_cdx(components=rows)))
+    report = collect(inventory, [snapshot], fail_on="drift")
+    rec = report["reconciliation"]
+    assert not report["gate"]["passed"]
+    assert rec["drifted"] == [] and rec["undeclared"] == []
+    assert [(row["name"], row["mutable_tag_reason"]) for row in rec["mutable_tags"]] == [
+        ("ghcr.io/org/agent-runner:latest", "mutable container tag ':latest'"),
+        ("ghcr.io/org/agent-runner:main", "mutable container tag ':main'"),
+    ]
+    assert sorted(row["name"] for row in rec["matched"]) == [
+        "ghcr.io/org/agent-runner",
+        f"ghcr.io/org/agent-runner:latest@{digest}",
+    ]
+    assert _check_container_mutability("img", None, f"pkg:oci/img@{digest}?tag=edge")
+    assert _check_container_mutability("img:1.0", digest, f"pkg:oci/img@{digest}?tag=1.0") is None
+
+
+@pytest.mark.parametrize(
+    ("ecosystem", "declared", "observed", "reasons"),
+    [
+        ("pypi", "<0.4,>=0.3", "0.3.1", None),
+        ("pypi", "~=1.50", "1.50.2", None),
+        ("pypi", "==1.2.*", "1.2.9", None),
+        ("pypi", "!=1.2.3", "1.2.4.post1", None),
+        ("npm", "^1.2.0", "1.9.0", None),
+        ("pypi", ">=0.3,<0.4", "0.4.0rc1", ["version_mismatch"]),
+        ("pypi", "==0.2.0", "0.3.1", ["version_mismatch"]),
+        ("npm", "~1.2.0", "1.3.0", ["version_mismatch"]),
+        ("pypi", ">=1.0,<2", "latest", ["version_unverified"]),
+        ("pypi", ">=1.0,<2", "%3E%3D0", ["version_unverified"]),
+        ("golang", ">=v1.0.0", "v1.2.0", ["version_unverified"]),
+    ],
+)
+def test_declared_version_range_admits_satisfying_runtime_versions(
+    tmp_path, ecosystem, declared, observed, reasons
+):
+    inventory = tmp_path / "static.json"
+    AIBOM(
+        components=[
+            RegistryEntryComponent(
+                bom_ref="pkg:openai", name="openai", version=declared, registry_type=ecosystem
+            )
+        ]
+    ).save(inventory)
+    snapshot = tmp_path / "cluster.cdx.json"
+    row = {"type": "library", "name": "openai", "purl": f"pkg:{ecosystem}/openai@{observed}"}
+    snapshot.write_text(json.dumps(_cdx(components=[row])))
+    report = collect(inventory, [snapshot], fail_on="drift")
+    assert report["gate"]["passed"] is (reasons is None)
+    assert [row["drift_reasons"] for row in report["reconciliation"]["drifted"]] == (
+        [reasons] if reasons else []
+    )
+
+
+def test_scanned_requirement_ranges_pass_the_drift_gate(tmp_path):
+    from nexus_symbiote.scanners.registry import RegistryScanner
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "requirements.txt").write_text(
+        "langchain-core>=0.3,<0.4\nopenai~=1.50\nanthropic==0.39.0\n", encoding="utf-8"
+    )
+    inventory = tmp_path / "scanned.json"
+    AIBOM(components=RegistryScanner().scan(project).components).save(inventory)
+    snapshot = tmp_path / "cluster.cdx.json"
+
+    def run(versions: tuple[str, str, str]) -> dict[str, Any]:
+        names = ("langchain-core", "openai", "anthropic")
+        rows = [
+            {"type": "library", "name": name, "purl": f"pkg:pypi/{name}@{version}"}
+            for name, version in zip(names, versions, strict=True)
+        ]
+        snapshot.write_text(json.dumps(_cdx(components=rows)))
+        return collect(inventory, [snapshot], fail_on="drift")
+
+    assert run(("0.3.1", "1.50.2", "0.39.0"))["gate"]["passed"]
+    drifted = run(("0.4.0", "1.49.0", "0.39.1"))["reconciliation"]["drifted"]
+    assert sorted(row["name"] for row in drifted) == ["anthropic", "langchain-core", "openai"]
+
+
+def test_import_sbom_inventory_with_foreign_and_grouped_packages_reconciles(tmp_path, runner):
+    foreign = tmp_path / "foreign.cdx.json"
+    rows = [
+        {"type": "library", "name": "langchain-core", "purl": "pkg:pypi/langchain-core@0.3.1"},
+        {
+            "type": "library",
+            "name": "github.com/sashabaranov/go-openai",
+            "purl": "pkg:golang/github.com/sashabaranov/go-openai@v1.20.0",
+        },
+        {
+            "type": "library",
+            "group": "dev.langchain4j",
+            "name": "langchain4j",
+            "purl": "pkg:maven/dev.langchain4j/langchain4j@0.35.0",
+        },
+        {
+            "type": "library",
+            "group": "@anthropic-ai",
+            "name": "sdk",
+            "purl": "pkg:npm/%40anthropic-ai/sdk@0.30.0",
+        },
+    ]
+    foreign.write_text(json.dumps(_cdx(components=rows)))
+    inventory = tmp_path / "static.aibom.json"
+    imported = runner.invoke(
+        main, ["import-sbom", str(foreign), "--reveal-names", "-o", str(inventory)]
+    )
+    assert imported.exit_code == 0, imported.output
+    report = collect(inventory, [foreign], fail_on="drift")
+    assert report["gate"]["passed"]
+    assert len(report["reconciliation"]["matched"]) == 4
+
+    snapshot = tmp_path / "cluster.cdx.json"
+    snapshot.write_text(json.dumps(_cdx()))
+    for bad in (
+        RegistryEntryComponent(
+            bom_ref="pkg:bad-eco", name="openai", registry_type="npm", package_url="pkg:pypi/openai"
+        ),
+        RegistryEntryComponent(
+            bom_ref="pkg:bad-name", name="sdk", registry_type="npm", package_url="pkg:npm/a/b"
+        ),
+    ):
+        AIBOM(components=[bad]).save(inventory)
+        with pytest.raises(RuntimeBOMInputError, match=f"disagree for {bad.bom_ref}"):
+            collect(inventory, [snapshot])

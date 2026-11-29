@@ -19,6 +19,8 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from packageurl import PackageURL
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from nexus_symbiote.core.aibom import AIBOM, parse_native_bytes
 from nexus_symbiote.core.content_digest import inventory_content_digest
@@ -37,6 +39,7 @@ from nexus_symbiote.core.models import (
     ModelComponent,
     RegistryEntryComponent,
 )
+from nexus_symbiote.evidence_profile import is_exact_version
 from nexus_symbiote.sbom_import import (
     MAX_FOREIGN_SBOM_BYTES,
     _clean_exact_spec,
@@ -46,6 +49,8 @@ from nexus_symbiote.sbom_import import (
     _is_sha256_alg,
     _norm_pkg,
     _repository_identity,
+    _satisfies_nested_requirement,
+    _spec_to_pep440,
 )
 from nexus_symbiote.scanners.registry import parse_image_reference
 from nexus_symbiote.utils.secrets import REDACTED, redact_keyed_text, redact_text
@@ -253,12 +258,19 @@ def _image_pin(name: str, version: str | None, purl: str | None) -> str | None:
 
 
 def _check_container_mutability(name: str, version: str | None, purl: str | None) -> str | None:
+    reference = parse_image_reference(name)
+    # The container runtime ignores a tag only when the deployed reference carries the
+    # digest; a digest the snapshot resolved for a mutable tag does not pin the workload.
+    if reference is not None and reference.pinned:
+        return None
+    package = _parse_purl(purl)
+    purl_tag = package.qualifiers.get("tag") if package else None
+    for value in (reference.tag if reference else None, version, purl_tag):
+        tag = (value or "").lstrip(":").lower()
+        if tag in _MUTABLE_IMAGE_TAGS:
+            return f"mutable container tag ':{_clean(tag)}'"
     if _image_pin(name, version, purl):
         return None
-    reference = parse_image_reference(name)
-    tag = (version or (reference.tag if reference else None) or "").lstrip(":").lower()
-    if tag in _MUTABLE_IMAGE_TAGS:
-        return f"mutable container tag ':{_clean(tag)}'"
     if purl:
         return "container PURL without digest pin"
     return "container workload has no immutable digest"
@@ -318,6 +330,19 @@ def _package_identity(name: str, purl: str | None, ecosystem: str | None = None)
         ecosystem = package.type
         name = "/".join(part for part in (package.namespace, package.name) if part)
     return ecosystem or "", _norm_pkg(name) if ecosystem == "pypi" else name
+
+
+def _range_satisfied(ecosystem: str, declared: str, observed: str) -> bool | None:
+    """Whether one exact runtime version satisfies a declared range; None if undecidable."""
+    if ecosystem in {"npm", "cargo", "conda"}:
+        return _satisfies_nested_requirement(ecosystem, declared, observed)
+    spec = _spec_to_pep440(declared) if ecosystem == "pypi" else None
+    if spec is None or not is_exact_version(observed):
+        return None
+    try:
+        return SpecifierSet(spec).contains(Version(observed), prereleases=True)
+    except (InvalidSpecifier, InvalidVersion):
+        return None
 
 
 def _package_repository(
@@ -397,6 +422,7 @@ class _RuntimeObservation:
     source_files: set[str]
     cluster_context: dict[str, str]
     repository: str | None = None
+    bare_key: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         safe_purl = _display_purl(self.purl) if self.purl else None
@@ -426,8 +452,12 @@ class _RuntimeObservation:
 
 def _model_keys(name: str) -> set[str]:
     clean = name.strip().lower()
-    key = clean.rsplit(":", 1)[0] if ":" in clean.rsplit("/", 1)[-1] else clean
-    return {clean, key} - {""}
+    # Only a single "name:tag" suffix is a tag; colon-structured IDs such as OpenAI
+    # "ft:base:org:suffix:id" fine-tunes name one model each. Untagged means ":latest".
+    leaf = clean.rsplit("/", 1)[-1]
+    if ":" not in leaf:
+        return {clean, f"{clean}:latest"} - {"", ":latest"}
+    return {clean, clean.rsplit(":", 1)[0] if leaf.count(":") == 1 else clean}
 
 
 def _model_sources(node: Mapping[str, Any]) -> tuple[str, str]:
@@ -449,6 +479,27 @@ def _model_sources(node: Mapping[str, Any]) -> tuple[str, str]:
     if len(providers) > 1:
         raise RuntimeBOMInputError("Model has conflicting provider declarations.")
     return next(iter(providers), ""), supplier
+
+
+def _model_name(node: Mapping[str, Any], name: str, purl: str | None) -> str:
+    """The model name qualified by its CycloneDX group or huggingface purl namespace."""
+    group = node.get("group")
+    if isinstance(group, str) and group.strip():
+        if "/" not in name:
+            name = f"{group.strip()}/{name}"
+        elif name.rsplit("/", 2)[-2].casefold() != group.strip().casefold():
+            raise RuntimeBOMInputError("Runtime model name and group disagree.")
+    package = _parse_purl(purl)
+    if package is not None and package.type == "huggingface":
+        expected = [part.casefold() for part in (package.namespace, package.name) if part]
+        # The purl may omit a legacy namespace; the name may add a registry host or a tag.
+        parts = name.casefold().split("/")
+        parts[-1] = parts[-1].partition(":")[0]
+        if package.namespace and parts == expected[-1:]:
+            name = f"{package.namespace}/{name}"
+        elif parts[-len(expected) :] != expected:
+            raise RuntimeBOMInputError("Runtime model name and package URL disagree.")
+    return name
 
 
 def _model_source_matches(obs: _RuntimeObservation, comp: ModelComponent) -> bool:
@@ -473,6 +524,7 @@ def _collect_observations(
     inputs_meta: list[dict[str, str]] = []
     acc_map: dict[
         tuple[
+            str,
             str,
             str,
             str,
@@ -524,11 +576,14 @@ def _collect_observations(
             is_container = raw_type == "container" or (
                 isinstance(purl, str) and purl.lower().startswith(("pkg:oci/", "pkg:docker/"))
             )
-            provider = supplier = ""
+            provider = supplier = bare_key = ""
             repository: str | None = None
             if raw_type == "machine-learning-model":
                 kind = "model"
                 provider, supplier = _model_sources(raw_entry)
+                bare, name = name, _model_name(raw_entry, name, purl)
+                # import-sbom drops the group and purl namespace but keeps supplier.name.
+                bare_key = bare.lower() if name != bare else ""
                 qualifier = provider or supplier
                 norm_key = (
                     f"{qualifier}/{name}" if qualifier and "/" not in name else name
@@ -595,6 +650,7 @@ def _collect_observations(
                 sha256 or "",
                 provider,
                 supplier,
+                bare_key,
                 tuple(sorted(endpoints)),
                 tuple(sorted(context.items())),
             )
@@ -619,6 +675,7 @@ def _collect_observations(
                     else None,
                     cluster_context=context,
                     repository=repository,
+                    bare_key=bare_key,
                 )
             acc_map[map_key].source_files.add(file_label)
 
@@ -657,15 +714,17 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
         if digest is not None:
             digests[id(comp)] = digest
         if isinstance(comp, ModelComponent):
+            # Declarations are indexed by exact name: a runtime "name:tag" may fall
+            # back to an untagged declaration, but never to a different tag.
             keys = set()
             for name in (comp.name, comp.requested_alias):
                 if not name:
                     continue
-                keys.update(_model_keys(name))
+                keys.add(name.strip().lower())
                 if "/" not in name:
                     for source in (comp.provider, comp.supplier):
                         if source:
-                            keys.update(_model_keys(f"{source.strip()}/{name}"))
+                            keys.add(f"{source.strip()}/{name}".strip().lower())
             for key in keys:
                 models.setdefault(key, []).append(comp)
         elif isinstance(comp, MCPServerComponent | A2AServerComponent):
@@ -697,14 +756,27 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
                 if norm_static_pin and digest is None:
                     digests[id(comp)] = norm_static_pin
             else:
-                if comp.registry_type and package and comp.registry_type != package.type:
-                    raise RuntimeBOMInputError("Static package ecosystem and package URL disagree.")
+                label = _clean(comp.bom_ref, limit=128)
+                # import-sbom records "foreign-sbom" for ecosystems it does not model.
+                if (
+                    comp.registry_type not in {None, "", "foreign-sbom"}
+                    and package
+                    and comp.registry_type != package.type
+                ):
+                    raise RuntimeBOMInputError(
+                        f"Static package ecosystem and package URL disagree for {label}."
+                    )
                 eco, name = _package_identity(comp.name, comp.package_url, comp.registry_type)
                 if package is not None:
-                    pkg_name = _norm_pkg(name) if eco == "pypi" else name.strip()
+                    # The PURL carries the identity; a name may omit the CycloneDX group.
+                    pkg_names = {
+                        _norm_pkg(n) if eco == "pypi" else n.strip() for n in (name, package.name)
+                    }
                     comp_name = _norm_pkg(comp.name) if eco == "pypi" else comp.name.strip()
-                    if pkg_name != comp_name:
-                        raise RuntimeBOMInputError("Static package name and package URL disagree.")
+                    if comp_name not in pkg_names:
+                        raise RuntimeBOMInputError(
+                            f"Static package name and package URL disagree for {label}."
+                        )
                 _package_repository(eco, comp.package_url, comp.registry_uri)
                 packages.setdefault(f"{eco}:{name}", []).append(comp)
                 package_names.add(_norm_pkg(name))
@@ -796,6 +868,26 @@ def collect(
                 static_matches.extend(
                     comp for comp in catalog.models.get(mk, ()) if _model_source_matches(obs, comp)
                 )
+            # A group or namespace never confirms a publisher a bare declaration names: the
+            # snapshot must report the same supplier or provider, or both sides name none.
+            for mk in _model_keys(obs.bare_key) if obs.bare_key else ():
+                static_matches.extend(
+                    comp
+                    for comp in catalog.models.get(mk, ())
+                    if "/" not in f"{comp.name}{comp.requested_alias or ''}"
+                    and _model_source_matches(obs, comp)
+                    and (
+                        any(
+                            o and c and o.casefold() == c.strip().casefold()
+                            for o, c in (
+                                (obs.supplier, comp.supplier),
+                                (obs.provider, comp.provider),
+                            )
+                        )
+                        if obs.provider or obs.supplier
+                        else not (comp.provider or comp.supplier)
+                    )
+                )
         elif obs.kind == "service":
             static_matches.extend(catalog.services.get(obs.key, ()))
             if not static_matches:
@@ -850,7 +942,16 @@ def collect(
             if version:
                 static_versions.add(version)
                 if observed_version and version != observed_version:
-                    candidate_reasons.append("version_mismatch")
+                    # Only the declaration may be a range; the runtime reports one version.
+                    satisfied = (
+                        _range_satisfied(obs.key.partition(":")[0], version, observed_version)
+                        if obs.kind == "package" and not is_exact_version(version)
+                        else False
+                    )
+                    if satisfied is None:
+                        candidate_reasons.append("version_unverified")
+                    elif not satisfied:
+                        candidate_reasons.append("version_mismatch")
             if different_pin or (digest and obs.sha256 and obs.sha256 != digest):
                 candidate_reasons.append("digest_mismatch")
             if obs.kind == "service":
@@ -877,10 +978,23 @@ def collect(
             if matching
             else [
                 reason
-                for reason in ("version_mismatch", "digest_mismatch", "endpoint_mismatch")
+                for reason in (
+                    "version_mismatch",
+                    "version_unverified",
+                    "digest_mismatch",
+                    "endpoint_mismatch",
+                )
                 if any(reason in reasons for reasons in reasons_by_candidate)
             ]
         )
+        # A container without a digest is already reported under mutable_tags.
+        if (
+            matching
+            and obs.kind != "container"
+            and obs.sha256 is None
+            and all(id(c) in catalog.digests for c in matching)
+        ):
+            drift_reasons.append("digest_unverified")
         if len(observed_digests.get(digest_key(obs), ())) > 1:
             drift_reasons.append("conflicting_reported_digests")
         refs = sorted({c.bom_ref for c in (matching or deduped_matches)})
@@ -926,7 +1040,9 @@ def collect(
     if fail_on in {"undeclared", "drift"} and undeclared:
         reasons.append(f"{len(undeclared)} undeclared runtime component(s) or service(s)")
     if fail_on == "drift" and drifted:
-        reasons.append(f"{len(drifted)} runtime version, digest, or endpoint drift mismatch(es)")
+        reasons.append(
+            f"{len(drifted)} runtime version, digest, or endpoint drift or unverified item(s)"
+        )
     if fail_on == "drift" and mutable_tags:
         reasons.append(f"{len(mutable_tags)} runtime container(s) using mutable or unpinned tags")
 
