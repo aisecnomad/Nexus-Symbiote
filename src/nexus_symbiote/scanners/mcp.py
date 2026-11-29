@@ -2482,13 +2482,17 @@ _LIST_FIELDS = _names(
 _MAP_FIELDS = frozenset({"env", "headers", "http_headers", "env_http_headers"})
 _CODEX_FORWARDING_FIELDS = frozenset({"env_vars", "env_http_headers", "bearer_token_env_var"})
 _CODEX_NAME_DECLARING_FIELDS = frozenset(
-    {"env_key", "bearer_token_env_var", "experimental_bearer_token_env_var"}
+    {
+        "env_key",
+        "env_key_instructions",
+        "bearer_token_env_var",
+        "experimental_bearer_token_env_var",
+    }
 )
 _CODEX_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-# Conventional single-case env-var shape: rejects mixed-case and high-digit pasted secrets.
-_CODEX_ENV_SINGLE_CASE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}|[a-z_][a-z0-9_]{0,63}")
-_CODEX_ENV_SEG_LETTERS = 20
-_CODEX_ENV_SEG_DIGITS = 4
+# Per-segment single-case ASCII check (allows TF_TOKEN_app_terraform_io while rejecting mixed-case tokens).
+_CODEX_ENV_SEG_SINGLE_CASE = re.compile(r"[A-Z0-9]+|[a-z0-9]+")
+_CODEX_ENV_SEG_DIGITS = 8
 # http::HeaderName::from_bytes accepts ASCII field-name tokens up to 65,535 bytes.
 _CODEX_HTTP_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~A-Za-z0-9-]{1,65535}")
 # Codex's NON_INHERITABLE_ENV_VARS, pinned in docs/collectors.md.
@@ -2873,27 +2877,38 @@ def _codex_stdio_override_key(name: str, remote_host: bool) -> str:
     return name
 
 
-def _codex_env_name_like(name: str) -> bool:
-    """Conventional single-case environment variable name; rejects pasted tokens."""
-    if _CODEX_ENV_SINGLE_CASE.fullmatch(name) is None:
-        return False
+def _codex_env_value_shaped(name: str) -> bool:
+    """True when a name-slot string looks like a pasted token or non-identifier value."""
+    if _CODEX_ENV_NAME.fullmatch(name) is None or not _exportable_name(name):
+        return True
+    segments = [seg for seg in name.split("_") if seg]
+    if not segments:
+        return True
     has_letter = False
-    for segment in name.split("_"):
-        if not segment:
-            continue
+    for segment in segments:
         letters = sum(char.isalpha() for char in segment)
         digits = len(segment) - letters
-        if letters > _CODEX_ENV_SEG_LETTERS or digits > _CODEX_ENV_SEG_DIGITS:
-            return False
+        if letters:
+            has_letter = True
+        if letters and digits > 4:
+            return True
+        if digits > _CODEX_ENV_SEG_DIGITS:
+            return True
         if len(segment) >= 10 and letters and digits:
             transitions = sum(
                 a.isdigit() != b.isdigit() for a, b in zip(segment, segment[1:], strict=False)
             )
             if transitions >= 2:
-                return False
-        if letters:
-            has_letter = True
-    return has_letter
+                return True
+    return not has_letter
+
+
+def _codex_env_exportable_clear(name: str) -> bool:
+    """True when a non-value-shaped identifier is safe to export in clear text."""
+    segments = [seg for seg in name.split("_") if seg]
+    if not all(_CODEX_ENV_SEG_SINGLE_CASE.fullmatch(seg) for seg in segments):
+        return False
+    return len(segments) >= 2 or credential_name(name)
 
 
 def _is_codex_name_field(field: str) -> bool:
@@ -2947,27 +2962,34 @@ def _codex_env_references(
             for header, name in config.get("env_http_headers", {}).items()
             if _CODEX_HTTP_HEADER_NAME.fullmatch(header)
         )
-    # These fields take arbitrary strings. Export conventional single-case variable names
-    # only, replacing every withheld name with a counted placeholder and flagging
-    # value-shaped entries as suspected pasted credentials.
+    # Export composite per-segment single-case (or credential-named) identifiers in clear.
+    # Non-composite/mixed-case identifiers become quiet [redacted-n] placeholders with no
+    # finding or coverage gap; value-shaped or masked-value-colliding entries record a gap
+    # (and value-shaped entries raise a high credential_exposure finding).
     properties: dict[str, Any] = {}
-    withheld = 0
+    placeholder_n = 0
+    gap_count = 0
     suspected_secrets = 0
     for key, candidates in (("env_vars_referenced", local), ("remote_env_vars_referenced", remote)):
         shown: list[str] = []
         for name in sorted(candidates):
-            if not _codex_env_name_like(name) or not _exportable_name(name):
-                withheld += 1
+            if _codex_env_value_shaped(name):
+                placeholder_n += 1
+                gap_count += 1
                 suspected_secrets += 1
-                shown.append(f"[redacted-{withheld}]")
+                shown.append(f"[redacted-{placeholder_n}]")
             elif not names.shown(name, finding=True) or protected.held_by(name):
-                withheld += 1
-                shown.append(f"[redacted-{withheld}]")
+                placeholder_n += 1
+                gap_count += 1
+                shown.append(f"[redacted-{placeholder_n}]")
+            elif not _codex_env_exportable_clear(name):
+                placeholder_n += 1
+                shown.append(f"[redacted-{placeholder_n}]")
             else:
                 shown.append(name)
         if shown:
             properties[key] = sorted(shown)
-    return properties, withheld, suspected_secrets
+    return properties, gap_count, suspected_secrets
 
 
 def _field_names(config: dict[str, Any], shape: str, names: _Names | None = None) -> list[str]:
@@ -3962,19 +3984,29 @@ def _configured_values(
             if id(node) in declarations:
                 node = {k: v for k, v in node.items() if k not in _CODEX_FORWARDING_FIELDS}
             if forwarding_shape == "codex":
-                # Never index name-declaring fields (such as model-provider env_key) as
-                # protected values when they hold a conventional variable name; pasted
-                # secrets in those fields are still indexed as protected values.
-                node = {
-                    k: v
-                    for k, v in node.items()
-                    if not (
+                # Never index name-declaring fields (model-provider env_key,
+                # env_key_instructions, or name-only env_http_headers entries) as
+                # protected values; pasted value-shaped secrets in those fields are
+                # still indexed as protected values.
+                filtered: dict[str, Any] = {}
+                for k, v in node.items():
+                    if (
                         _is_codex_name_field(k)
                         and isinstance(v, str)
-                        and _codex_env_name_like(v)
-                        and _exportable_name(v)
-                    )
-                }
+                        and not _codex_env_value_shaped(v)
+                    ):
+                        continue
+                    if k == "env_http_headers" and isinstance(v, dict):
+                        remaining = {
+                            hk: hv
+                            for hk, hv in v.items()
+                            if not (isinstance(hv, str) and not _codex_env_value_shaped(hv))
+                        }
+                        if remaining:
+                            filtered[k] = remaining
+                        continue
+                    filtered[k] = v
+                node = filtered
             values.extend(secret_values(node))
             if forwarded is not None:
                 for field, item in node.items():

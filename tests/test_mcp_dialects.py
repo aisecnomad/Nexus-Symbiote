@@ -443,11 +443,11 @@ def test_codex_withholds_exact_masked_values_across_forwarding_forms(tmp_path):
 [mcp_servers.local]
 command = "catalog"
 environment_id = "managed"
-env_vars = ["a", "a_label", "page", "beige", "coral", "sand", "stone", {name = "rose", source = "remote"}]
+env_vars = ["a", "a_label", "page_label", "beige", "coral", "sand", "stone", {name = "rose", source = "remote"}]
 [mcp_servers.web]
 url = "https://catalog.example.test"
 bearer_token_env_var = "linen"
-env_http_headers = { X-One = "mint", X-Two = "leaf", X-Three = "meadow" }
+env_http_headers = { X-One = "mint", X-Two = "leaf", X-Three = "meadow_label" }
 [mcp_servers.sibling]
 command = "catalog"
 env = { COLOR = "rose" }
@@ -457,7 +457,7 @@ env = { COLOR = "rose" }
             "worker": {
                 "command": "catalog",
                 "env": {"DISPLAY": "a"},
-                "args": ["page", "--api-key", "linen", "--api-key=mint", "API_KEY=leaf"],
+                "args": ["page_label", "--api-key", "linen", "--api-key=mint", "API_KEY=leaf"],
             }
         }
     }
@@ -494,14 +494,14 @@ env = { COLOR = "rose" }
         "[redacted-4]",
         "[redacted-5]",
         "a_label",
-        "page",
+        "page_label",
     ]
     assert found["local"].properties["remote_env_vars_referenced"] == ["[redacted-6]"]
     assert found["web"].properties["env_vars_referenced"] == [
         "[redacted-1]",
         "[redacted-2]",
         "[redacted-3]",
-        "meadow",
+        "meadow_label",
     ]
     assert any("6 forwarded environment variable" in gap for gap in result.surfaces_excluded)
     assert any("3 forwarded environment variable" in gap for gap in result.surfaces_excluded)
@@ -751,20 +751,19 @@ bearer_token_env_var = "LOCAL_API_KEY"
 
 
 def test_codex_forwarded_name_substring_guard_and_host_settings_isolation(tmp_path):
-    # 1. Substring guard: a valid env var name containing a 16-char literal from another
-    #    file must still be withheld via names.shown(..., finding=True), even though
-    #    exact-value protected.held_by(name) is False.
+    # 1. Case-folded passphrase substring guard: kills dropping names.shown(..., finding=True)
+    #    because protected.held_by("VIOLET_ANCHOR_QUARTZ_MANGO_KEY") is False.
     codex = """
 [mcp_servers.api]
 url = "https://api.example.test/mcp"
-bearer_token_env_var = "MY_CUSTOM_API_TOKEN_VAR"
+bearer_token_env_var = "VIOLET_ANCHOR_QUARTZ_MANGO_KEY"
 env_http_headers = { X-Clean = "CLEAN_PUBLIC_KEY" }
 """
     other = {
         "mcpServers": {
             "worker": {
                 "command": "catalog",
-                "env": {"LITERAL_PART": "CUSTOM_API_TOKEN"},
+                "env": {"PASSPHRASE": "violet-anchor-quartz-mango"},
             }
         }
     }
@@ -774,21 +773,163 @@ env_http_headers = { X-Clean = "CLEAN_PUBLIC_KEY" }
         "CLEAN_PUBLIC_KEY",
         "[redacted-1]",
     ]
-    assert "CUSTOM_API_TOKEN" not in json.dumps(
+    assert "VIOLET_ANCHOR_QUARTZ_MANGO" not in json.dumps(
         [c.model_dump(mode="json") for c in res_sub.components]
     )
 
-    # 2. Host-settings isolation: without Codex forwarding, malformed .claude/settings.json
-    #    must not cause MCP server names in .mcp.json to be redacted to '***'.
+    # 2. Host-settings isolation on a FAILING .mcp.json server named 'weather':
+    #    malformed .claude/settings.json must refuse Codex forwarding's protected index
+    #    without poisoning `known` and turning 'weather' into '***' in the failure.
     res_iso = scan(
         tmp_path / "iso",
         {
-            ".mcp.json": json.dumps({"mcpServers": {"weather": {"command": "catalog"}}}),
+            ".mcp.json": json.dumps(
+                {
+                    "mcpServers": {
+                        "weather": {
+                            "command": "node",
+                            "args": ["weather.js"],
+                            "tools": [{"name": "read", "inputSchema": []}],
+                        }
+                    }
+                }
+            ),
+            ".codex/config.toml": '[mcp_servers.api]\ncommand = "catalog"\nenv_vars = ["API_TOKEN"]\n',
             ".claude/settings.json": "{",
         },
     )
-    assert "weather" in servers(res_iso)
-    assert "***" not in servers(res_iso)
+    assert any("server 'weather'" in f and "***" not in f for f in res_iso.scan_failures)
+    assert servers(res_iso)["api"].properties["env_vars_referenced"] == ["[redacted-1]"]
+
+
+def test_codex_ordinary_variable_corpus_and_provider_headers_stay_clean(tmp_path):
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    clear_expected = [
+        "BUILD_20241129",
+        "CORP_LLM_KEY",
+        "GITHUB_TOKEN",
+        "SYSTEM_TEAMFOUNDATIONCOLLECTIONURI",
+        "TF_TOKEN_app_terraform_io",
+        "TF_VAR_db_password",
+    ]
+    quiet_placeholders = [
+        "AzureAd__ClientSecret",
+        "AzureWebJobsStorage",
+        "ComSpec",
+        "ConnectionStrings__DefaultConnection",
+        "PSModulePath",
+        "PYTHONDONTWRITEBYTECODE",
+        "ProgramFiles",
+        "SystemRoot",
+    ]
+    all_vars = json.dumps([*clear_expected, *quiet_placeholders])
+    toml = f"""
+[model_providers.corp]
+name = "Corp"
+base_url = "https://llm.corp.example/v1"
+env_key = "CORP_LLM_KEY"
+env_key_instructions = "CORP_LLM_KEY"
+env_http_headers = {{ "X-Api-Key" = "CORP_LLM_KEY", "Authorization" = "GITHUB_TOKEN" }}
+
+[mcp_servers.terraform]
+command = "catalog"
+env_vars = {all_vars}
+"""
+    proj = tmp_path / "ordinary"
+    result = scan(proj, {".codex/config.toml": toml})
+    assert not result.scan_failures
+    assert not result.surfaces_excluded
+    srv = servers(result)["terraform"]
+    assert not any(risk.category == "credential_exposure" for risk in srv.risks)
+    exported = srv.properties["env_vars_referenced"]
+    for name in clear_expected:
+        assert name in exported
+    for name in quiet_placeholders:
+        assert name not in exported
+    assert sum(1 for item in exported if item.startswith("[redacted-")) == len(quiet_placeholders)
+    cli_res = CliRunner().invoke(main, ["scan", str(proj), "--check"])
+    assert cli_res.exit_code == 0, cli_res.output
+
+
+def test_codex_single_case_mixed_case_secret_shapes_and_wrong_mode_mutations(tmp_path):
+    from nexus_symbiote.core.aibom import AIBOM
+    from nexus_symbiote.generators import CycloneDXGenerator, SARIFGenerator, SPDXGenerator
+
+    mixed16 = "aBcDeFgHiJkLmNoP"
+    lower16 = "abcdefghijklmnop"
+    upper20 = "ABCDEFGHIJKLMNOPQRST"
+    digits9 = "BUILD_202411290"
+    ghp_upper = "ghp_" + "A" * 36
+    toml = f"""
+[mcp_servers.http_slots]
+url = "https://slots.example.test/mcp"
+bearer_token_env_var = "{mixed16}"
+env_http_headers = {{ X-Low = "{lower16}", X-Up = "{upper20}", X-Dig = "{digits9}", X-Tok = "{ghp_upper}" }}
+
+[mcp_servers.stdio_slots]
+command = "catalog"
+env_vars = ["{mixed16}", "{lower16}", "{upper20}", "{digits9}", "{ghp_upper}"]
+
+[mcp_servers.remote_slots]
+command = "catalog"
+environment_id = "env-prod"
+env_vars = [
+    {{ name = "{mixed16}", source = "remote" }},
+    {{ name = "{lower16}", source = "remote" }},
+    {{ name = "{upper20}", source = "remote" }},
+]
+
+[mcp_servers.both_cmd_and_url]
+command = "catalog"
+url = "https://invalid.example.test/mcp"
+bearer_token_env_var = "WRONG_BOTH_TOKEN"
+env_vars = ["WRONG_BOTH_VAR"]
+
+[mcp_servers.url_with_args]
+url = "https://invalid.example.test/mcp"
+args = ["--flag"]
+bearer_token_env_var = "WRONG_ARGS_TOKEN"
+"""
+    result = scan(tmp_path, {".codex/config.toml": toml})
+    assert not result.scan_failures
+    found = servers(result)
+    assert "env_vars_referenced" not in found["both_cmd_and_url"].properties
+    assert "env_vars_referenced" not in found["url_with_args"].properties
+    assert found["remote_slots"].properties["remote_env_vars_referenced"] == [
+        "[redacted-1]",
+        "[redacted-2]",
+        "[redacted-3]",
+    ]
+    assert not any(r.category == "credential_exposure" for r in found["remote_slots"].risks)
+    for srv_name in ("http_slots", "stdio_slots"):
+        assert found[srv_name].properties["env_vars_referenced"] == [
+            "[redacted-1]",
+            "[redacted-2]",
+            "[redacted-3]",
+            "[redacted-4]",
+            "[redacted-5]",
+        ]
+        # digits9 kills raising _CODEX_ENV_SEG_DIGITS; ghp_upper kills dropping _exportable_name.
+        high_cred = [
+            risk
+            for risk in found[srv_name].risks
+            if risk.category == "credential_exposure" and risk.severity.value == "high"
+        ]
+        assert len(high_cred) == 1
+        assert "declares 2 value-shaped" in high_cred[0].detail
+    bom = AIBOM(components=result.components)
+    exports = [
+        bom.model_dump_json(),
+        json.dumps(CycloneDXGenerator().generate(bom)),
+        json.dumps(SPDXGenerator().generate(bom)),
+        json.dumps(SARIFGenerator().generate(bom)),
+    ]
+    for secret in (mixed16, lower16, upper20, digits9, ghp_upper):
+        for payload in exports:
+            assert secret not in payload
 
 
 @pytest.mark.parametrize(
