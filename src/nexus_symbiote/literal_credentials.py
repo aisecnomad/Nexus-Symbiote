@@ -140,6 +140,12 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
     word = _TOKEN_WORD.match(visible, prefix.end(), limit)
     end = prefix.end() if word is None else word.end()
     candidate = visible[prefix.start() : end]
+    # A shape holds "=" only after ATATT3, and dots only where its prefix or format has
+    # them. A word that adds either can never complete the candidate, and stopping there
+    # keeps a prefix hidden after "=" or "." inside each word from rescanning the run.
+    head = prefix.group()
+    max_dots = head.count(".") + (2 if head == "eyJ" else 1 if head == "SG." else 0)
+    allows_equals = head == "ATATT3"
     while end < limit and visible[end].isspace() and not _complete_candidate(candidate):
         next_start = end + 1
         while next_start < limit and visible[next_start].isspace():
@@ -148,6 +154,10 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
         if word is None:
             break
         if _SPLIT_PREFIX.match(visible, next_start, word.end()):
+            break
+        if ("=" in word.group() and not allows_equals) or (
+            candidate.count(".") + word.group().count(".") > max_dots
+        ):
             break
         if _alphabetic_word(word.group()) and not _ends_assigned_value(
             visible, prefix.start(), word.end()
