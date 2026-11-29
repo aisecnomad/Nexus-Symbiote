@@ -235,6 +235,8 @@ def _drift_summary(document: Mapping[str, Any]) -> None:
         )
     if gate["fail_on"] == "none":
         echo_line("Drift gate: ", "not applied (--fail-on none)")
+    elif gate["passed"] and (open_items := len(rec["drifted"]) + len(rec["mutable_tags"])):
+        echo_line("Drift gate passed: ", f"{open_items} drifted or mutable-tag item(s) not gated")
     elif gate["passed"]:
         echo_line("Drift gate passed: ", "no failing cluster BOM drift found in these inputs")
     else:
@@ -274,7 +276,7 @@ def _drift_summary(document: Mapping[str, Any]) -> None:
     default="undeclared",
     show_default=True,
     help=(
-        "undeclared: fail on undeclared runtime items or empty BOMs; "
+        "undeclared: fail on undeclared runtime items, SHA-256 mismatches or empty BOMs; "
         "drift: also fail on version, SHA-256 digest or endpoint drift, unverified versions "
         "or digests, or mutable tags; "
         "none: report only."

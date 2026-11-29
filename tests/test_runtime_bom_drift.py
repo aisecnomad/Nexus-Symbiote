@@ -442,7 +442,7 @@ def test_mutability_helpers_endpoint_defaults_and_edge_branches(tmp_path, monkey
         mod._static_sha256(
             RegistryEntryComponent(bom_ref="r:1", name="x", hashes={"sha512": _SHA_A * 2})
         )
-        is None
+        == frozenset()
     )
 
     # Distinct snapshots retain their own digests and endpoints.
@@ -592,7 +592,10 @@ def test_cluster_identities_and_endpoints(tmp_path):
         "other/Llama-3.1-8B",
     ]
     assert len(rec["drifted"]) == 4
-    assert all(x["drift_reasons"] == ["endpoint_mismatch"] for x in rec["drifted"])
+    # The services report no version, so the declared 2.1.0 is unverified as well.
+    assert all(
+        x["drift_reasons"] == ["version_unverified", "endpoint_mismatch"] for x in rec["drifted"]
+    )
     assert "ordinary-property-sample" not in render(result)
     assert rec["matched"][0]["cluster_context"]["k8s.namespace"] == "training"
 
@@ -1339,7 +1342,7 @@ def test_origin_only_scanner_inventory_matches_unchanged_runtime_and_redacts_que
     assert "secretval123" not in render(ok)
     assert matched_row["endpoints"] == ["https://tools.cluster.local:8443"]
 
-    # Origin fallback matches when runtime service name differs but origin matches.
+    # An origin-only declaration never admits a differently named service on its origin.
     renamed_rt = tmp_path / "renamed.cdx.json"
     renamed_rt.write_text(
         json.dumps(
@@ -1352,8 +1355,9 @@ def test_origin_only_scanner_inventory_matches_unchanged_runtime_and_redacts_que
         encoding="utf-8",
     )
     renamed = collect(inv, [renamed_rt], fail_on="drift")
-    assert renamed["gate"]["passed"] is True
-    assert renamed["reconciliation"]["matched"][0]["endpoint_comparison"] == "origin-only"
+    assert renamed["gate"]["passed"] is False
+    assert [x["name"] for x in renamed["reconciliation"]["undeclared"]] == ["gateway-pod"]
+    assert renamed["reconciliation"]["matched"] == []
 
     # Changing host, port, or scheme against origin-only static export still drifts.
     changed_origin_rt = tmp_path / "changed-origin.cdx.json"

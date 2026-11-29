@@ -53,7 +53,12 @@ from nexus_symbiote.sbom_import import (
     _spec_to_pep440,
 )
 from nexus_symbiote.scanners.registry import parse_image_reference
-from nexus_symbiote.utils.secrets import REDACTED, redact_keyed_text, redact_text
+from nexus_symbiote.utils.secrets import (
+    _CREDENTIAL_KEYWORD,
+    REDACTED,
+    redact_keyed_text,
+    redact_text,
+)
 from nexus_symbiote.utils.terminal import neutralize
 
 FORMAT = "nexus-symbiote-k8s-drift-v1"
@@ -69,6 +74,12 @@ _MUTABLE_IMAGE_TAGS = frozenset({"latest", "main", "master", "dev", "nightly", "
 _NON_PROVENANCE_QUALIFIERS = frozenset({"arch", "file_name", "tag"})
 _ORIGIN_ONLY_COLLECTION_MODES = frozenset(
     {"static-config", "static-agent-card", "static-syntax-reference"}
+)
+# A WHATWG parser reads "\\" as "/" and drops tabs and newlines, so urlsplit would see
+# another authority; str.lower() folds some non-ASCII letters into ASCII host names.
+_AMBIGUOUS_URL_CHARS = re.compile(r"[\x00-\x20\x7f-\U0010ffff\\]")
+_SENSITIVE_SEGMENT = re.compile(
+    rf"(?i)(?:{_CREDENTIAL_KEYWORD}|(?<![^.:/\\])(?:proxy-)?authorization|cookie)(?=[.:/\\]|\Z)"
 )
 
 
@@ -97,6 +108,8 @@ def _normalize_endpoint(raw_url: str, *, origin_only: bool = False) -> str | Non
     cleaned = raw_url.strip()
     if not cleaned:
         return None
+    if _AMBIGUOUS_URL_CHARS.search(cleaned):
+        raise RuntimeBOMInputError("Service endpoint contains a backslash, space or control.")
     try:
         parsed = urlsplit(cleaned if "://" in cleaned else f"https://{cleaned}")
         host = (parsed.hostname or "").strip().lower()
@@ -205,21 +218,21 @@ def _extract_k8s_properties(node: Mapping[str, Any]) -> dict[str, str]:
     if not isinstance(props, list):
         return {}
     context: dict[str, str] = {}
+    kept = 0
     for item in props:
         if not isinstance(item, Mapping):
             continue
         pname = item.get("name")
         pval = item.get("value")
-        if not isinstance(pname, str) or not isinstance(pval, str):
+        if not isinstance(pname, str) or not isinstance(pval, str) or len(pname) > 128:
             continue
         if pname.startswith(("k8s.", "cdx:k8s:", "container.")):
-            safe = redact_keyed_text(pname, pval)
-            for segment in re.finditer(r"[^.:]+", pname):
-                if safe == REDACTED:
-                    break
-                safe = redact_keyed_text(segment.group(), pval, redacted=safe)
+            # One linear pass: any segment naming a credential redacts the whole value.
+            sensitive = _SENSITIVE_SEGMENT.search(pname) is not None
+            safe = REDACTED if sensitive else redact_keyed_text(pname, pval)
             context[_clean(pname, limit=128)] = _clean(safe, limit=256)
-            if len(context) >= 16:
+            kept += 1
+            if kept >= 16:
                 break
     return context
 
@@ -319,7 +332,9 @@ def _image_key(name: str, version: str | None = None, purl: str | None = None) -
                     "Container image name and package URL repository disagree."
                 )
         tag_q = package.qualifiers.get("tag")
-        if tag_q is not None and reference.tag is not None and tag_q != reference.tag:
+        if tag_q is not None and {t for t in (reference.tag, version) if t and ":" not in t} - {
+            tag_q
+        }:
             raise RuntimeBOMInputError("Container image tag and package URL tag disagree.")
     return reference.repository if reference else name
 
@@ -343,6 +358,13 @@ def _range_satisfied(ecosystem: str, declared: str, observed: str) -> bool | Non
         return SpecifierSet(spec).contains(Version(observed), prereleases=True)
     except (InvalidSpecifier, InvalidVersion):
         return None
+
+
+def _same_version(ecosystem: str, declared: str, observed: str) -> bool:
+    try:
+        return ecosystem == "pypi" and Version(declared) == Version(observed)
+    except InvalidVersion:
+        return False
 
 
 def _package_repository(
@@ -457,7 +479,8 @@ def _model_keys(name: str) -> set[str]:
     leaf = clean.rsplit("/", 1)[-1]
     if ":" not in leaf:
         return {clean, f"{clean}:latest"} - {"", ":latest"}
-    return {clean, clean.rsplit(":", 1)[0] if leaf.count(":") == 1 else clean}
+    base, tag = clean.rsplit(":", 1)
+    return {clean, base if leaf.count(":") == 1 and tag == "latest" else clean}
 
 
 def _model_sources(node: Mapping[str, Any]) -> tuple[str, str]:
@@ -522,23 +545,7 @@ def _collect_observations(
     static_pkg_keys: set[str],
 ) -> tuple[list[_RuntimeObservation], list[dict[str, str]], dict[str, int]]:
     inputs_meta: list[dict[str, str]] = []
-    acc_map: dict[
-        tuple[
-            str,
-            str,
-            str,
-            str,
-            str,
-            str,
-            str,
-            str,
-            str,
-            str,
-            tuple[str, ...],
-            tuple[tuple[str, str], ...],
-        ],
-        _RuntimeObservation,
-    ] = {}
+    acc_map: dict[tuple[Any, ...], _RuntimeObservation] = {}
     stats = {
         "runtime_boms_read": 0,
         "cyclonedx_entries_read": 0,
@@ -582,6 +589,11 @@ def _collect_observations(
                 kind = "model"
                 provider, supplier = _model_sources(raw_entry)
                 bare, name = name, _model_name(raw_entry, name, purl)
+                # Case folding maps letters such as U+212A KELVIN SIGN onto ASCII names.
+                if any(
+                    not f.isascii() and f.casefold().isascii() for f in (name, provider, supplier)
+                ):
+                    raise RuntimeBOMInputError("Runtime model identity folds onto an ASCII name.")
                 # import-sbom drops the group and purl namespace but keeps supplier.name.
                 bare_key = bare.lower() if name != bare else ""
                 qualifier = provider or supplier
@@ -636,9 +648,10 @@ def _collect_observations(
                 if not endpoint:
                     raise RuntimeBOMInputError("Service endpoint has no host.")
                 endpoints.add(endpoint)
-            if kind == "package" and (package := _parse_purl(purl)) is not None and package.version:
+            package = _parse_purl(purl) if kind in {"package", "model"} else None
+            if package is not None and package.version:
                 if version and version != package.version:
-                    raise RuntimeBOMInputError("Runtime package version and package URL disagree.")
+                    raise RuntimeBOMInputError(f"Runtime {kind} version and package URL disagree.")
                 version = package.version
             map_key = (
                 kind,
@@ -692,30 +705,28 @@ class _StaticCatalog:
     models: dict[str, list[ModelComponent]]
     services: dict[str, list[MCPServerComponent | A2AServerComponent]]
     endpoints: dict[str, list[MCPServerComponent | A2AServerComponent]]
-    endpoint_origins: dict[str, list[MCPServerComponent | A2AServerComponent]]
     packages: dict[str, list[RegistryEntryComponent]]
     package_keys: set[str]
     images: dict[str, list[RegistryEntryComponent]]
-    digests: dict[int, str]
+    digests: dict[int, frozenset[str]]
 
 
 def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
     models: dict[str, list[ModelComponent]] = {}
     services: dict[str, list[MCPServerComponent | A2AServerComponent]] = {}
     endpoints: dict[str, list[MCPServerComponent | A2AServerComponent]] = {}
-    endpoint_origins: dict[str, list[MCPServerComponent | A2AServerComponent]] = {}
     packages: dict[str, list[RegistryEntryComponent]] = {}
 
     images: dict[str, list[RegistryEntryComponent]] = {}
     package_names: set[str] = set()
-    digests: dict[int, str] = {}
+    digests: dict[int, frozenset[str]] = {}
     for comp in bom.components:
         digest = _static_sha256(comp)
-        if digest is not None:
+        if digest:
             digests[id(comp)] = digest
         if isinstance(comp, ModelComponent):
-            # Declarations are indexed by exact name: a runtime "name:tag" may fall
-            # back to an untagged declaration, but never to a different tag.
+            # Declarations are indexed by exact name: only a runtime "name:latest" may
+            # fall back to an untagged declaration, never another tag.
             keys = set()
             for name in (comp.name, comp.requested_alias):
                 if not name:
@@ -729,15 +740,12 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
                 models.setdefault(key, []).append(comp)
         elif isinstance(comp, MCPServerComponent | A2AServerComponent):
             services.setdefault(comp.name.strip().lower(), []).append(comp)
+            # An origin-only declaration matches by name alone: a shared ingress origin
+            # would otherwise admit every undeclared service routed behind it.
             if comp.endpoint_url and comp.endpoint_url.strip() != "[redacted]":
-                if _is_origin_only_endpoint(comp):
-                    origin_ep = _normalize_endpoint(comp.endpoint_url, origin_only=True)
-                    if origin_ep:
-                        endpoint_origins.setdefault(origin_ep, []).append(comp)
-                else:
-                    ep = _normalize_endpoint(comp.endpoint_url)
-                    if ep:
-                        endpoints.setdefault(ep, []).append(comp)
+                ep = _normalize_endpoint(comp.endpoint_url)
+                if ep and not _is_origin_only_endpoint(comp):
+                    endpoints.setdefault(ep, []).append(comp)
         elif isinstance(comp, RegistryEntryComponent):
             package = _parse_purl(comp.package_url)
             if comp.registry_type in {"docker-hub", "oci"} or (
@@ -749,12 +757,12 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
                 norm_static_pin = _normalize_sha256(
                     _image_pin(comp.name, comp.version, comp.package_url)
                 )
-                if digest and norm_static_pin and digest != norm_static_pin:
+                if digest and norm_static_pin and norm_static_pin not in digest:
                     raise RuntimeBOMInputError(
                         "Static container hash and reference digest disagree."
                     )
-                if norm_static_pin and digest is None:
-                    digests[id(comp)] = norm_static_pin
+                if norm_static_pin and not digest:
+                    digests[id(comp)] = frozenset({norm_static_pin})
             else:
                 label = _clean(comp.bom_ref, limit=128)
                 # import-sbom records "foreign-sbom" for ecosystems it does not model.
@@ -784,7 +792,6 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
         models=models,
         services=services,
         endpoints=endpoints,
-        endpoint_origins=endpoint_origins,
         packages=packages,
         package_keys=package_names,
         images=images,
@@ -792,20 +799,18 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
     )
 
 
-def _static_sha256(comp: Any) -> str | None:
-    hashes = getattr(comp, "hashes", None)
-    if not isinstance(hashes, Mapping):
-        return None
-    digests: set[str] = set()
-    for alg, digest in hashes.items():
-        if _is_sha256_alg(str(alg)):
-            normalized = _normalize_sha256(digest)
-            if not normalized:
-                raise RuntimeBOMInputError("Static component has an invalid SHA-256 digest.")
-            digests.add(normalized)
-    if len(digests) > 1:
+def _static_sha256(comp: Any) -> frozenset[str]:
+    """The SHA-256 digests a declaration admits: its one pin, or pip's any-of --hash set."""
+    hashes, props = getattr(comp, "hashes", {}), getattr(comp, "properties", {})
+    pins = [d for alg, d in hashes.items() if _is_sha256_alg(str(alg))]
+    pins += [props["declared_sha256"]] if "declared_sha256" in props else []
+    if any(_normalize_sha256(digest) is None for digest in pins):
+        raise RuntimeBOMInputError("Static component has an invalid SHA-256 digest.")
+    requirement = [str(h).rpartition(" ")[2] for h in props.get("requirement_hashes") or ()]
+    digests = frozenset(d for h in pins or requirement if (d := _normalize_sha256(h)))
+    if pins and len(digests) > 1:
         raise RuntimeBOMInputError("Static component has conflicting SHA-256 digests.")
-    return next(iter(digests), None)
+    return digests
 
 
 def collect(
@@ -893,11 +898,6 @@ def collect(
             if not static_matches:
                 for ep in obs.endpoints:
                     static_matches.extend(catalog.endpoints.get(ep, ()))
-                if not static_matches:
-                    for ep in obs.endpoints:
-                        origin_ep = _normalize_endpoint(ep, origin_only=True)
-                        if origin_ep:
-                            static_matches.extend(catalog.endpoint_origins.get(origin_ep, ()))
         elif obs.kind == "container":
             static_matches.extend(catalog.images.get(obs.key, ()))
         else:
@@ -941,18 +941,22 @@ def collect(
                     observed_version = reference.tag if reference else None
             if version:
                 static_versions.add(version)
-                if observed_version and version != observed_version:
+                # Bytes that match a declared SHA-256 verify an unreported version.
+                if not observed_version and obs.sha256 not in (digest or ()):
+                    candidate_reasons.append("version_unverified")
+                elif observed_version and version != observed_version:
                     # Only the declaration may be a range; the runtime reports one version.
                     satisfied = (
                         _range_satisfied(obs.key.partition(":")[0], version, observed_version)
                         if obs.kind == "package" and not is_exact_version(version)
-                        else False
+                        else obs.kind == "package"
+                        and _same_version(obs.key.partition(":")[0], version, observed_version)
                     )
                     if satisfied is None:
                         candidate_reasons.append("version_unverified")
                     elif not satisfied:
                         candidate_reasons.append("version_mismatch")
-            if different_pin or (digest and obs.sha256 and obs.sha256 != digest):
+            if different_pin or (digest and obs.sha256 and obs.sha256 not in digest):
                 candidate_reasons.append("digest_mismatch")
             if obs.kind == "service":
                 if comp.endpoint_url and comp.endpoint_url.strip() == "[redacted]":
@@ -990,7 +994,7 @@ def collect(
         # A container without a digest is already reported under mutable_tags.
         if (
             matching
-            and obs.kind != "container"
+            and not obs.mutable_reason
             and obs.sha256 is None
             and all(id(c) in catalog.digests for c in matching)
         ):
@@ -1039,6 +1043,9 @@ def collect(
         reasons.append("runtime CycloneDX BOMs recorded 0 components or services")
     if fail_on in {"undeclared", "drift"} and undeclared:
         reasons.append(f"{len(undeclared)} undeclared runtime component(s) or service(s)")
+    swapped = sum("digest_mismatch" in item["drift_reasons"] for item in drifted)
+    if fail_on == "undeclared" and swapped:
+        reasons.append(f"{swapped} runtime item(s) whose SHA-256 contradicts the declaration")
     if fail_on == "drift" and drifted:
         reasons.append(
             f"{len(drifted)} runtime version, digest, or endpoint drift or unverified item(s)"
