@@ -14,7 +14,7 @@ from click.testing import CliRunner
 from nexus_symbiote.cli import main
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.offline_advisories import load_offline_advisory_db
-from nexus_symbiote.scan_advisories import recorded_advisories
+from nexus_symbiote.scan_advisories import ADVISORY_SURFACE_PREFIX, recorded_advisories
 
 _MODIFIED = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -159,23 +159,62 @@ def test_an_advisory_no_receipt_records_still_alerts(tmp_path: Path) -> None:
         ),
     ],
 )
+@pytest.mark.parametrize("side", ["new", "old"])
 def test_a_non_string_feed_digest_cannot_pass_for_a_bound_advisory(
-    tmp_path: Path, forge: Callable[[dict[str, Any]], Any]
+    tmp_path: Path, forge: Callable[[dict[str, Any]], Any], side: str
 ) -> None:
     # recorded_advisories() exports only entries with a string digest a receipt records, so
     # each forged entry leaves the CycloneDX and VEX exports and must not compare as bound.
     project = _project(tmp_path, "pillow==9.0.0\n")
     feed = _write_feed(tmp_path / "feed" / "osv.json", [_record("PYSEC-1", version="9.0.0")])
-    old = _scan(project, tmp_path / "old.json", "--all-packages", "--advisory-db", str(feed))
-    document = json.loads(old.read_text(encoding="utf-8"))
+    scanned = _scan(project, tmp_path / "scan.json", "--all-packages", "--advisory-db", str(feed))
+    document = json.loads(scanned.read_text(encoding="utf-8"))
     for component in document["components"]:
         properties = component.get("properties", {})
         if "advisories" in properties:
             properties["advisories"] = [forge(entry) for entry in properties["advisories"]]
-    new = tmp_path / "new.json"
-    new.write_text(json.dumps(document), encoding="utf-8")
-    assert recorded_advisories(AIBOM.model_validate_json(old.read_text(encoding="utf-8")))
-    assert not recorded_advisories(AIBOM.model_validate_json(new.read_text(encoding="utf-8")))
+    forged = tmp_path / "forged.json"
+    forged.write_text(json.dumps(document), encoding="utf-8")
+    assert recorded_advisories(AIBOM.model_validate_json(scanned.read_text(encoding="utf-8")))
+    assert not recorded_advisories(AIBOM.model_validate_json(forged.read_text(encoding="utf-8")))
+    old, new = (scanned, forged) if side == "new" else (forged, scanned)
+    code, report = _diff(old, new)
+    assert code == 1, report
+    assert any(
+        "properties.advisories changed" in alert["alert"] and alert["severity"] == "high"
+        for alert in report["security_alerts"]
+    ), report["security_alerts"]
+
+
+def _rebind_receipts(inventory: Path, target: Path) -> Path:
+    document = json.loads(inventory.read_text(encoding="utf-8"))
+    claim = document["metadata"]["completeness"]
+    for field in ("surfaces_scanned", "unobserved_surfaces"):
+        surfaces = []
+        for surface in claim.get(field, []):
+            if surface.startswith(ADVISORY_SURFACE_PREFIX + "{"):
+                receipt = json.loads(surface.removeprefix(ADVISORY_SURFACE_PREFIX))
+                receipt["db_sha256"] = "sha256:" + "0" * 64
+                surface = ADVISORY_SURFACE_PREFIX + json.dumps(receipt, sort_keys=True)
+            surfaces.append(surface)
+        claim[field] = surfaces
+    target.write_text(json.dumps(document), encoding="utf-8")
+    return target
+
+
+@pytest.mark.parametrize("side", ["new", "old"])
+def test_a_rewritten_receipt_that_unbinds_unchanged_entries_alerts(
+    tmp_path: Path, side: str
+) -> None:
+    # The entries stay byte-identical; only the receipt's digest changes, so the exports of
+    # the rewritten snapshot keep none of its advisories.
+    project = _project(tmp_path, "pillow==9.0.0\n")
+    feed = _write_feed(tmp_path / "feed" / "osv.json", [_record("PYSEC-1", version="9.0.0")])
+    scanned = _scan(project, tmp_path / "scan.json", "--all-packages", "--advisory-db", str(feed))
+    rebound = _rebind_receipts(scanned, tmp_path / "rebound.json")
+    assert recorded_advisories(AIBOM.model_validate_json(scanned.read_text(encoding="utf-8")))
+    assert not recorded_advisories(AIBOM.model_validate_json(rebound.read_text(encoding="utf-8")))
+    old, new = (scanned, rebound) if side == "new" else (rebound, scanned)
     code, report = _diff(old, new)
     assert code == 1, report
     assert any(

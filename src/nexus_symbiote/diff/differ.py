@@ -429,18 +429,16 @@ def _property_changes(
     changes: list[tuple[str, str, str]] = []
     for key in before.keys() | after.keys():
         old_text, new_text = before.get(key), after.get(key)
-        if old_text == new_text:
-            continue
-        if (
-            key == ADVISORY_PROPERTY
-            and old_text is not None
-            and new_text is not None
-            and _same(
+        if key == ADVISORY_PROPERTY and old_text is not None and new_text is not None:
+            # Identical entries still differ when a rewritten receipt unbinds them, since
+            # the exports keep only entries a receipt of the same snapshot records.
+            if _same(
                 _feed_bound(old[key], feeds[0]),
                 _feed_bound(new[key], feeds[1]),
                 ("properties", key),
-            )
-        ):
+            ):
+                continue
+        elif old_text == new_text:
             continue
         if old_text is None:
             changes.append(("medium", key, "added"))
