@@ -163,13 +163,24 @@ def _direct_matches(visible: str) -> Iterator[re.Match[str]]:
     return (match for match in TOKEN_SHAPE.finditer(visible) if holds_token_shape(match.group()))
 
 
-def _assigned_to_credential(visible: str, start: int) -> bool:
+def _assigned_to_credential(
+    visible: str, start: int, *, docker: bool = False, quoted: bool = False
+) -> bool:
     """Whether the text before ``start`` assigns it to a credential name (``KEY =``, ``KEY:``)."""
     # The separator and the name each consume a single run, even when the preceding
     # text is one long unbroken word.
     context = visible[max(0, start - _CANDIDATE_CHARS) : start]
     assignment = _REVERSED_ASSIGNMENT.match(context[::-1])
     if assignment is None:
+        return False
+    if assignment[2] is not None:
+        # ENV NAME <value> is a Dockerfile instruction; elsewhere "env" is a word or a
+        # command. (?![^\n]) also holds where the look-back was cut, so ENV must start a line.
+        env_at = start - assignment.end()
+        if not docker or (env_at > 0 and visible[env_at - 1] != "\n"):
+            return False
+    elif not quoted and ">=" in assignment.group():
+        # NAME => is a hash entry only before a quoted value; unquoted it is an arrow.
         return False
     name = (assignment[1] or assignment[2])[::-1]
     if name[0].isdigit():
@@ -181,7 +192,7 @@ def _assigned_to_credential(visible: str, start: int) -> bool:
     return name[-2:].lower() == "id" and _ACCESS_KEY.search(stem) is not None
 
 
-def _ends_assigned_value(visible: str, start: int, end: int) -> bool:
+def _ends_assigned_value(visible: str, start: int, end: int, *, docker: bool = False) -> bool:
     """Whether this final word closes a quoted value assigned to a credential name."""
     if not start or end >= len(visible) or visible[end] not in ("'", '"'):
         return False
@@ -191,7 +202,7 @@ def _ends_assigned_value(visible: str, start: int, end: int) -> bool:
     opening = start - 1
     while opening and visible[opening - 1] == visible[end]:
         opening -= 1
-    return _assigned_to_credential(visible, opening)
+    return _assigned_to_credential(visible, opening, docker=docker, quoted=True)
 
 
 def _opens_value(text: str, index: int) -> bool:
@@ -215,8 +226,12 @@ class _QuoteState:
     def __init__(self, text: str, *, template: bool = False, inside: str = "") -> None:
         self._text = text
         self._at = 0
-        # A window can start inside a JS template literal that an earlier line opened.
-        self._quote = inside
+        # A window can start inside a JS template literal or block comment that an earlier
+        # line opened: "`" or "*". A comment holds no value up to its "*/".
+        self._quote = "`" if inside == "`" else ""
+        if inside == "*":
+            close = text.find("*/")
+            self._at = len(text) if close < 0 else close + 2
         self._marks = _QUOTE_OR_ESCAPE_JS if template else _QUOTE_OR_ESCAPE
 
     def inside(self, index: int) -> bool:
@@ -256,7 +271,9 @@ def _alphabetic_word(word: str) -> bool:
     return word.replace("-", "").isalpha()
 
 
-def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
+def _split_candidate(
+    visible: str, prefix: re.Match[str], *, docker: bool = False
+) -> tuple[str, int]:
     """Read one bounded candidate, keeping ordinary words outside the token."""
     limit = min(len(visible), prefix.start() + _CANDIDATE_CHARS)
     word = _TOKEN_WORD.match(visible, prefix.end(), limit)
@@ -272,6 +289,7 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
         # The first word already holds what no shape after this prefix can.
         return candidate, end
     pieces = 1
+    crossed = False
     while (
         end < limit
         and pieces < _MAX_PIECES
@@ -281,17 +299,26 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
         next_start = end + 1
         while next_start < limit and visible[next_start].isspace():
             next_start += 1
+        breaks = visible.count("\n", end, next_start)
+        if breaks and (crossed or breaks > 1):
+            # A token wrapped inside a value breaks once, at the end of a line. A second
+            # break, or a blank line, separates list items, table rows or paragraphs.
+            break
+        crossed = crossed or breaks > 0
         word = _TOKEN_WORD.match(visible, next_start, limit)
         if word is None:
             break
         if _SPLIT_PREFIX.match(visible, next_start, word.end()):
+            break
+        if not word.group().strip("-"):
+            # A bare dash is a list bullet or punctuation, not a piece of a token.
             break
         if ("=" in word.group() and not allows_equals) or (
             candidate.count(".") + word.group().count(".") > max_dots
         ):
             break
         if _alphabetic_word(word.group()) and not _ends_assigned_value(
-            visible, prefix.start(), word.end()
+            visible, prefix.start(), word.end(), docker=docker
         ):
             # An ordinary word is insufficient evidence outside a complete assigned value.
             # Explicit backslash and string joins were already resolved by the caller.
@@ -303,7 +330,7 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
 
 
 def _spans(
-    visible: str, *, template: bool = False, inside: str = ""
+    visible: str, *, template: bool = False, inside: str = "", docker: bool = False
 ) -> Iterator[tuple[int, int, str]]:
     """Start, end and normalized text of each direct match, then of each shape recovered
     across whitespace inside a quoted value or one assigned to a credential name."""
@@ -323,10 +350,10 @@ def _spans(
         # "pip install sk-video h5py"), so a token is recovered across it only inside a
         # quoted value or one assigned to a credential name.
         if not quoted.inside(prefix.start()) and not _assigned_to_credential(
-            visible, prefix.start()
+            visible, prefix.start(), docker=docker
         ):
             continue
-        candidate, end = _split_candidate(visible, prefix)
+        candidate, end = _split_candidate(visible, prefix, docker=docker)
         if _complete_candidate(candidate):
             yield prefix.start(), end, _spelling(candidate)
 
@@ -543,16 +570,16 @@ _JS_EXPRESSION = re.compile(r"[{}]|" + _JS_CODE.pattern)
 _TEMPLATE_END = re.compile(r"(?:[^`\\$]|\\.?|\$(?!\{))*+(?:`|\$\{)")
 
 
-def _template_lines(original: list[str]) -> list[bool]:
-    """Whether each line starts inside a JS template literal's text (a block comment's
-    state is carried too). A backtick in a comment, string or regular expression opens
-    nothing, and a template nested in a ``${...}`` expression returns to its outer one."""
-    starts: list[bool] = []
+def _template_lines(original: list[str]) -> list[str]:
+    """The state each line starts in: "`" inside a JS template literal's text, "*" inside
+    a block comment, "" in code. A backtick in a comment, string or regular expression
+    opens nothing, and a template nested in a ``${...}`` expression returns to its outer one."""
+    starts: list[str] = []
     state = ""
     # One brace depth per open ${...} expression: its "}" at depth 0 resumes the template.
     braces: list[int] = []
     for line in original:
-        starts.append(state == "`")
+        starts.append(state)
         pos = 0
         while True:
             if state == "`":
@@ -593,9 +620,9 @@ def _literal_windows(
     python_source: bool = False,
     leading_plus: bool = False,
     adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES,
-) -> Iterator[tuple[int, str, list[int], bool]]:
+) -> Iterator[tuple[int, str, list[int], str]]:
     """First line, normalized text and continuation offsets of each continued span, and
-    whether its first line starts inside a JS template literal's text.
+    the JS state its first line starts in (see ``_template_lines``).
 
     Hidden characters are removed and whitespace is kept, so a token in prose stays a
     separate word. A space or mark inside the token body is joined afterwards.
@@ -614,7 +641,7 @@ def _literal_windows(
         lines[boundary] = lines[boundary][right:]
     # Whether each line starts inside a template literal: a "+" there is text, such as a
     # diff hunk, not a concatenation broken before its operator.
-    in_template = _template_lines(original) if leading_plus else [False] * len(original)
+    states = _template_lines(original) if leading_plus else [""] * len(original)
 
     def quote_open_after(at: int, open_before: bool) -> bool:
         # The tokenizer's string extents replace the count of quotes where it read the file.
@@ -631,14 +658,14 @@ def _literal_windows(
             or quote_open
             or (
                 leading_plus
-                and not in_template[index + 1]
+                and states[index + 1] != "`"
                 and original[index + 1].lstrip().startswith("+")
             )
         ):
             index += 1
             quote_open = quote_open_after(index, quote_open)
         normalized, boundaries = _normalized_window(lines[first : index + 1], adjacent)
-        yield first + 1, normalized, boundaries, in_template[first]
+        yield first + 1, normalized, boundaries, states[first]
         index += 1
 
 
@@ -655,7 +682,7 @@ def _read_from_line(crossing: list[tuple[str, int, int]], reached: list[int], li
     return False
 
 
-def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
+def _locations(text: str, suffix: str, *, docker: bool = False) -> Iterator[tuple[int, str]]:
     """Each vendor shape in ``text`` and its line: in every continued span, then on each
     line as written, for a whole token that a join or a whitespace escape (``\\n``) glued
     to the word before it.
@@ -684,15 +711,13 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
     adjacent = (
         _ADJACENT_QUOTES if python_source else None if suffix in _JS_SUFFIXES else _TOUCHING_QUOTES
     )
-    for first_line, normalized, boundaries, in_template in _literal_windows(
+    for first_line, normalized, boundaries, js_state in _literal_windows(
         text,
         python_source=python_source,
         leading_plus=suffix in _JS_SUFFIXES,
         adjacent=adjacent,
     ):
-        quoted = _spans(
-            normalized, template=suffix in _JS_SUFFIXES, inside="`" if in_template else ""
-        )
+        quoted = _spans(normalized, template=suffix in _JS_SUFFIXES, inside=js_state, docker=docker)
         for start, end, literal in quoted:
             if is_placeholder(literal):
                 continue
@@ -792,7 +817,10 @@ def apply_literal_credential_findings(
             found: list[tuple[int, str]] = []
             seen: set[tuple[int, str]] = set()
             refused = False
-            for location in _locations(text, PurePosixPath(rel_path).suffix.lower()):
+            name = PurePosixPath(rel_path).name.lower()
+            docker = name in _DOCKER_NAMES or name.startswith("dockerfile")
+            suffix = PurePosixPath(rel_path).suffix.lower()
+            for location in _locations(text, suffix, docker=docker):
                 if location in seen or placeholder(location[1]):
                     continue
                 seen.add(location)
