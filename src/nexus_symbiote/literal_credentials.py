@@ -85,6 +85,7 @@ _TEXT_SUFFIXES = frozenset(
 )
 _TOKEN_WORD = re.compile(r"[\w-]++(?:[.=][\w-]++)*+=*+")
 _REVERSED_ASSIGNMENT = re.compile(r"\s*[:=]\s*([A-Za-z_0-9]+)")
+_QUOTE_OR_ESCAPE = re.compile(r"[\"'\\]")
 # A prefix a space may interrupt. The match itself still has to satisfy the shape table.
 _SPLIT_PREFIX = re.compile(
     r"(?<![\w-])(?:"
@@ -127,20 +128,70 @@ def _direct_matches(visible: str) -> Iterator[re.Match[str]]:
     return (match for match in TOKEN_SHAPE.finditer(visible) if holds_token_shape(match.group()))
 
 
+def _assigned_to_credential(visible: str, start: int) -> bool:
+    """Whether the text before ``start`` assigns it to a credential name (``KEY =``, ``KEY:``)."""
+    # The separator and the name each consume a single run, even when the preceding
+    # text is one long unbroken word.
+    context = visible[max(0, start - _CANDIDATE_CHARS) : start]
+    assignment = _REVERSED_ASSIGNMENT.match(context[::-1])
+    if assignment is None:
+        return False
+    name = assignment[1][::-1]
+    if name[0].isdigit():
+        return False
+    # An access key id (AWS_ACCESS_KEY_ID, AccessKeyId) holds a vendor shape too.
+    return credential_name(name) or (
+        name[-2:].lower() == "id" and credential_name(name[:-2].rstrip("_-"))
+    )
+
+
 def _ends_assigned_value(visible: str, start: int, end: int) -> bool:
     """Whether this final word closes a quoted value assigned to a credential name."""
     if not start or end >= len(visible) or visible[end] not in ("'", '"'):
         return False
     if visible[start - 1] != visible[end]:
         return False
-    # Start at the opening quote. The separator and the name each consume a
-    # single run, even when the preceding text is one long unbroken word.
-    context = visible[max(0, start - _CANDIDATE_CHARS) : start - 1]
-    assignment = _REVERSED_ASSIGNMENT.match(context[::-1])
-    if assignment is None:
-        return False
-    name = assignment[1][::-1]
-    return not name[0].isdigit() and credential_name(name)
+    return _assigned_to_credential(visible, start - 1)
+
+
+def _opens_value(text: str, index: int) -> bool:
+    """Whether the quote at ``index`` starts a word, or follows a string prefix or a
+    one-letter option that does (``f"``, ``-H"``): a quote inside a word (``don't``,
+    ``5"``) is text."""
+    if index == 0 or text[index - 1].isspace() or text[index - 1] in "=:([{,":
+        return True
+    return _GLUED_OPENER.search(text, max(0, index - 3), index) is not None
+
+
+class _QuoteState:
+    """Whether a position of a span lies inside a quoted string, asked in increasing order.
+
+    Only quotes and backslashes are visited, so a whole span costs one pass.
+    """
+
+    __slots__ = ("_at", "_quote", "_text")
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._at = 0
+        self._quote = ""
+
+    def inside(self, index: int) -> bool:
+        text = self._text
+        while (found := _QUOTE_OR_ESCAPE.search(text, self._at, index)) is not None:
+            at = found.start()
+            char = text[at]
+            if char == "\\":
+                self._at = at + 2
+                continue
+            if not self._quote:
+                if _opens_value(text, at):
+                    self._quote = char
+            elif char == self._quote:
+                self._quote = ""
+            self._at = at + 1
+        self._at = max(self._at, index)
+        return bool(self._quote)
 
 
 def _complete_candidate(candidate: str) -> bool:
@@ -201,10 +252,18 @@ def _spans(visible: str) -> Iterator[tuple[int, int, str]]:
     # Both iterators advance in source order. Keep just the next covered span.
     covered = _direct_matches(visible)
     current = next(covered, None)
+    quoted = _QuoteState(visible)
     for prefix in _SPLIT_PREFIX.finditer(visible):
         while current is not None and current.end() <= prefix.start():
             current = next(covered, None)
         if current is not None and current.start() <= prefix.start():
+            continue
+        # Whitespace separates words in prose and table cells ("ASIA 2021 2022 ...",
+        # "pip install sk-video h5py"), so a token is recovered across it only inside a
+        # quoted value or one assigned to a credential name.
+        if not quoted.inside(prefix.start()) and not _assigned_to_credential(
+            visible, prefix.start()
+        ):
             continue
         candidate, end = _split_candidate(visible, prefix)
         if _complete_candidate(candidate):
