@@ -36,13 +36,18 @@ from nexus_symbiote.utils.secrets import TOKEN_SHAPE, holds_token_shape
 from nexus_symbiote.utils.terminal import neutralize
 
 MAX_LITERALS = 32
-_JOIN_LINES = 8
-_JOIN_CHARS = 2048
+# A continued span (explicit joins, implicitly joined literals, an open quote) is read
+# whole, so a token split across its lines is matched as one. The bounds match the
+# default per-file read limit; a longer span, only possible with raised limits, is read
+# in parts, and each part re-reads the last lines of the one before, up to _JOIN_OVERLAP
+# lines and a quarter of _JOIN_CHARS, so a token across the boundary is read whole.
+_JOIN_LINES = 65_536
+_JOIN_CHARS = 4 * 1024 * 1024
+_JOIN_OVERLAP = 32
 _CANDIDATE_CHARS = 256
 _BACKSLASH_JOIN = re.compile(r"\\\n")
 _PLUS_JOIN = re.compile(r"""(?s)(['"])\s*\+\s*\1""")
 _ADJACENT_QUOTES = re.compile(r"""(?s)(['"])\s*\1""")
-_SPACE_RUN = re.compile(r"[ \t]{2,}")
 _CONFIG_SUFFIXES = frozenset({".json", ".jsonc", ".yaml", ".yml", ".toml"})
 _TEXT_SUFFIXES = frozenset(
     {
@@ -216,11 +221,6 @@ def _quotes_open(line: str) -> bool:
     return count % 2 == 1
 
 
-def _window_continues(parts: list[str]) -> bool:
-    stripped = parts[-1].rstrip()
-    return stripped.endswith(("\\", "+")) or _quotes_open("\n".join(parts))
-
-
 def _normalized_window(parts: list[str]) -> tuple[str, list[int]]:
     """Keep the start of each continuation line through join removal and normalization."""
     text = "\n".join(parts)
@@ -231,141 +231,40 @@ def _normalized_window(parts: list[str]) -> tuple[str, list[int]]:
         boundaries.append(start)
 
     for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, _ADJACENT_QUOTES):
-        # Each physical boundary moves left by the characters removed before
-        # it, including the part of a join that straddles the line break.
         if boundaries:
-            adjusted = boundaries.copy()
-            for match in pattern.finditer(text):
-                for index, boundary in enumerate(boundaries):
-                    if match.start() < boundary:
-                        adjusted[index] -= min(boundary, match.end()) - match.start()
-            boundaries = adjusted
+            boundaries = _shifted(boundaries, pattern.finditer(text))
         text = pattern.sub("", text)
 
-    # A window has at most eight physical lines. Keeping their offsets avoids
-    # allocating a line number for every character of an ordinary source file.
-    return _visible(text), [len(_visible(text[:offset])) for offset in boundaries]
+    if text.isascii():
+        # ASCII is its own visible form, so the offsets stand.
+        return text, boundaries
+    # NFKC and dropped format characters change lengths. Measure line by line, so the
+    # work stays linear in the span.
+    offsets: list[int] = []
+    total = previous = 0
+    for boundary in boundaries:
+        total += len(_visible(text[previous:boundary]))
+        offsets.append(total)
+        previous = boundary
+    return _visible(text), offsets
 
 
-def _cut_off_token(visible: str) -> bool:
-    """Whether ``visible`` ends in a vendor prefix the window did not finish."""
-    text = visible.rstrip()
-    explicit_join = text.endswith(("+", "\\"))
-    if explicit_join:
-        text = text[:-1].rstrip()
-        if text.endswith(("'", '"')):
-            # A space before the closing quote is inside the literal. The matcher joins
-            # it into a token body, as it does a space before a bare backslash.
-            text = text[:-1].rstrip(" \t")
-        # Direct matches have no 256-character recovery limit. An explicit join
-        # could change an already valid spelling and hence its keyed evidence.
-        start = len(text)
-        while start and (text[start - 1].isalnum() or text[start - 1] in "_.=-"):
-            start -= 1
-        if any(
-            m.end() == len(text) and holds_token_shape(m.group())
-            for m in TOKEN_SHAPE.finditer(text, start)
-        ):
-            return True
-    # Only a candidate within one bounded lookback can reach the cut. Use the
-    # same prefix table and body rules as the whitespace matcher.
-    for prefix in _SPLIT_PREFIX.finditer(text, max(0, len(text) - _CANDIDATE_CHARS)):
-        candidate, end = _split_candidate(text, prefix)
-        if end == len(text) and (explicit_join or not _complete_candidate(candidate)):
-            return True
-    return False
+def _shifted(boundaries: list[int], matches: Iterator[re.Match[str]]) -> list[int]:
+    """Each boundary moved left by the text the matches remove before it.
 
-
-def _token_text_at_join(visible: str) -> bool:
-    """Whether token text touches the explicit join that ends ``visible``.
-
-    Only then can a match cross the cut with no whole prefix before it: after a space,
-    as in a continued argument list, the two sides stay separate words.
+    The matches are in order and do not overlap, so one pass over both is enough. A
+    match that straddles a boundary removes only its part before the boundary.
     """
-    text = visible.rstrip()
-    if text.endswith("+"):
-        text = text[:-1].rstrip()
-        if not text.endswith(("'", '"')):
-            return False
-        text = text[:-1]
-    elif text.endswith("\\"):
-        text = text[:-1]
-    else:
-        return False
-    return bool(text) and (text[-1].isalnum() or text[-1] in "_.=-")
-
-
-def _continues_after_cut(parts: list[str], following: list[str], *, clipped: bool) -> bool:
-    """Whether a token starts in this window and ends in the text that follows it.
-
-    ``following`` is the rest of the same continued span, far enough to hold any
-    candidate that starts in the window. A candidate that merely runs on past the cut
-    without completing is ordinary text, such as a package name in a continued list.
-    """
-    preview, offsets = _normalized_window(["\n".join(parts), "\n".join(following)])
-    boundary = offsets[0]
-    if clipped and len(preview) - boundary <= _CANDIDATE_CHARS:
-        # Too little of the span could be read for a candidate to be ruled out.
-        return True
-
-    # A direct match across an explicit join can have a body longer than the
-    # whitespace recovery budget. Inspect only the adjoining lexical suffix.
-    start = boundary
-    while start and (preview[start - 1].isalnum() or preview[start - 1] in "_.=-"):
-        start -= 1
-    suffix_boundary = boundary - start
-    if suffix_boundary and any(
-        match.start() < suffix_boundary < match.end() for match in _direct_matches(preview[start:])
-    ):
-        return True
-
-    for prefix in _SPLIT_PREFIX.finditer(preview, max(0, boundary - _CANDIDATE_CHARS)):
-        if prefix.start() >= boundary:
-            break
-        candidate, end = _split_candidate(preview, prefix)
-        if end > boundary and _complete_candidate(candidate):
-            return True
-    return False
-
-
-def _following(
-    lines: list[str], original: list[str], joins: dict[int, tuple[int, int]], first: int, last: int
-) -> tuple[list[str], bool]:
-    """The text that continues the span ``first``..``last``, ready for the join patterns.
-
-    Returns the lines and whether the span went on past them. Hidden characters and runs
-    of padding are not token text: charged in full, enough of either before the next
-    literal would hide the second half of a split token. Twice the candidate length is
-    kept, so that what the join patterns remove still leaves a candidate and the
-    character that ends it; a clipped span that the patterns shrink below one candidate
-    is incomplete.
-    """
-    budget = 2 * _CANDIDATE_CHARS + 2
-    allowance = 8 * budget
-    taken: list[str] = []
-    quotes_open = _quotes_open("\n".join(original[first : last + 1]))
-    cursor = last + 1
-    while cursor < len(lines):
-        raw = lines[cursor][:allowance]
-        allowance -= len(raw) + 1
-        line = _SPACE_RUN.sub(" ", _visible(raw))
-        if len(line) >= budget:
-            taken.append(line[:budget])
-            return taken, True
-        taken.append(line)
-        budget -= len(line) + 1
-        if len(raw) < len(lines[cursor]) or allowance <= 0:
-            return taken, True
-        quotes_open ^= _quotes_open(original[cursor])
-        continues = (
-            cursor + 1 in joins or original[cursor].rstrip().endswith(("\\", "+")) or quotes_open
-        )
-        if not continues:
-            return taken, False
-        if budget <= 0:
-            return taken, True
-        cursor += 1
-    return taken, False
+    shifted: list[int] = []
+    removed = 0
+    current = next(matches, None)
+    for boundary in boundaries:
+        while current is not None and current.end() <= boundary:
+            removed += current.end() - current.start()
+            current = next(matches, None)
+        straddle = boundary - current.start() if current and current.start() < boundary else 0
+        shifted.append(boundary - removed - straddle)
+    return shifted
 
 
 _PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[ru]?)(?P<quote>"{3}|'{3}|"|')""")
@@ -405,11 +304,13 @@ def _python_literal_joins(text: str) -> dict[int, tuple[int, int]]:
 
 def _literal_windows(
     text: str, *, python_source: bool = False
-) -> Iterator[tuple[int, str, list[int], bool]]:
-    """First line, normalized text, continuation offsets and unresolved cutoff for each span.
+) -> Iterator[tuple[int, str, list[int], int | None]]:
+    """First line, normalized text and continuation offsets of each continued span.
 
-    Hidden characters are removed and whitespace is kept, so a token in prose stays
-    a separate word. A space or mark inside the token body is joined afterwards.
+    The fourth value is the first line the next part of a capped span reads again, or
+    None: a match that starts there is left to that part, which reads it whole. Hidden
+    characters are removed and whitespace is kept, so a token in prose stays a separate
+    word. A space or mark inside the token body is joined afterwards.
     """
     original = [line.removesuffix("\n") for line in io.StringIO(text, newline=None)]
     joins = _python_literal_joins(text) if python_source else {}
@@ -420,35 +321,43 @@ def _literal_windows(
         lines[boundary - 1] = lines[boundary - 1][:left] + "\\"
         lines[boundary] = lines[boundary][right:]
     index = 0
+    # Whether a double quote is open before a part's first line: only after a cap.
+    carried = False
     while index < len(lines):
-        parts = [lines[index]]
-        start = index + 1
-        window_chars = len(original[index])
-        continuation = None
+        first = index
+        chars = len(original[index])
+        # Whether a double quote is open at the end of each line of this part.
+        opened = [carried ^ _quotes_open(original[index])]
+        capped = False
         while index + 1 < len(lines) and (
-            index + 1 in joins or _window_continues(original[start - 1 : index + 1])
+            index + 1 in joins or original[index].rstrip().endswith(("\\", "+")) or opened[-1]
         ):
             next_chars = 1 + len(original[index + 1])
-            if len(parts) >= _JOIN_LINES or window_chars + next_chars > _JOIN_CHARS:
-                continuation = lines[index + 1]
+            if index + 1 - first >= _JOIN_LINES or chars + next_chars > _JOIN_CHARS:
+                capped = True
                 break
             index += 1
-            window_chars += next_chars
-            parts.append(lines[index])
-        normalized, boundaries = _normalized_window(parts)
-        incomplete = False
-        if continuation is not None:
-            prefix_at_cut = _cut_off_token(normalized)
-            # An explicit join glues the two sides, so a token can cross the cut with no
-            # whole prefix on this side of it. A direct match needs no prefix.
-            glued = (
-                index + 1 in joins or original[index].rstrip().endswith(("\\", "+"))
-            ) and _token_text_at_join(normalized)
-            if prefix_at_cut or glued:
-                following, clipped = _following(lines, original, joins, start - 1, index)
-                incomplete = _continues_after_cut(parts, following, clipped=clipped)
-        yield start, normalized, boundaries, incomplete
-        index += 1
+            chars += next_chars
+            opened.append(opened[-1] ^ _quotes_open(original[index]))
+        normalized, boundaries = _normalized_window(lines[first : index + 1])
+        if not capped:
+            yield first + 1, normalized, boundaries, None
+            index += 1
+            carried = False
+            continue
+        # The next part starts this many lines back, within both overlap bounds.
+        resume = index + 1
+        kept = 0
+        while (
+            resume - 1 > first
+            and index + 2 - resume <= _JOIN_OVERLAP
+            and kept + len(original[resume - 1]) + 1 <= _JOIN_CHARS // 4
+        ):
+            resume -= 1
+            kept += len(original[resume]) + 1
+        yield first + 1, normalized, boundaries, resume + 1 if resume <= index else None
+        carried = opened[resume - 1 - first]
+        index = resume
 
 
 def _owner(components: list[Any]) -> Any:
@@ -498,20 +407,16 @@ def apply_literal_credential_findings(
                 )
                 continue
             found: list[tuple[int, str]] = []
+            seen: set[tuple[int, str]] = set()
             refused = False
-            for first_line, normalized, boundaries, incomplete in _literal_windows(
+            for first_line, normalized, boundaries, reread in _literal_windows(
                 text, python_source=PurePosixPath(rel_path).suffix.lower() in {".py", ".pyi"}
             ):
-                if incomplete:
-                    own_failures.append(
-                        f"{neutralize(rel_path)}: a vendor token may continue past the "
-                        "bounded source window; not collected"
-                    )
-                    refused = True
-                    break
-                seen: set[tuple[int, str]] = set()
                 for offset, literal in _literals(normalized):
                     location = (first_line + bisect_right(boundaries, offset), literal)
+                    if reread is not None and location[0] >= reread:
+                        # The next part reads this line again with what follows it.
+                        continue
                     if location in seen or placeholder(literal):
                         continue
                     seen.add(location)
