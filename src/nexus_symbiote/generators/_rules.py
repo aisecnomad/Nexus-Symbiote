@@ -72,6 +72,10 @@ RULES: dict[str, RuleInfo] = {
         "Unsigned model artifact",
         "A model artifact has no verified signature bound to its bytes.",
     ),
+    "known_vulnerability": RuleInfo(
+        "Known vulnerability in a pinned package",
+        "An offline OSV advisory affects the exact package version the inventory pins.",
+    ),
     "code_execution": RuleInfo(
         "Remote code execution enabled",
         "A model configuration lets the loader run code from the model repository.",
@@ -123,7 +127,8 @@ RULES: dict[str, RuleInfo] = {
     "capability_scope": RuleInfo(
         "Destructive tool capability",
         "A tool declares destructive or financial side effects, or is declared read-only "
-        "but named for a destructive operation.",
+        "but named for a destructive operation; or its source body runs commands, passes a "
+        "caller-supplied statement to a database or makes a payment.",
     ),
     "data_integrity": RuleInfo(
         "Retrieval source integrity",
