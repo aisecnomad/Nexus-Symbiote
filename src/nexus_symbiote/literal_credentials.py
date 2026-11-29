@@ -44,16 +44,37 @@ _CANDIDATE_CHARS = 256
 # groupings are far shorter (an access key in fours is five pieces); without the cap a
 # prefix followed by one-character words rechecks a 256-character candidate at each word.
 _MAX_PIECES = 32
+_PLACEHOLDER_MEMO = 4096
 # NFKC composes a combining mark at the start of a line with the characters before it.
 _NFKC_CONTEXT = 32
 _JS_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
 _BACKSLASH_JOIN = re.compile(r"\\\n")
 _PLUS_JOIN = re.compile(r"""(?s)(['"])\s*\+\s*\1""")
+
+
+def _python_adjacent(quote: str) -> str:
+    """Python's implicit join of two literals across blanks on one line, for one quote
+    character: the closing delimiter, the blanks and the opening delimiter, each either a
+    triple or a single quote. A pair never takes one quote of a triple, and an escaped
+    quote is text, so a docstring's inner quote cannot end it; empty literals still join.
+    """
+    q, triple, blanks = re.escape(quote), re.escape(quote * 3), r"[ \t\f]"
+    return "|".join(
+        (
+            rf"(?<![\\{q}]){triple}{blanks}*{triple}(?!{q})",
+            rf"(?<![\\{q}]){triple}{blanks}*{q}(?!{q})",
+            rf"(?<![\\{q}]){q}{blanks}*{triple}(?!{q})",
+            rf"(?<![\\{q}]){q}{q}(?!{q})",
+            rf"(?<!\\)(?<!{q}{q}){q}{blanks}+{q}(?!{q}{q})",
+        )
+    )
+
+
 # Adjacent quoted words join as the language joins them: Python across blanks on a line
-# (its joins across lines come from tokenize), a shell only where the quotes touch. An
-# escaped quote is text, and a triple quote one delimiter, so neither is part of a pair.
-_ADJACENT_QUOTES = re.compile(r"""(?<![\\'"])(['"])[ \t\f]*\1(?!['"])""")
-_TOUCHING_QUOTES = re.compile(r"""(?<![\\'"])(['"])\1(?!['"])""")
+# (its joins across lines come from tokenize), a shell only where the quotes touch. A
+# shell has no triple quote, so a run of quotes there is empty words joined in pairs.
+_ADJACENT_QUOTES = re.compile(f"{_python_adjacent(chr(34))}|{_python_adjacent(chr(39))}")
+_TOUCHING_QUOTES = re.compile(r"""(?<!\\)(['"])\1""")
 # A string prefix (f, r, b, u, t, rb, ...) or a one-letter option (-H, -d) glued to a quote
 # at a word start: the quote still opens a value.
 _GLUED_OPENER = re.compile(r"(?:^|[\s=:([{,])(?:[rRbBuUfFtT]{1,2}|-[A-Za-z])\Z")
@@ -128,6 +149,12 @@ def _visible(text: str) -> str:
             continue
         kept.append(char)
     return "".join(kept)
+
+
+def _spelling(text: str) -> str:
+    """``normalize_credential`` of a match or candidate. For ASCII that only drops the
+    characters ``str.isspace`` names, which ``str.split`` splits on, so it skips NFKC."""
+    return "".join(text.split()) if text.isascii() else normalize_credential(text)
 
 
 def _direct_matches(visible: str) -> Iterator[re.Match[str]]:
@@ -268,7 +295,7 @@ def _spans(visible: str, *, template: bool = False) -> Iterator[tuple[int, int, 
     """Start, end and normalized text of each direct match, then of each shape recovered
     across whitespace inside a quoted value or one assigned to a credential name."""
     for match in _direct_matches(visible):
-        yield match.start(), match.end(), normalize_credential(match.group())
+        yield match.start(), match.end(), _spelling(match.group())
 
     # Both iterators advance in source order. Keep just the next covered span.
     covered = _direct_matches(visible)
@@ -288,7 +315,7 @@ def _spans(visible: str, *, template: bool = False) -> Iterator[tuple[int, int, 
             continue
         candidate, end = _split_candidate(visible, prefix)
         if _complete_candidate(candidate):
-            yield prefix.start(), end, normalize_credential(candidate)
+            yield prefix.start(), end, _spelling(candidate)
 
 
 def _commitment(
@@ -360,9 +387,13 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
         last -= 1
     if last == 0 or line[last - 1].isspace() or line[last - 1] in "=:([{,":
         return True
-    # Only a triple quote spans lines after a string prefix; a one-letter option may.
+    # After a string prefix only a triple quote, or a raw string (r", R"() that ends the
+    # line, spans lines, as in Python, Rust and C++; a one-letter option may.
     glued = _GLUED_OPENER.search(line, 0, last)
-    return glued is not None and ("-" in glued.group() or line.startswith('"""', last))
+    if glued is None:
+        return False
+    raw_run_on = glued.group()[-1] in "rR" and line[last + 1 :].strip() in ("", "(")
+    return "-" in glued.group() or line.startswith('"""', last) or raw_run_on
 
 
 def _normalized_window(
@@ -477,17 +508,23 @@ def _python_literal_joins(text: str) -> tuple[dict[int, tuple[int, int]], frozen
 # close or the end of the line, so a line is read once.
 _JS_CODE = re.compile(
     r"""//|/\*|`|'(?:[^'\\]|\\.?)*+'?|"(?:[^"\\]|\\.?)*+"?"""
-    r"""|(?:\A|(?<=[(,=:\[!&|?{};>])|(?<=\breturn))[ \t]*/(?![/*])"""
+    r"""|(?:\A|(?<=[(,=:\[!&|?{};>])|(?<=\breturn))[ \t]*/(?![/*>])"""
     r"""(?:[^/\\\[]|\\.?|\[(?:[^\]\\]|\\.?)*+\]?)*+/?"""
 )
-_TEMPLATE_END = re.compile(r"(?:[^`\\]|\\.?)*+`")
+# Inside a ${...} expression its braces are tokens too.
+_JS_EXPRESSION = re.compile(r"[{}]|" + _JS_CODE.pattern)
+# Template text runs to its closing backtick or to a "${" that opens an expression.
+_TEMPLATE_END = re.compile(r"(?:[^`\\$]|\\.?|\$(?!\{))*+(?:`|\$\{)")
 
 
 def _template_lines(original: list[str]) -> list[bool]:
-    """Whether each line starts inside a JS template literal (a block comment's state is
-    carried too). A backtick in a comment, string or regular expression opens nothing."""
+    """Whether each line starts inside a JS template literal's text (a block comment's
+    state is carried too). A backtick in a comment, string or regular expression opens
+    nothing, and a template nested in a ``${...}`` expression returns to its outer one."""
     starts: list[bool] = []
     state = ""
+    # One brace depth per open ${...} expression: its "}" at depth 0 resumes the template.
+    braces: list[int] = []
     for line in original:
         starts.append(state == "`")
         pos = 0
@@ -496,6 +533,8 @@ def _template_lines(original: list[str]) -> list[bool]:
                 end = _TEMPLATE_END.match(line, pos)
                 if end is None:
                     break
+                if end.group().endswith("${"):
+                    braces.append(0)
                 state, pos = "", end.end()
             elif state == "*":
                 close = line.find("*/", pos)
@@ -503,13 +542,21 @@ def _template_lines(original: list[str]) -> list[bool]:
                     break
                 state, pos = "", close + 2
             else:
-                token = _JS_CODE.search(line, pos)
+                token = (_JS_EXPRESSION if braces else _JS_CODE).search(line, pos)
                 if token is None or token.group() == "//":
                     break
                 if token.group() == "`":
                     state = "`"
                 elif token.group() == "/*":
                     state = "*"
+                elif token.group() == "{" and braces:
+                    braces[-1] += 1
+                elif token.group() == "}" and braces:
+                    if braces[-1]:
+                        braces[-1] -= 1
+                    else:
+                        braces.pop()
+                        state = "`"
                 pos = token.end()
     return starts
 
@@ -586,6 +633,18 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
     """
     starts: dict[int, list[str]] = {}
     through: dict[int, list[tuple[str, int, int]]] = {}
+    # placeholder() is a function of the spelling alone, and one hidden prefix repeated
+    # through a line yields the same spelling at every repeat. The memo is bounded.
+    placeholders: dict[str, bool] = {}
+
+    def is_placeholder(literal: str) -> bool:
+        known = placeholders.get(literal)
+        if known is None:
+            if len(placeholders) >= _PLACEHOLDER_MEMO:
+                placeholders.clear()
+            known = placeholders[literal] = placeholder(literal)
+        return known
+
     python_source = suffix in {".py", ".pyi"}
     # Adjacent literals are a syntax error in JavaScript, so it never joins them.
     adjacent = (
@@ -598,7 +657,7 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
         adjacent=adjacent,
     ):
         for start, end, literal in _spans(normalized, template=suffix in _JS_SUFFIXES):
-            if placeholder(literal):
+            if is_placeholder(literal):
                 continue
             line_no = first_line + bisect_right(boundaries, start)
             starts.setdefault(line_no, []).append(literal)
@@ -620,17 +679,21 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
         # A line's tokens come in order, so in each match through the line the search for
         # the next one starts after the last one found: a long line is read once per match.
         reached = [0] * len(crossing)
+        # The caller keeps one finding per line and spelling and does not count a repeat, so
+        # a repeat is not searched again: a miss leaves ``reached`` where it was, and each
+        # repeat after a long match would read the match's whole part of the line once more.
+        reported: set[str] = set()
         # Only a whole token: a space-split candidate the spans did not form is not one.
         # A whitespace escape is read as the space it stands for, two characters for two.
         own = _visible(_ESCAPED_SPACE.sub("  ", line.removesuffix("\n")))
         for match in _direct_matches(own):
-            literal = normalize_credential(match.group())
-            # The caller drops a placeholder without counting it, so it is dropped here,
-            # before a search that the MAX_LITERALS refusal would not otherwise bound.
-            if placeholder(literal):
-                continue
+            literal = _spelling(match.group())
             index = bisect_left(spelled, literal)
             if index < len(spelled) and spelled[index].startswith(literal):
+                continue
+            # The caller drops a placeholder without counting it, so it is dropped here,
+            # before a search that the MAX_LITERALS refusal would not otherwise bound.
+            if literal in reported or is_placeholder(literal):
                 continue
             # A span that ran into this token from the line before (two literals missing a
             # separator) read its tail as a token at this line; that one stands for it. At
@@ -639,6 +702,7 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
                 continue
             if _read_from_line(crossing, reached, literal):
                 continue
+            reported.add(literal)
             yield line_no, literal
 
 

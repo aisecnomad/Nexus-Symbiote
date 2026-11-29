@@ -100,13 +100,14 @@ def test_one_window_stops_matching_at_the_findings_budget(
 
     monkeypatch.setattr(literal_credentials, "MAX_LITERALS", 1)
     normalizations = 0
+    spelling = literal_credentials._spelling
 
     def counted(value: str) -> str:
         nonlocal normalizations
         normalizations += 1
-        return normalize_credential(value)
+        return spelling(value)
 
-    monkeypatch.setattr(literal_credentials, "normalize_credential", counted)
+    monkeypatch.setattr(literal_credentials, "_spelling", counted)
     tokens = [_TOKEN, _TOKEN, _TOKEN + "1", _TOKEN + "2"]
     (tmp_path / "app.py").write_text(" ".join(tokens), encoding="utf-8")
     server = _server("app.py")
@@ -1319,3 +1320,151 @@ def test_only_an_access_key_id_closes_a_value_with_an_alphabetic_word(
     tmp_path: Path, name: str, line: str
 ) -> None:
     assert _finding_lines(tmp_path, name, [line]) == []
+
+
+_PY_EMPTY_JOINS = [
+    f'KEY = "{_GHP[:2]}" "" "{_GHP[2:]}"',
+    f"KEY = '{_GHP[:2]}' '' '{_GHP[2:]}'",
+    f'KEY = "{_GHP[:2]}" "" "" "{_GHP[2:]}"',
+    f'KEY = """{_GHP[:2]}""" "{_GHP[2:]}"',
+]
+
+
+@pytest.mark.parametrize("line", _PY_EMPTY_JOINS)
+def test_python_joins_through_empty_and_triple_quoted_literals(tmp_path: Path, line: str) -> None:
+    # A triple quote is one delimiter, but an empty literal is still a literal to join.
+    assert _finding_lines(tmp_path, "app.py", [line]) == [1]
+
+
+@pytest.mark.parametrize(
+    ("name", "lines"),
+    [
+        ("app.py", [f'KEY = "{_GHP[:2]}" \\', '    "" \\', f'    "{_GHP[2:]}"']),
+        ("run.sh", [f'KEY="{_GHP[:2]}""""{_GHP[2:]}"']),
+        ("run.sh", [f'KEY="{_GHP[:2]}""""""{_GHP[2:]}"']),
+        ("run.sh", [f'KEY="{_GHP[:2]}"\\', '""\\', f'"{_GHP[2:]}"']),
+        ("README.md", [f'KEY="{_GHP[:2]}""""{_GHP[2:]}"']),
+    ],
+)
+def test_a_token_split_by_empty_literals_is_found(
+    tmp_path: Path, name: str, lines: list[str]
+) -> None:
+    # A shell has no triple quote: a run of quotes is empty words, joined pair by pair.
+    assert _finding_lines(tmp_path, name, lines) == [1]
+
+
+_LEADING_PLUS_SPLIT = [f'const apiKey = "{_GHP[:20]}"', f'  + "{_GHP[20:]}";']
+
+
+@pytest.mark.parametrize(
+    ("name", "before"),
+    [
+        # A template nested in ${...} returns to its outer template, escaped backticks and all.
+        ("agent.ts", ['const list = `Tools: ${tools.map((t) => `\\`${t.name}\\``).join(", ")}`;']),
+        ("agent.ts", ["const quote = (s) => `'${s.replace(/'/g, `'\\\\''`)}'`;"]),
+        (
+            "cli.js",
+            [
+                "const help = `Commands:",
+                '${cmds.map((c) => `  \\`${c.name}\\` - ${c.desc}`).join("\\n")}',
+                "`;",
+            ],
+        ),
+        # "/>" closes a JSX element; it does not open a regular expression.
+        ("View.tsx", ["const el = <Foo bar={x} />; const s = `line one", "line two`;"]),
+    ],
+)
+def test_the_template_lexer_resumes_code_after_nested_templates_and_jsx(
+    tmp_path: Path, name: str, before: list[str]
+) -> None:
+    lines = [*before, "", *_LEADING_PLUS_SPLIT]
+    assert _finding_lines(tmp_path, name, lines) == [len(before) + 2]
+
+
+def test_a_diff_hunk_in_a_template_after_a_nested_one_is_not_joined(tmp_path: Path) -> None:
+    lines = [
+        'const l = `${xs.map((x) => `\\`${x}\\``).join(", ")}`;',
+        "const patch = `",
+        "--- a/package.json",
+        "+++ b/package.json",
+        '-  "sk-learn"',
+        '+  "-classifier-v2-2024-11-29"',
+        "`;",
+    ]
+    assert _finding_lines(tmp_path, "app.ts", lines) == []
+
+
+_RUST_RAW = ["```rust", 'const HELP: &str = r"', "Usage: tool [OPTIONS]", '";', "```", ""]
+
+
+def test_a_raw_string_that_ends_its_line_spans_lines(tmp_path: Path) -> None:
+    # r" at a line's end opens a multi-line raw string, so its closing quote does not open
+    # a value that would run through the prose after the fence.
+    table = ["| Region | Years |", "| --- | --- |", "| ASIA 2021 2022 2023 2024 | growth |"]
+    assert _finding_lines(tmp_path, "README.md", [*_RUST_RAW, *table]) == []
+    split = [f'Token: "{_GHP[:20]}', f'{_GHP[20:]}"']
+    assert _finding_lines(tmp_path, "README.md", [*_RUST_RAW, *split]) == [7]
+
+
+def test_a_repeated_token_after_a_long_continued_match_is_searched_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote import literal_credentials as literals
+
+    searched = 0
+    original = literals._read_from_line
+
+    def counted(crossing: list[tuple[str, int, int]], reached: list[int], literal: str) -> bool:
+        nonlocal searched
+        before = list(reached)
+        found = original(crossing, reached, literal)
+        for (other, lo, hi), was, now in zip(crossing, before, reached, strict=True):
+            start = max(0, lo - len(literal), was)
+            if now != was:
+                searched += now - 1 - start + len(literal)
+                break
+            searched += max(0, min(len(other), hi + len(literal)) - start)
+        return found
+
+    monkeypatch.setattr(literals, "_read_from_line", counted)
+    # One backslash-joined word runs through a long line; after it, the same token is glued
+    # by a whitespace escape again and again. The span did not read it, the match does not
+    # hold it, and the caller drops each repeat uncounted, so only one search may read it.
+    head = "sk-" + hashlib.sha256(b"head").hexdigest()[:32]
+    body = "".join(hashlib.sha256(str(i).encode()).hexdigest() for i in range(1_000))
+    token = "ghp_" + hashlib.sha256(b"tail").hexdigest()[:36]
+    text = head + "\\\n-" + body + " " + ("\\n" + token + " ") * 1_000 + "\nend\n"
+    (tmp_path / "notes.md").write_text(text, encoding="utf-8")
+    skill = PromptComponent(bom_ref="skill:notes", name="notes", source_path="notes.md")
+    assert apply_literal_credential_findings(AIBOM(components=[skill]), tmp_path) == 2
+    assert searched <= 4 * len(text)
+
+
+def test_a_token_repeated_after_the_copy_a_join_glued_is_its_own_finding(tmp_path: Path) -> None:
+    # The first copy is glued into the sk- word by the line join; the second, after a "\n"
+    # escape, is a separate committed occurrence, so it is reported at its own line.
+    head = "sk-" + hashlib.sha256(b"head").hexdigest()[:32]
+    token = "ghp_" + hashlib.sha256(b"tail").hexdigest()[:36]
+    text = head + "\\\n-" + token + " and again \\n" + token + "\n"
+    assert _finding_lines(tmp_path, "notes.md", text.splitlines()) == [1, 2]
+
+
+def test_a_repeated_hidden_prefix_checks_its_spelling_for_a_placeholder_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote import literal_credentials as literals
+
+    calls = 0
+    original = literals.placeholder
+
+    def counted(value: str) -> bool:
+        nonlocal calls
+        calls += 1
+        return original(value)
+
+    monkeypatch.setattr(literals, "placeholder", counted)
+    # Every "ATATT3" after "=" walks to the same five-piece spelling.
+    (tmp_path / "app.py").write_text('X = "' + "9=ATATT3 " * 2_000 + '"\n', encoding="utf-8")
+    server = _server("app.py")
+    assert apply_literal_credential_findings(AIBOM(components=[server]), tmp_path) == 1
+    assert calls <= 4
