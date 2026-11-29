@@ -117,9 +117,11 @@ def register_mcp_server_commands(main: click.Group) -> None:
             inventory_sha256=inv_sha256,
             content_digest=content_digest,
         )
-        run_mcp_server_streams(
+        exit_code = run_mcp_server_streams(
             server,
             client_in=sys.stdin.buffer,
             client_out=sys.stdout.buffer,
             max_requests=max_requests,
         )
+        if exit_code != 0:
+            raise SystemExit(exit_code)
