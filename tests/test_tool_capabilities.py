@@ -1363,6 +1363,9 @@ _SECRET_NAMES = (
 )
 # Credential names as deployments spell them; the setting rule must clear none of them.
 _CREDENTIAL_CORPUS = [
+    # A name that points at a stored secret counts, as AWS_SECRET_NAME does.
+    "SECRET_VERSION",
+    "GCP_SECRET_VERSION",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SECURITY_TOKEN",
     "AZURE_CLIENT_SECRET",

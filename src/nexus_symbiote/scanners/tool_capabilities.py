@@ -168,7 +168,7 @@ def _finish(label: str, seen: _Observed) -> ToolCapabilities:
 # GITHUB_TOKEN_FILE or AWS_ACCESS_KEY_ID does, and a setting this list misses, still count.
 _SETTING_WORDS = frozenset(
     {"LIMIT", "LEN", "LENGTH", "COUNT", "SIZE", "MAX", "MIN", "TIMEOUT", "TTL", "EXPIRY", "AGE"}
-    | {"WINDOW", "MODE", "TYPE", "PREFIX", "ENABLED", "DISABLED", "DOMAIN", "MODEL", "VERSION"}
+    | {"WINDOW", "MODE", "TYPE", "PREFIX", "ENABLED", "DISABLED", "DOMAIN", "MODEL"}
 )
 _UNITS = frozenset(
     {"MS", "SEC", "SECS", "SECONDS", "MINS", "MINUTES", "HOURS", "DAYS", "BYTES", "KB", "MB"}
