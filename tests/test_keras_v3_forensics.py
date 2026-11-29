@@ -236,6 +236,55 @@ def test_generic_zip_may_contain_root_application_settings(tmp_path: Path, setti
     assert inspect_model_format(archive) == (SerializationSafety.UNKNOWN, ZIP_WITHOUT_PICKLE)
 
 
+_UNREADABLE_SETTINGS = {
+    "empty": b"",
+    "jsonc": b"// settings\n{}\n",
+    "yaml": b"key: value\n",
+    "not-text": b"\xff\xfe\xfd",
+    "oversize": b" " * (MAX_KERAS_CONFIG_BYTES + 1),
+}
+
+
+@pytest.mark.parametrize("name", ["bundle.zip", "numeric.npz", "weights.bin", "checkpoint.pt"])
+@pytest.mark.parametrize("settings", sorted(_UNREADABLE_SETTINGS))
+def test_generic_zip_with_unreadable_root_settings_keeps_its_ordinary_verdict(
+    tmp_path: Path, name: str, settings: str
+) -> None:
+    archive = tmp_path / name
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("config.json", _UNREADABLE_SETTINGS[settings])
+        bundle.writestr("weights.raw", b"\0" * 64)
+    assert inspect_model_format(archive) == (SerializationSafety.UNKNOWN, ZIP_WITHOUT_PICKLE)
+
+
+def test_unreadable_root_settings_do_not_raise_or_add_model_findings(tmp_path: Path) -> None:
+    models = tmp_path / "models"
+    models.mkdir()
+    for name in ("bundle.zip", "numeric.npz", "weights.bin", "checkpoint.pt"):
+        with zipfile.ZipFile(models / name, "w") as bundle:
+            bundle.writestr("config.json", b"// settings\n{}\n")
+            bundle.writestr("weights.raw", b"\0" * 64)
+    risks = {
+        component.name: {(risk.severity, risk.category) for risk in component.risks}
+        for component in ModelScanner().scan(tmp_path).components
+    }
+    # A ZIP without a pickle member is inventoried only under a pickle-family name, and
+    # then as an unvalidated format, never as a code-executing one.
+    assert set(risks) == {"models/weights.bin", "models/checkpoint.pt"}
+    for found in risks.values():
+        assert (RiskSeverity.HIGH, "serialization_format_unknown") in found
+        assert not any(severity is RiskSeverity.CRITICAL for severity, _ in found)
+
+
+def test_renamed_keras_archive_with_unreadable_descriptor_is_still_unread(tmp_path: Path) -> None:
+    archive = tmp_path / "snapshot.npz"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("config.json", "{not-json")
+        bundle.writestr("metadata.json", '{"keras_version":"3.9.2"}')
+        bundle.writestr("model.weights.h5", b"")
+    assert inspect_model_format(archive) == (SerializationSafety.UNKNOWN, ZIP_MEMBER_UNREAD)
+
+
 def test_renamed_custom_model_with_keras_archive_layout_is_inspected(tmp_path: Path) -> None:
     archive = tmp_path / "snapshot.npz"
     config = {"module": "workshop.models", "class_name": "Forecast", "config": None}

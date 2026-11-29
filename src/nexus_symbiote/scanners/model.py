@@ -1408,22 +1408,25 @@ def _member_holds_keras_code(
     """Inspect a single ``config.json`` ZIP member for Keras v3 code-execution constructs."""
     if not _keras_config_member(member.name):
         return False
+    # Other formats keep their own settings in a root config.json. Without evidence of a
+    # Keras archive, one that cannot be read is not an uninspected Keras descriptor.
+    unread = None if required else False
     if not 0 < member.size <= MAX_KERAS_COMPRESSED_BYTES:
-        return None
+        return unread
     if member.offset < 0 or member.offset + 30 > end:
-        return None
+        return unread
     header = _reread(stream, member.offset, 30)
     if header[:4] != b"PK\x03\x04":
-        return None
+        return unread
     start = member.offset + 30 + _little(header, 26, 2) + _little(header, 28, 2)
     if start + member.size > end:
-        return None
+        return unread
     if member.method not in (0, 8, 12, 14):
-        return None
+        return unread
     lzma_uncompressed: int | None = None
     if member.method == 14 and (member.flag_bits & 2) == 0:
         if member.uncompressed_size <= 0 or member.uncompressed_size > MAX_KERAS_CONFIG_BYTES:
-            return None
+            return unread
         lzma_uncompressed = member.uncompressed_size
     # zipfile also opens streams whose writer left bit 1 clear despite including
     # an end marker. Older liblzma rejects that marker when the header gives a
@@ -1436,25 +1439,25 @@ def _member_holds_keras_code(
         except lzma.LZMAError:
             continue
         except (FormatError, zlib.error):
-            return None
+            return unread
         if raw_bytes is None or (
             lzma_uncompressed is not None and len(raw_bytes) != lzma_uncompressed
         ):
-            return None
+            return unread
         break
     else:
-        return None
+        return unread
     try:
         encoding = json.detect_encoding(raw_bytes)
         text = raw_bytes.decode(encoding)
     except (UnicodeDecodeError, LookupError):
-        return None
+        return unread
     if json_nesting_exceeds(text, MAX_KERAS_CONFIG_DEPTH):
-        return None
+        return unread
     try:
         document = json.loads(text)
     except (ValueError, RecursionError):
-        return None
+        return unread
     return _keras_config_has_code(document, required=required)
 
 
