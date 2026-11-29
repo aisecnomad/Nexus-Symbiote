@@ -1335,10 +1335,15 @@ def _sql_record(rank: int, seen: _Observed) -> None:
 def _ts_text(node: Node | None) -> str:
     """A name, or a string in a name's place, as written; every name a rule reads comes here,
     so one an escape could spell otherwise leaves the tool unclassified instead of clean."""
-    text = (node.text or b"").decode("utf-8", "replace") if node is not None else ""
+    text = _ts_source(node) if node is not None else ""
     if "\\" in text:
         raise _EscapedNameError
     return text
+
+
+def _ts_source(node: Node) -> str:
+    """Source that is never read as a name, such as a literal's content, escapes as written."""
+    return (node.text or b"").decode("utf-8", "replace")
 
 
 # A key read by name is a token: an expression nests others, and copying its source at every
@@ -1818,7 +1823,10 @@ def _ts_filled_length(node: Node, tainted: set[str]) -> bool:
     caller input: a number, whatever the items are, unlike a caller object's ``length``."""
     obj = node.child_by_field_name("object")
     return (
-        _ts_property(node) == "length" and obj is not None and _TS_FILLED + _ts_text(obj) in tainted
+        _ts_property(node) == "length"
+        and obj is not None
+        and obj.type == "identifier"
+        and _TS_FILLED + _ts_text(obj) in tainted
     )
 
 
@@ -2053,7 +2061,13 @@ def _ts_flows(node: Node) -> list[tuple[Iterable[str], Node | None, bool]]:
     first = _TS_STORES.get(_ts_property(callee))
     if first is not None:
         flows += [(_ts_container(receiver), value, True) for value in values[first:]]
-    elif _ts_text(receiver) == "Object" and _ts_property(callee) == "assign" and values:
+    elif (
+        receiver is not None
+        and receiver.type == "identifier"
+        and _ts_text(receiver) == "Object"
+        and _ts_property(callee) == "assign"
+        and values
+    ):
         # It copies every property, ``length`` too.
         flows += [(_ts_container(values[0]), value, False) for value in values[1:]]
     return flows
@@ -2393,7 +2407,7 @@ def _ts_statement(
             pending.extend(reversed(part.named_children))
         elif kind == "object":
             for pair in part.named_children:
-                key = _ts_text(pair.child_by_field_name("key")).strip("'\"`")
+                key = _ts_key(pair.child_by_field_name("key"))
                 if pair.type == "pair" and key in {"text", "sql", "query"}:
                     pending += [None, pair.child_by_field_name("value"), None]
                 elif pair.type == "shorthand_property_identifier" and _ts_text(pair) in {
@@ -2487,9 +2501,9 @@ def _ts_literal_text(node: Node) -> str | None:
     parts: list[str] = []
     for child in node.named_children:
         if child.type == "string_fragment":
-            parts.append(_ts_text(child))
+            parts.append(_ts_source(child))
         elif child.type == "escape_sequence":
-            parts.append(_ts_unescape(_ts_text(child)))
+            parts.append(_ts_unescape(_ts_source(child)))
         elif child.type == "template_substitution":
             parts.append(" ? ")
     return "".join(parts)

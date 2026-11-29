@@ -3093,7 +3093,7 @@ def test_a_typescript_statement_built_from_a_filled_array_is_caller_supplied(
     assert _raw(tool) is raw, body
 
 
-_PG = (
+_PG_CONSTANTS = (
     'import { Pool } from "pg";\nconst pool = new Pool();\n'
     "const TABLES = ['users', 'orders'];\nconst SQL = 'SELECT * FROM users WHERE ';\n"
 )
@@ -3177,7 +3177,7 @@ _PG = (
 def test_a_typescript_store_binds_only_its_container(
     tmp_path: Path, handler: str, raw: bool
 ) -> None:
-    assert _raw(_ts(tmp_path, handler, _PG)) is raw, handler
+    assert _raw(_ts(tmp_path, handler, _PG_CONSTANTS)) is raw, handler
 
 
 @pytest.mark.parametrize(
@@ -3282,7 +3282,7 @@ def test_a_typescript_store_binds_only_its_container(
     + ["overridden-unshift-by-key", "item-store-into-the-array-control"],
 )
 def test_only_an_arrays_push_counts(tmp_path: Path, body: str, raw: bool) -> None:
-    assert _raw(_ts(tmp_path, f"async ({{ q }}) => {{ {body} }}", _PG)) is raw, body
+    assert _raw(_ts(tmp_path, f"async ({{ q }}) => {{ {body} }}", _PG_CONSTANTS)) is raw, body
 
 
 @pytest.mark.parametrize(
@@ -3701,3 +3701,28 @@ def test_nested_keys_and_methods_copy_source_in_linear_time(
         _ts(tmp_path, f"async () => {expr}", header)
     size = (tmp_path / "src" / "server.ts").stat().st_size
     assert copied[0] <= 2 * size, (copied[0], size)
+
+
+# ---- Escapes refused in names, read in SQL: a statement's literals and operands are not names ---
+
+
+@pytest.mark.parametrize(
+    ("handler", "raw"),
+    [
+        (r"async ({ q }) => pool.query('SELECT * FROM t LIMIT ' + `a\n`.length)", False),
+        (r"async ({ q }) => pool.query({ text: 'SELECT * FROM t', [`k\n`]: 1 })", False),
+        (r"async ({ q }) => pool.query(q.replace(/\s+/g, ' ').trim())", True),
+        (r"async ({ q }) => pool.query('UPDATE t\n\tSET a = 1 WHERE id = ' + q)", True),
+    ],
+)
+def test_escapes_in_a_statement_leave_its_tool_classified(
+    tmp_path: Path, handler: str, raw: bool
+) -> None:
+    tool, gaps = _ts_scan(tmp_path, handler, _PG)
+    assert not gaps and _raw(tool) is raw, (handler, gaps)
+
+
+def test_a_query_config_key_written_with_an_escape_is_unclassified(tmp_path: Path) -> None:
+    handler = r"async ({ q }) => pool.query({ 'te\x78t': `SELECT * FROM t WHERE a = '${q}'` })"
+    tool, gaps = _ts_scan(tmp_path, handler, _PG)
+    assert tool.capabilities is None and len(gaps) == 1, gaps
