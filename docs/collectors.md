@@ -74,8 +74,8 @@ What the reader knows is there and cannot read is a coverage gap:
   attribute, an item or a call other than those above; text joined to something unread,
   or built from itself, which may grow when run again; a loop, `with`, `except` or
   pattern variable; a dict that is changed, handed on, spread from another, bound more
-  than once or to two names at once, or given as options to a call that is not an
-  SDK's; `**options` without a model; a starred positional argument; a path on a host,
+  than once, by `:=` or to two names at once, or given as options to a call that is
+  not an SDK's; `**options` without a model; a starred positional argument; a path on a host,
   behind a routing prefix or not; a name of the module that the file also imports, or
   that an import with `*` may bind; a path or placeholder a call lets run its own code;
   and text that is no identifier, or a default a

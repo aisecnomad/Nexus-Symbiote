@@ -3466,6 +3466,88 @@ def test_options_another_name_or_callee_may_change_are_a_gap(
     assert list(result.surfaces_excluded) == [f"{where}: {REMOTE}"]
 
 
+ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\n\n\n"
+LOAD = "AutoModel.from_pretrained('someorg/custom-7b', {})\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        (
+            ALLOW + "options = {'trust_remote_code': False}\nallow(model_kwargs=options)\n"
+            f"{LOAD.format('**options')}",
+            9,
+        ),
+        (
+            "class Tuner:\n    def allow(self, model_kwargs):\n"
+            "        model_kwargs['trust_remote_code'] = True\n\n\n"
+            "options = {'trust_remote_code': False}\nTuner().allow(model_kwargs=options)\n"
+            f"{LOAD.format('**options')}",
+            10,
+        ),
+        (
+            "other = (options := {'trust_remote_code': False})\n"
+            f"other['trust_remote_code'] = True\n{LOAD.format('model_kwargs=options')}",
+            5,
+        ),
+        (
+            ALLOW.replace("model_kwargs", "given")
+            + f"allow(options := {{'trust_remote_code': False}})\n{LOAD.format('**options')}",
+            8,
+        ),
+        (
+            "for other in [options := {'trust_remote_code': False}]:\n"
+            f"    other['trust_remote_code'] = True\n{LOAD.format('**options')}",
+            5,
+        ),
+        (
+            "(other,) = (options,) = ({'trust_remote_code': False},)\n"
+            f"other['trust_remote_code'] = True\n{LOAD.format('**options')}",
+            5,
+        ),
+        (
+            "[other] = [[options]] = [[{'trust_remote_code': False}]]\n"
+            f"other[0]['trust_remote_code'] = True\n{LOAD.format('**options')}",
+            5,
+        ),
+    ],
+    ids=[
+        "given-as-options-to-a-project-function-then-spread",
+        "given-as-options-to-a-project-method-then-spread",
+        "bound-by-an-assignment-expression-another-name-keeps",
+        "bound-by-an-assignment-expression-given-to-a-callee",
+        "bound-by-an-assignment-expression-a-loop-reads",
+        "bound-in-a-tuple-target-beside-another",
+        "bound-in-a-nested-target-beside-another",
+    ],
+)
+def test_a_dict_another_callee_or_name_holds_is_not_read_as_written(
+    tmp_path: Path, source: str, line: int
+):
+    # Each source sets the flag where it runs, through a second holder of the same dict:
+    # a project callee given it as options, or another name bound to it without the
+    # first being read.
+    result = scan(tmp_path, {"app.py": f"from transformers import AutoModel\n\n{source}"})
+    assert models(result)["someorg/custom-7b"].trust_remote_code is None
+    assert list(result.surfaces_excluded) == [f"app.py:{line}: {REMOTE}"]
+
+
+def test_a_model_a_project_callee_may_have_changed_is_not_read_from_a_spread_dict(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "from openai import OpenAI\n\n\n"
+            "def route(model_kwargs):\n    model_kwargs['model'] = 'someorg/other'\n\n\n"
+            "request = {'model': 'gpt-4o'}\nroute(model_kwargs=request)\n"
+            "OpenAI().chat.completions.create(**request)\n"
+            "steady = {'model': 'gpt-4.1'}\nOpenAI().chat.completions.create(**steady)\n"
+        },
+    )
+    # Only the dict no other callee was given is read as written.
+    assert set(models(result)) == {"gpt-4.1"}
+    assert list(result.surfaces_excluded) == [unread("app.py", 10)]
+
+
 @pytest.mark.parametrize(
     "binding",
     [

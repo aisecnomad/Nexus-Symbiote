@@ -126,7 +126,8 @@ class Module:
     nonlocal_writes: dict[tuple[ast.AST, str], list[ast.AST]] = field(default_factory=dict)
     parameters: dict[ast.AST, dict[str, ast.arg]] = field(default_factory=dict)
     # Names the file reads other than by spreading them into a call with ``**`` or giving
-    # them as a call's options, and whether an import with ``*`` may bind any name.
+    # them as a call's options, or binds where something else holds the same value, and
+    # whether an import with ``*`` may bind any name.
     touched: set[str] = field(default_factory=set)
     spread: set[int] = field(default_factory=set)
     starred: bool = False
@@ -399,7 +400,17 @@ class PythonReader:
                         module.options.setdefault(keyword.value.id, []).append(node)
             elif isinstance(node, ast.Assign) and len(node.targets) > 1:
                 # ``a = b = {...}`` binds one dict to two names, so one may change the other's.
-                module.touched.update(t.id for t in node.targets if isinstance(t, ast.Name))
+                # So does ``(a,) = (b,) = ({...},)``: a name inside a target counts too.
+                module.touched.update(
+                    part.id
+                    for target in node.targets
+                    for part in ast.walk(target)
+                    if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)
+                )
+            elif isinstance(node, ast.NamedExpr):
+                # What ``:=`` binds is also the value of the expression around it, so
+                # another name, a call or a container may hold the same dict.
+                module.touched.add(node.target.id)
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 if id(node) not in module.spread:
                     module.touched.add(node.id)
@@ -1051,7 +1062,10 @@ class PythonReader:
             if self._steps <= 0:
                 self._cut = True
                 return None
-            resolved = None if node.id in module.touched else self._resolve(module, node.id, node)
+            # A call that is not an SDK's may change the dict it is given as options, so the
+            # dict is no more known when it is spread than when it is given as options again.
+            trusted = node.id not in module.touched and self._only_sdk_options(module, node.id)
+            resolved = self._resolve(module, node.id, node) if trusted else None
             if resolved is None or len(resolved[1]) != 1:
                 return None
             if resolved[0] == _scope_key(module, None, node.id) and (
