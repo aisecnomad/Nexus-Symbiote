@@ -287,3 +287,19 @@ def test_encoded_path_separators_still_identify_webhook_routes(prefix: str) -> N
     scope = prefix + "hooks.slack.com%2Fservices%2FT%2FB%2Fsynthetic"
     assert redact_oauth_scope(scope) == REDACTED
     assert redact_oauth_scope("report:50%") == "report:50%"
+
+
+def test_encoded_control_chars_reduced_origin_and_malformed_ipv6_hosts() -> None:
+    # Percent-encoded ASCII control bytes (0x00 and 0x7F) are always withheld.
+    assert redact_oauth_scope("https://service.invalid/auth/scope%00") == REDACTED
+    assert redact_oauth_scope("https://service.invalid/auth/scope%7F") == REDACTED
+    # When initial redaction already strips the percent-encoded path down to a clean origin,
+    # the decoded check preserves that reduced origin rather than replacing it with ***.
+    assert (
+        redact_oauth_scope("https://discord.com/api/%77ebhooks/1/publicfixture")
+        == "https://discord.com"
+    )
+    # Malformed bracketed IPv6 hosts that raise ValueError in urlsplit fail safely in both
+    # _webhook_route (schemeless) and _shown_scope (with scheme after redact_text reduces it).
+    assert redact_oauth_scope("[invalid/auth/scope") == "[invalid/auth/scope"
+    assert redact_oauth_scope("https://[invalid/auth/scope") == "[redacted-url]"
