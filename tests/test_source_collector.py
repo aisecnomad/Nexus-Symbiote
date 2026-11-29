@@ -2574,3 +2574,72 @@ def test_an_object_another_sdk_makes_is_still_no_gap(tmp_path: Path):
 )
 def test_only_a_file_named_conftest_py_is_pytest_configuration(path: str, read: bool):
     assert eligible(PurePosixPath(path)) is read
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        pytest.param(
+            "from openai import OpenAI\n\nOpenAI().responses.create(model='gpt-4o')\n",
+            "gpt-4o",
+            id="openai-responses",
+        ),
+        pytest.param(
+            "import anthropic\n\n"
+            "anthropic.Anthropic().messages.create(model='claude-sonnet-4-5', max_tokens=1)\n",
+            "claude-sonnet-4-5",
+            id="anthropic-messages",
+        ),
+        pytest.param("import ollama\n\nollama.chat('llama3')\n", "llama3", id="ollama-chat"),
+    ],
+)
+def test_a_hosted_call_is_never_excused_by_a_valid_directory_of_weights(
+    runner, tmp_path: Path, source: str, name: str
+):
+    root = with_weights(
+        write(tmp_path / "project", {"app.py": source}), f"{name}/model.safetensors"
+    )
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    assert {c.bom_ref for c in bom.components if isinstance(c, ModelComponent)} == {
+        f"model:{name}/model.safetensors",
+        source_references.model_ref(name),
+    }
+    assert code == 1
+    assert errors == ["minimum observed assurance not attained (1 declared component)"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "{'model_kwargs': inner}",
+        "{'model_kwargs': {'model_kwargs': inner}}",
+        "dict(model_kwargs=inner)",
+    ],
+)
+def test_options_nested_by_name_and_bound_elsewhere_are_unread_options(
+    tmp_path: Path, options: str
+):
+    source = (
+        "from sentence_transformers import SentenceTransformer\n\n"
+        "inner = {'trust_remote_code': True}\n"
+        f"SentenceTransformer('x/y', model_kwargs={options})\n"
+    )
+    result = scan(tmp_path, {"app.py": source})
+    assert list(models(result)) == ["x/y"]
+    assert list(result.surfaces_excluded) == [f"app.py:4: {source_python._OPTIONS}"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "{'model_kwargs': {'trust_remote_code': True}}",
+        "{'model_kwargs': dict(trust_remote_code=True)}",
+        "dict({'trust_remote_code': True})",
+    ],
+)
+def test_a_flag_nested_in_named_or_keyless_options_is_read(tmp_path: Path, options: str):
+    source = (
+        "from sentence_transformers import SentenceTransformer\n\n"
+        f"SentenceTransformer('x/y', model_kwargs={options})\n"
+    )
+    assert models(scan(tmp_path, {"app.py": source}))["x/y"].trust_remote_code is True

@@ -729,7 +729,7 @@ class PythonReader:
             )
             flags += [value for key, value in pairs if key == "trust_remote_code"]
             opaque += [value for key, value in pairs if named_options and not isinstance(key, str)]
-            given += [(v, k in _KWARGS) for k, v in pairs if k and isinstance(v, _DICTS)]
+            given += [(v, k in _KWARGS) for k, v in pairs if k in _KWARGS or isinstance(v, _DICTS)]
         remote = any(
             flag is not None and not (isinstance(flag, ast.Constant) and not flag.value)
             for flag in flags
