@@ -50,9 +50,10 @@ _JS_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", 
 _BACKSLASH_JOIN = re.compile(r"\\\n")
 _PLUS_JOIN = re.compile(r"""(?s)(['"])\s*\+\s*\1""")
 # Adjacent quoted words join as the language joins them: Python across blanks on a line
-# (its joins across lines come from tokenize), a shell only where the quotes touch.
-_ADJACENT_QUOTES = re.compile(r"""(['"])[ \t\f]*\1""")
-_TOUCHING_QUOTES = re.compile(r"""(['"])\1""")
+# (its joins across lines come from tokenize), a shell only where the quotes touch. An
+# escaped quote is text, and a triple quote one delimiter, so neither is part of a pair.
+_ADJACENT_QUOTES = re.compile(r"""(?<![\\'"])(['"])[ \t\f]*\1(?!['"])""")
+_TOUCHING_QUOTES = re.compile(r"""(?<![\\'"])(['"])\1(?!['"])""")
 # A string prefix (f, r, b, u, t, rb, ...) or a one-letter option (-H, -d) glued to a quote
 # at a word start: the quote still opens a value.
 _GLUED_OPENER = re.compile(r"(?:^|[\s=:([{,])(?:[rRbBuUfFtT]{1,2}|-[A-Za-z])\Z")
@@ -80,8 +81,17 @@ _TEXT_SUFFIXES = frozenset(
     }
 )
 _TOKEN_WORD = re.compile(r"[\w-]++(?:[.=][\w-]++)*+=*+")
-_REVERSED_ASSIGNMENT = re.compile(r"\s*[:=]\s*([A-Za-z_0-9]+)")
+# Read reversed: an optional auth scheme (Authorization: Bearer <value>), then NAME =,
+# NAME:, NAME :=, NAME ?=, NAME += or NAME =>; or a Dockerfile's legacy "ENV NAME <value>".
+_REVERSED_ASSIGNMENT = re.compile(
+    r"(?:\s+(?i:reraeb|nekot))?\s*(?:=[:?+]?|>=|:)\s*([A-Za-z_0-9.-]+)"
+    r"|[ \t]+([A-Za-z_0-9.-]+)[ \t]+(?i:vne)(?![^\n])"
+)
+# The id of an access key (AWS_ACCESS_KEY_ID, AccessKeyId, aws-access-key-id).
+_ACCESS_KEY = re.compile(r"access[_-]?key\Z", re.IGNORECASE)
 _QUOTE_OR_ESCAPE = re.compile(r"[\"'\\]")
+# In JavaScript a backtick opens a template literal, a string like any other.
+_QUOTE_OR_ESCAPE_JS = re.compile(r"[\"'`\\]")
 # A prefix a space may interrupt. The match itself still has to satisfy the shape table.
 _SPLIT_PREFIX = re.compile(
     r"(?<![\w-])(?:"
@@ -132,13 +142,14 @@ def _assigned_to_credential(visible: str, start: int) -> bool:
     assignment = _REVERSED_ASSIGNMENT.match(context[::-1])
     if assignment is None:
         return False
-    name = assignment[1][::-1]
+    name = (assignment[1] or assignment[2])[::-1]
     if name[0].isdigit():
         return False
-    # An access key id (AWS_ACCESS_KEY_ID, AccessKeyId) holds a vendor shape too.
-    return credential_name(name) or (
-        name[-2:].lower() == "id" and credential_name(name[:-2].rstrip("_-"))
-    )
+    if credential_name(name):
+        return True
+    # An access key id holds a vendor shape too; another *_id (region_key_id) does not.
+    stem = name[:-2].rstrip("_-")
+    return name[-2:].lower() == "id" and _ACCESS_KEY.search(stem) is not None
 
 
 def _ends_assigned_value(visible: str, start: int, end: int) -> bool:
@@ -147,7 +158,11 @@ def _ends_assigned_value(visible: str, start: int, end: int) -> bool:
         return False
     if visible[start - 1] != visible[end]:
         return False
-    return _assigned_to_credential(visible, start - 1)
+    # Step back over a whole opening triple quote to the assignment before it.
+    opening = start - 1
+    while opening and visible[opening - 1] == visible[end]:
+        opening -= 1
+    return _assigned_to_credential(visible, opening)
 
 
 def _opens_value(text: str, index: int) -> bool:
@@ -162,30 +177,35 @@ def _opens_value(text: str, index: int) -> bool:
 class _QuoteState:
     """Whether a position of a span lies inside a quoted string, asked in increasing order.
 
-    Only quotes and backslashes are visited, so a whole span costs one pass.
+    Only quotes and backslashes are visited, so a whole span costs one pass. A triple
+    quote is one delimiter: a single quote inside it is text.
     """
 
-    __slots__ = ("_at", "_quote", "_text")
+    __slots__ = ("_at", "_marks", "_quote", "_text")
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, template: bool = False) -> None:
         self._text = text
         self._at = 0
         self._quote = ""
+        self._marks = _QUOTE_OR_ESCAPE_JS if template else _QUOTE_OR_ESCAPE
 
     def inside(self, index: int) -> bool:
         text = self._text
-        while (found := _QUOTE_OR_ESCAPE.search(text, self._at, index)) is not None:
+        while (found := self._marks.search(text, self._at, index)) is not None:
             at = found.start()
             char = text[at]
             if char == "\\":
                 self._at = at + 2
                 continue
+            width = 1
             if not self._quote:
                 if _opens_value(text, at):
-                    self._quote = char
-            elif char == self._quote:
+                    width = 3 if text.startswith(char * 3, at) else 1
+                    self._quote = char * width
+            elif text.startswith(self._quote, at):
+                width = len(self._quote)
                 self._quote = ""
-            self._at = at + 1
+            self._at = at + width
         self._at = max(self._at, index)
         return bool(self._quote)
 
@@ -244,21 +264,16 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
     return candidate, end
 
 
-def _literals(visible: str) -> Iterator[tuple[int, str]]:
-    """Yield direct matches first, then recover shapes split by whitespace."""
-    for start, _, literal in _spans(visible):
-        yield start, literal
-
-
-def _spans(visible: str) -> Iterator[tuple[int, int, str]]:
-    """Start, end and normalized text of each match ``_literals`` yields."""
+def _spans(visible: str, *, template: bool = False) -> Iterator[tuple[int, int, str]]:
+    """Start, end and normalized text of each direct match, then of each shape recovered
+    across whitespace inside a quoted value or one assigned to a credential name."""
     for match in _direct_matches(visible):
         yield match.start(), match.end(), normalize_credential(match.group())
 
     # Both iterators advance in source order. Keep just the next covered span.
     covered = _direct_matches(visible)
     current = next(covered, None)
-    quoted = _QuoteState(visible)
+    quoted = _QuoteState(visible, template=template)
     for prefix in _SPLIT_PREFIX.finditer(visible):
         while current is not None and current.end() <= prefix.start():
             current = next(covered, None)
@@ -407,14 +422,35 @@ _POSSIBLE_PYTHON_JOIN = re.compile(
 )
 
 
-def _python_literal_joins(text: str) -> dict[int, tuple[int, int]]:
-    """Columns bounding the syntax between two plain Python string literals."""
+# Python 3.12 splits an f-string into start, middle and end tokens, and 3.14 a t-string.
+_STRING_STARTS = frozenset(
+    getattr(tokenize, name)
+    for name in ("FSTRING_START", "TSTRING_START")
+    if hasattr(tokenize, name)
+)
+_STRING_ENDS = frozenset(
+    getattr(tokenize, name) for name in ("FSTRING_END", "TSTRING_END") if hasattr(tokenize, name)
+)
+
+
+def _python_literal_joins(text: str) -> tuple[dict[int, tuple[int, int]], frozenset[int]]:
+    """Columns bounding the syntax between two plain Python string literals, and the lines
+    after which one literal continues: a ``'''`` string, whose quotes ``_quote_open_after``
+    does not count."""
     joins: dict[int, tuple[int, int]] = {}
-    if not _POSSIBLE_PYTHON_JOIN.search(text):
-        return joins
+    continued: set[int] = set()
+    if not _POSSIBLE_PYTHON_JOIN.search(text) and "'''" not in text:
+        return joins, frozenset()
     previous: tokenize.TokenInfo | None = None
+    opened: list[int] = []
     try:
         for token in tokenize.generate_tokens(io.StringIO(text, newline=None).readline):
+            if token.type == tokenize.STRING and token.start[0] < token.end[0]:
+                continued.update(range(token.start[0], token.end[0]))
+            elif token.type in _STRING_STARTS:
+                opened.append(token.start[0])
+            elif token.type in _STRING_ENDS and opened:
+                continued.update(range(opened.pop(), token.end[0]))
             if token.type == tokenize.NL or (token.type == tokenize.OP and token.string == "+"):
                 continue
             if (
@@ -433,7 +469,7 @@ def _python_literal_joins(text: str) -> dict[int, tuple[int, int]]:
     except (tokenize.TokenError, SyntaxError):
         # Keep joins proven before a later incomplete statement.
         pass
-    return joins
+    return joins, frozenset(continued)
 
 
 # Code a backtick can sit in without opening a template literal: a comment, a quoted
@@ -493,7 +529,7 @@ def _literal_windows(
     breaks a concatenation before its operator.
     """
     original = [line.removesuffix("\n") for line in io.StringIO(text, newline=None)]
-    joins = _python_literal_joins(text) if python_source else {}
+    joins, continued = _python_literal_joins(text) if python_source else ({}, frozenset())
     lines = original.copy() if joins else original
     # A middle line can participate in both joins. Remove its closing syntax
     # before its opening syntax, so both columns still refer to the source.
@@ -509,6 +545,7 @@ def _literal_windows(
         quote_open = _quote_open_after(original[index], False)
         while index + 1 < len(lines) and (
             index + 1 in joins
+            or index + 1 in continued
             or original[index].rstrip().endswith(("\\", "+"))
             or quote_open
             or (
@@ -560,7 +597,7 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
         leading_plus=suffix in _JS_SUFFIXES,
         adjacent=adjacent,
     ):
-        for start, end, literal in _spans(normalized):
+        for start, end, literal in _spans(normalized, template=suffix in _JS_SUFFIXES):
             if placeholder(literal):
                 continue
             line_no = first_line + bisect_right(boundaries, start)
