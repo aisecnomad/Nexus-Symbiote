@@ -171,21 +171,21 @@ def test_a_token_split_across_lines_is_one_finding(tmp_path: Path, text: str) ->
     assert "app.py:1:" in detail
 
 
-def test_a_token_cut_off_by_the_join_cap_fails_closed(tmp_path: Path) -> None:
-    from nexus_symbiote.literal_credentials import _JOIN_LINES
-
-    lines = ['key = "'] + ["pad"] * (_JOIN_LINES - 2) + ["sk-proj-"]
-    lines.append('a1b2c3d4e5f6g7h8i9j0"')
+@pytest.mark.parametrize("pad", [6, 1_000])
+def test_a_token_across_the_lines_of_a_long_quoted_value_is_found_whole(
+    tmp_path: Path, pad: int
+) -> None:
+    # Six padding lines put the split where windows used to end; the span is read whole.
+    lines = ['key = "', *["pad"] * pad, "sk-proj-", 'a1b2c3d4e5f6g7h8i9j0"']
     (tmp_path / "app.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
     server = _server("app.py")
     failures: list[str] = []
     added = apply_literal_credential_findings(
         AIBOM(components=[server]), tmp_path, failures=failures
     )
-    assert added == 0
-    assert server.risks == []
-    assert any("not collected" in failure for failure in failures)
-    assert "sk-proj-" not in " ".join(failures)
+    assert added == 1 and not failures
+    assert server.risks[0].detail.startswith(f"app.py:{pad + 2}: ")
+    assert "sk-proj-" not in server.risks[0].detail
 
 
 def test_scan_reports_a_skill_literal_without_copying_it(tmp_path: Path) -> None:
@@ -395,21 +395,32 @@ def test_prefix_documentation_does_not_join_words_into_a_token(tmp_path: Path) -
     assert apply_literal_credential_findings(AIBOM(components=[skill]), tmp_path) == 0
 
 
-def test_only_the_final_word_can_cross_the_continuation_boundary() -> None:
-    from nexus_symbiote.literal_credentials import _cut_off_token
+def test_a_prefix_glossary_in_a_long_value_is_not_a_token(tmp_path: Path) -> None:
+    lines = [
+        'description = "Guide',
+        *["Notes."] * 6,
+        "Prefix glossary: ghp_ and sk-proj-",
+        'are examples."',
+    ]
+    assert _failures_and_risks(tmp_path, "guide.py", lines) == ([], 0)
 
-    assert not _cut_off_token("Prefix glossary: ghp_ and sk-proj- are examples.")
-    assert _cut_off_token("Prefix glossary: ghp_ and sk-proj-")
 
+def test_a_span_over_the_bounds_is_read_in_parts_that_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote import literal_credentials as literals
 
-def test_a_long_next_line_is_inspected_as_a_separate_window() -> None:
-    from nexus_symbiote.literal_credentials import _JOIN_CHARS, _literal_windows
-
-    long_line = "a" * _JOIN_CHARS
-    windows = list(_literal_windows('description = "first\n' + long_line))
-    assert [window[0] for window in windows] == [1, 2]
-    assert not windows[0][3]
-    assert windows[1][1] == long_line
+    monkeypatch.setattr(literals, "_JOIN_LINES", 4)
+    monkeypatch.setattr(literals, "_JOIN_OVERLAP", 2)
+    lines = ['description = "Guide', "one", "two", "ghp_", ("A1b2" * 9) + '"']
+    parts = list(literals._literal_windows("\n".join(lines)))
+    # The first part stops at four lines; the next re-reads its last two from line 3.
+    assert [(part[0], part[3]) for part in parts] == [(1, 3), (3, None)]
+    # The token split across the part boundary is read whole, once, at its first line.
+    assert _failures_and_risks(tmp_path, "guide.py", lines)[1] == 1
+    server = _server("guide.py")
+    apply_literal_credential_findings(AIBOM(components=[server]), tmp_path)
+    assert [risk.detail.split(": ")[0] for risk in server.risks] == ["guide.py:4"]
 
 
 @pytest.mark.parametrize(
@@ -424,33 +435,28 @@ def test_a_long_next_line_is_inspected_as_a_separate_window() -> None:
         ("sk-proj-", 20),
     ],
 )
-def test_a_token_body_after_a_window_limit_marks_collection_incomplete(
+def test_a_token_body_on_the_line_after_the_eighth_is_found_whole(
     tmp_path: Path, prefix: str, body_size: int
 ) -> None:
-    from nexus_symbiote.literal_credentials import _JOIN_LINES
-
     body = ("A1B2" * body_size)[:body_size]
-    lines = ['description = "Guide'] + ["Notes."] * (_JOIN_LINES - 2) + [prefix, f'{body}"']
+    lines = ['description = "Guide', *["Notes."] * 6, prefix, f'{body}"']
     (tmp_path / "guide.py").write_text("\n".join(lines))
     server = _server("guide.py")
     failures: list[str] = []
     assert (
         apply_literal_credential_findings(AIBOM(components=[server]), tmp_path, failures=failures)
-        == 0
+        == 1
     )
-    assert len(failures) == 1
-    assert "bounded source window" in failures[0]
-    assert prefix not in failures[0]
+    assert not failures
+    assert server.risks[0].detail.startswith("guide.py:8: ")
+    assert prefix not in server.risks[0].detail
 
 
 @pytest.mark.parametrize("word", ["ghp_", "sk-learn", "hf_hub_download"])
 def test_an_ordinary_docstring_after_a_window_limit_stays_collected(
     tmp_path: Path, word: str
 ) -> None:
-    from nexus_symbiote.literal_credentials import _JOIN_LINES
-
-    lines = ['description = """Guide'] + ["Notes."] * (_JOIN_LINES - 2)
-    lines.extend((word, 'End of guide."""'))
+    lines = ['description = """Guide', *["Notes."] * 6, word, 'End of guide."""']
     (tmp_path / "guide.py").write_text("\n".join(lines))
     server = _server("guide.py")
     failures: list[str] = []
@@ -475,28 +481,24 @@ def test_a_continued_package_list_does_not_fail_the_scan_gate(tmp_path: Path) ->
     assert result.exit_code == 0, result.output
 
 
-def test_a_token_extending_through_an_explicit_join_is_still_incomplete(tmp_path: Path) -> None:
-    from nexus_symbiote.literal_credentials import _JOIN_LINES
-
-    lines = ['description = "Guide'] + ["Notes."] * (_JOIN_LINES - 2)
-    lines.extend((f'{_TOKEN}" +', '"a1b2"'))
+def test_a_token_extending_through_an_explicit_join_is_read_with_what_follows(
+    tmp_path: Path,
+) -> None:
+    lines = ['description = "Guide', *["Notes."] * 6, f'{_TOKEN}" +', '"a1b2"']
     (tmp_path / "guide.py").write_text("\n".join(lines))
     server = _server("guide.py")
     failures: list[str] = []
     assert (
         apply_literal_credential_findings(AIBOM(components=[server]), tmp_path, failures=failures)
-        == 0
+        == 1
     )
-    assert not server.risks
-    assert len(failures) == 1 and "bounded source window" in failures[0]
-    assert _TOKEN not in failures[0]
+    assert not failures and server.risks[0].detail.startswith("guide.py:8: ")
+    assert _TOKEN not in server.risks[0].detail
 
 
 def _cut_guide(*tail: str) -> list[str]:
-    """A quoted value whose eighth line, the last of its first window, is ``tail[0]``."""
-    from nexus_symbiote.literal_credentials import _JOIN_LINES
-
-    return ['description = "Guide', *["Notes."] * (_JOIN_LINES - 2), *tail]
+    """A quoted value whose eighth line, where windows used to be cut, is ``tail[0]``."""
+    return ['description = "Guide', *["Notes."] * 6, *tail]
 
 
 def _failures_and_risks(tmp_path: Path, name: str, lines: list[str]) -> tuple[list[str], int]:
@@ -514,13 +516,12 @@ def test_an_oversized_ordinary_continuation_stays_collected(tmp_path: Path) -> N
     assert _failures_and_risks(tmp_path, "guide.py", lines) == ([], 0)
 
 
-def test_an_oversized_continuation_that_completes_a_token_is_incomplete(tmp_path: Path) -> None:
+def test_an_oversized_continuation_that_completes_a_token_is_found(tmp_path: Path) -> None:
     from nexus_symbiote.literal_credentials import _CANDIDATE_CHARS
 
     body = ("A1B2" * 9)[:36]
     lines = _cut_guide("ghp_", body + " " + "a" * (2 * _CANDIDATE_CHARS) + '"')
-    failures, risks = _failures_and_risks(tmp_path, "guide.py", lines)
-    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+    assert _failures_and_risks(tmp_path, "guide.py", lines) == ([], 1)
 
 
 @pytest.mark.parametrize(
@@ -572,19 +573,18 @@ def test_adjacent_literals_before_a_long_literal_stay_collected(tmp_path: Path, 
 
 
 @pytest.mark.parametrize("gap", [[], ["\\"], ["\\", "\\"]])
-def test_a_token_split_by_a_backslash_at_the_cut_is_incomplete(
+def test_a_token_split_by_a_backslash_after_the_eighth_line_is_found(
     tmp_path: Path, gap: list[str]
 ) -> None:
     # A join-only line after the cut used to hide the second half from the one-line preview.
     lines = _cut_guide(_TOKEN[:20] + "\\", *gap, _TOKEN[20:] + '"')
     failures, risks = _failures_and_risks(tmp_path, "guide.sh", lines)
-    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
-    assert _TOKEN[:20] not in failures[0] and _TOKEN[20:] not in failures[0]
+    assert (failures, risks) == ([], 1)
 
 
 @pytest.mark.parametrize("split", [1, 2, 3, 4, 12, 30])
 @pytest.mark.parametrize("lead", ["", "user_"])
-def test_a_token_split_across_adjacent_literals_at_the_cut_is_incomplete(
+def test_a_token_split_across_adjacent_literals_after_the_eighth_line_is_found(
     tmp_path: Path, split: int, lead: str
 ) -> None:
     # No whole vendor prefix has to sit on the window's side of an explicit join.
@@ -592,8 +592,7 @@ def test_a_token_split_across_adjacent_literals_at_the_cut_is_incomplete(
     parts = [f'    "part {number} "' for number in range(7)]
     lines = ["KEY = (", *parts, f'    "{lead}{token[:split]}"', f'    "{token[split:]}"', ")"]
     failures, risks = _failures_and_risks(tmp_path, "settings.py", lines)
-    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
-    assert token[split:] not in failures[0]
+    assert (failures, risks) == ([], 1)
 
 
 @pytest.mark.parametrize("padding", [" " * 600, "\t" * 600, " " * 300 + "\t" * 300])
@@ -603,7 +602,7 @@ def test_padding_before_the_next_literal_cannot_hide_a_split_token(
     token = "ghp_" + ("A1b2" * 9)
     lines = _cut_guide(f'{token[:20]}" +', f'{padding}"{token[20:]}"')
     failures, risks = _failures_and_risks(tmp_path, "guide.js", lines)
-    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+    assert (failures, risks) == ([], 1)
 
 
 @pytest.mark.parametrize("hidden", ["\u200b" * 600, "\u200b" * 6000, "\ufe0f" * 600])
@@ -614,16 +613,16 @@ def test_hidden_characters_before_the_second_half_cannot_hide_a_split_token(
     parts = [f'    "part {number} "' for number in range(7)]
     lines = ["KEY = (", *parts, f'    "{token[:2]}"', f'    "{hidden}{token[2:]}"', ")"]
     failures, risks = _failures_and_risks(tmp_path, "settings.py", lines)
-    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+    assert (failures, risks) == ([], 1)
 
 
-def test_hidden_characters_cannot_exhaust_the_preview_after_a_cut(tmp_path: Path) -> None:
+def test_hidden_characters_cannot_separate_a_split_token(tmp_path: Path) -> None:
     from nexus_symbiote.literal_credentials import _CANDIDATE_CHARS
 
     padding = "\u200b" * (4 * _CANDIDATE_CHARS)
     lines = _cut_guide("ghp_", padding + ("A1B2" * 9)[:36] + '"')
     failures, risks = _failures_and_risks(tmp_path, "guide.py", lines)
-    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+    assert (failures, risks) == ([], 1)
 
 
 def _split_by_empty_joins(token: str, count: int) -> dict[str, list[str]]:
@@ -650,20 +649,17 @@ def _split_by_empty_joins(token: str, count: int) -> dict[str, list[str]]:
 
 @pytest.mark.parametrize("count", [1, 260, 600])
 @pytest.mark.parametrize("name", ["settings.py", "settings.js", "guide.sh"])
-def test_empty_joins_after_the_cut_cannot_hide_a_split_token(
-    tmp_path: Path, name: str, count: int
-) -> None:
+def test_empty_joins_cannot_hide_a_split_token(tmp_path: Path, name: str, count: int) -> None:
     # Empty literals are visible text before the join patterns remove them, so enough of
     # them used to spend the whole look-ahead and leave nothing to rule the token out.
     token = "ghp_" + ("A1b2" * 9)
     lines = _split_by_empty_joins(token, count)[name]
     failures, risks = _failures_and_risks(tmp_path, name, lines)
-    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
-    assert token[2:] not in failures[0]
+    assert (failures, risks) == ([], 1)
 
 
 @pytest.mark.parametrize("split", [8, 14])
-def test_a_space_before_the_closing_quote_at_the_cut_is_still_incomplete(
+def test_a_space_before_the_closing_quote_after_the_eighth_line_is_joined(
     tmp_path: Path, split: int
 ) -> None:
     token = "sk-proj-" + ("A1b2" * 12)
@@ -673,7 +669,7 @@ def test_a_space_before_the_closing_quote_at_the_cut_is_still_incomplete(
     assert _failures_and_risks(tmp_path, "inside.js", ["const key =", head, tail]) == ([], 1)
     # ... so at the cut the same spelling cannot pass without a finding or a failure.
     failures, risks = _failures_and_risks(tmp_path, "cut.js", ["const key =", *parts, head, tail])
-    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+    assert (failures, risks) == ([], 1)
 
 
 def test_explanatory_words_after_a_short_label_are_not_credentials(tmp_path: Path) -> None:
@@ -697,26 +693,6 @@ def test_alphabetic_word_needs_a_complete_credential_assignment() -> None:
     for name, expected in (("API_KEY", True), ("description", False)):
         value = f'{name} = "example word"'
         assert _ends_assigned_value(value, value.index("example"), value.rindex('"')) is expected
-
-
-@pytest.mark.parametrize("join_tail", ["", '" +', '" \\', "\\"])
-def test_cutoff_includes_explicit_continuation_syntax(join_tail: str) -> None:
-    from nexus_symbiote.literal_credentials import _cut_off_token
-
-    assert _cut_off_token('note = "npm_' + join_tail)
-
-
-def test_an_explicit_join_cannot_bind_a_known_shape_early(monkeypatch: pytest.MonkeyPatch) -> None:
-    import re
-
-    from nexus_symbiote import literal_credentials as literals
-
-    # A symbolic format exercises the binding boundary without credential material.
-    monkeypatch.setattr(literals, "TOKEN_SHAPE", re.compile(r"label_[a-z]+"))
-    monkeypatch.setattr(literals, "holds_token_shape", lambda value: value.startswith("label_"))
-    for value in ["label_example", "label_" + "a" * 300]:
-        assert not literals._cut_off_token('description = "' + value)
-        assert literals._cut_off_token('description = "' + value + '" +')
 
 
 @pytest.mark.parametrize("operator", ["", "+ "])
@@ -774,3 +750,88 @@ def test_mixed_quote_join_does_not_extend_past_the_final_literal(tmp_path: Path)
         == 0
     )
     assert not failures
+
+
+_GHP = "ghp_" + ("A1b2" * 9)
+_JWT = "eyJ" + ("A1b2" * 150) + "." + "eyJ" + ("C3d4" * 15) + "." + ("E5f6" * 11)
+
+
+@pytest.mark.parametrize(
+    ("name", "lines", "line"),
+    [
+        # Each split falls where windows used to be cut, after seven continued lines.
+        (
+            "b.py",
+            [
+                'key = "p1 " \\',
+                *[f'      "p{i} " \\' for i in range(2, 8)],
+                '      "gh" \\',
+                f'      "{_GHP[2:]}"',
+            ],
+            8,
+        ),
+        (
+            "c.ts",
+            ["const t =", *['  "word " +'] * 7, '  "sk-proj-\x0b" +', f'  "{("A1b2" * 12)}";'],
+            9,
+        ),
+        ("d.py", ['DOC = """', *["text"] * 7, "'gh'", f"'{_GHP[2:]}'", '"""'], 9),
+        ("deploy.sh", ["curl \\", *["  -H x \\"] * 6, f"  -H {_JWT[:8]}\\", _JWT[8:]], 8),
+        (
+            "e.py",
+            [
+                "X = (",
+                *['    "word "'] * 7,
+                *[f'    "{_JWT[i : i + 76]}"' for i in range(0, len(_JWT), 76)],
+                ")",
+            ],
+            9,
+        ),
+        (
+            "app.js",
+            [
+                "const t =",
+                *['  "word " +'] * 7,
+                f'  "{_GHP[:2]}" +' + "\x0c" * 514 + f'"{_GHP[2:]}";',
+            ],
+            9,
+        ),
+        (
+            "f.py",
+            [
+                "X = (",
+                *['    "word "'] * 7,
+                '    "gh"',
+                *['    ""'] * 600,
+                f'    "{_GHP[2:]}"',
+                ")",
+            ],
+            9,
+        ),
+    ],
+)
+def test_a_token_split_where_windows_used_to_end_is_found_whole(
+    tmp_path: Path, name: str, lines: list[str], line: int
+) -> None:
+    (tmp_path / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    server = _server(name)
+    failures: list[str] = []
+    added = apply_literal_credential_findings(
+        AIBOM(components=[server]), tmp_path, failures=failures
+    )
+    assert (added, failures) == (1, [])
+    assert server.risks[0].detail.startswith(f"{name}:{line}: ")
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # pip's vendored webencodings/x_user_defined.py holds a table of this shape.
+        ["decoding_table = (", *[f"    '\\x{code:02x}'" for code in range(256)], ")"],
+        ["const input =", *[f'  "{number}\\n" +' for number in range(1, 80)], '  "80\\n";'],
+        ["TABLE = (", *[f'    "{chr(97 + n % 26)}"' for n in range(200)], ")"],
+    ],
+)
+def test_a_long_run_of_short_joined_pieces_is_collected(tmp_path: Path, lines: list[str]) -> None:
+    name = "javascript.js" if lines[0].startswith("const") else "table.py"
+    assert _failures_and_risks(tmp_path, name, lines) == ([], 0)
