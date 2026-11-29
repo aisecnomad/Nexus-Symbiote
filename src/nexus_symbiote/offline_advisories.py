@@ -65,6 +65,12 @@ _UNMATCHED_RANGE_TYPES = frozenset({"GIT"})
 # Steps of evaluating a range, or of filtering its fixes, that cost about what one match does.
 _CHEAP_STEPS = 32
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
+# Record ids come from the bundle and reach terminals and inventories through errors.
+_SHOWN_ID = 64
+
+
+def _shown_id(record_id: str) -> str:
+    return record_id if len(record_id) <= _SHOWN_ID else record_id[: _SHOWN_ID - 1] + "…"
 
 
 def feed_in_input_repository(feed: Path, *input_directories: Path) -> bool:
@@ -269,7 +275,7 @@ def _parse_osv_records(payload: object) -> list[_ParsedAdvisory]:
         affected = item.get("affected", [])
         if not isinstance(affected, list) or not all(isinstance(a, dict) for a in affected):
             raise ValueError(
-                f"Offline advisory DB record {rec_id.strip()} has malformed 'affected'"
+                f"Offline advisory DB record {_shown_id(rec_id.strip())} has malformed 'affected'"
             )
         raw_dated = item.get("modified")
         dated = _parse_feed_date(
@@ -333,7 +339,9 @@ def load_offline_advisory_db(path: Path) -> tuple[list[_ParsedAdvisory], str]:
     for rec in records:
         kept = by_id.setdefault(rec.record_id, rec)
         if replace(kept, dated=None) != replace(rec, dated=None):
-            raise ValueError(f"Offline advisory DB holds two different records {rec.record_id}")
+            raise ValueError(
+                f"Offline advisory DB holds two different records {_shown_id(rec.record_id)}"
+            )
         if rec.dated is not None and (kept.dated is None or rec.dated > kept.dated):
             by_id[rec.record_id] = rec
     return list(by_id.values()), digest
@@ -998,7 +1006,9 @@ def match_offline_advisories(
             return report, provenance
         listed = max(0, min(len(failed), MAX_OFFLINE_ERRORS - len(report.errors)))
         for adv, reason in failed[:listed]:
-            report.errors.append(f"{bom_ref}: offline advisory {adv.record_id}: {reason}")
+            report.errors.append(
+                f"{bom_ref}: offline advisory {_shown_id(adv.record_id)}: {reason}"
+            )
         unlisted_errors += len(failed) - listed
         for adv, fixed, undecided in found:
             hit = matched_by_adv.setdefault(adv.record_id, (adv, [], list(undecided)))

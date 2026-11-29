@@ -51,6 +51,7 @@ _KEPT_FIELDS = (
 )
 _MAX_ALIASES = 16
 _MAX_ERRORS = 16
+_MAX_REASON = 300
 _ADVISORY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}")
 _OSV_URL = "https://osv.dev/vulnerability/"
 _FEED_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -78,12 +79,14 @@ def _finding_severity(matcher_severity: str) -> RiskSeverity:
     return _FINDING_SEVERITY.get(matcher_severity, RiskSeverity.MEDIUM)
 
 
-def _aliases(value: object, identifier: str) -> set[str]:
+def _identifiers(value: object) -> set[str]:
     if not isinstance(value, list):
         return set()
-    return {
-        alias for alias in value if isinstance(alias, str) and _ADVISORY_ID.fullmatch(alias)
-    } - {identifier}
+    return {item for item in value if isinstance(item, str) and _ADVISORY_ID.fullmatch(item)}
+
+
+def _aliases(value: object, identifier: str) -> set[str]:
+    return _identifiers(value) - {identifier}
 
 
 def _entry(advisory: dict[str, Any]) -> dict[str, Any]:
@@ -101,6 +104,9 @@ def _entry(advisory: dict[str, Any]) -> dict[str, Any]:
     }
     for key in _KEPT_FIELDS:
         value = advisory.get(key)
+        if key == "matched_ids":
+            # Record ids come from the bundle, so they are bounded as aliases are.
+            value = sorted(_identifiers(value))[:_MAX_ALIASES]
         if value is not False and value not in (None, "", []):
             kept[key] = value
     return kept
@@ -150,7 +156,10 @@ def attach_offline_advisories(
     except (OSError, RuntimeError):
         return AdvisoryAttachment(["advisories: offline bundle could not be read"])
     except ValueError as exc:
-        return AdvisoryAttachment([f"advisories: offline bundle unusable: {exc}"])
+        reason = str(exc)
+        if len(reason) > _MAX_REASON:
+            reason = reason[: _MAX_REASON - 1] + "…"
+        return AdvisoryAttachment([f"advisories: offline bundle unusable: {reason}"])
     failures = [f"advisories: {error}" for error in report.errors[:_MAX_ERRORS]]
     by_ref = {component.bom_ref: component for component in aibom.components}
     recorded_count = 0

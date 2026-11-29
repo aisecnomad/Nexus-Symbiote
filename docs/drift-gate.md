@@ -106,7 +106,7 @@ Security alerts appear first in text output, followed by notes and component/rel
 | New graph consistency errors (dangling/mistyped refs), `spec_version` mismatch, or unsupported `spec_version` | high |
 | IDE settings guardrail removed or widened (`deny_rule_removed`, `sandbox_egress_widened`, `scope_widened`, `malformed_settings_metadata`) | high |
 
-**Non-alerting changes & notes:** Added scanned surfaces, coverage improvements, different Nexus SymBiote `tool_version`, a different advisory bundle or more packages checked (an info note that names both bundle digests), unchanged regenerated ShadowScan reports, and reordered unmapped ShadowScan entries never alert. **Notes** (printed even with zero changes) highlight shared gaps in both snapshots, shared graph problems, reversed snapshot timestamps, and absolute-vs-relative path mismatches.
+**Non-alerting changes & notes:** Added scanned surfaces, coverage improvements, different Nexus SymBiote `tool_version`, a different advisory bundle or more packages checked (an info note that names both bundle digests; a recorded advisory is compared by whether a receipt records its bundle, not by the bundle's digest), unchanged regenerated ShadowScan reports, and reordered unmapped ShadowScan entries never alert. **Notes** (printed even with zero changes) highlight shared gaps in both snapshots, shared graph problems, reversed snapshot timestamps, and absolute-vs-relative path mismatches.
 
 ## Exit status
 

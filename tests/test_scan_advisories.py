@@ -267,6 +267,103 @@ def test_a_stale_bundle_is_a_collection_failure_with_its_surface_recorded(
     assert any(s.startswith("advisories: offline OSV bundle") for s in claim.surfaces_scanned)
 
 
+def _bundle_failures(tmp_path: Path, records: list[dict[str, object]]) -> tuple[str, list[str]]:
+    """Scan the pillow project against ``records``; return the output and the scan failures."""
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text(json.dumps(records))
+    out = tmp_path / "inventory.json"
+    result = CliRunner().invoke(
+        main,
+        [
+            "scan",
+            str(_project(tmp_path)),
+            "--no-project-policy",
+            "--report-only",
+            "--all-packages",
+            "--advisory-db",
+            str(bundle),
+            "-o",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output[:2000]
+    whole_id_recorded = "X" * 1000 in out.read_text()
+    assert not whole_id_recorded
+    return result.output, _claim(AIBOM.load(out)).scan_failures
+
+
+def _with_id(identifier: str, **fields: object) -> dict[str, object]:
+    return {**_record(identifier, [("pillow", "9.0.1")]), **fields}
+
+
+_UNREADABLE_RANGE = [
+    {"package": {"ecosystem": "PyPI", "name": "pillow"}, "ranges": [{"type": "WEIRD"}]}
+]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"summary": "a second, different copy"}, id="two-different-records"),
+        pytest.param({"affected": "not a list"}, id="malformed-affected"),
+        pytest.param({"affected": _UNREADABLE_RANGE}, id="unreadable-range"),
+    ],
+)
+def test_a_bundle_supplied_record_id_is_clipped_in_scan_failures(
+    tmp_path: Path, fields: dict[str, object]
+) -> None:
+    long_id = "X" * 200_000
+    records = [_with_id(long_id, **fields)]
+    if "summary" in fields:
+        records.append(_with_id(long_id))
+    output, failures = _bundle_failures(tmp_path, records)
+    assert any("X" * 63 + "…" in failure for failure in failures), failures
+    assert all(len(failure) < 400 for failure in failures)
+    assert max(len(line) for line in output.splitlines()) < 400
+
+
+def test_an_ordinary_record_id_is_shown_whole_in_scan_failures(tmp_path: Path) -> None:
+    identifier = "PYSEC-" + "9" * 58
+    _, failures = _bundle_failures(tmp_path, [_with_id(identifier, affected=_UNREADABLE_RANGE)])
+    assert any(f"offline advisory {identifier}: " in failure for failure in failures), failures
+
+
+@pytest.mark.parametrize(
+    "short_ids",
+    [
+        pytest.param([], id="long-id-with-a-cve-alias"),
+        pytest.param(["PYSEC-SHORT"], id="long-id-merged-into-a-short-id"),
+    ],
+)
+def test_a_bundle_supplied_record_id_is_left_out_of_recorded_matched_ids(
+    tmp_path: Path, short_ids: list[str]
+) -> None:
+    identifiers = [*short_ids, "X" * 200_000]
+    records = [_with_id(i, aliases=["CVE-2099-0002"]) for i in identifiers]
+    output, failures = _bundle_failures(tmp_path, records)
+    assert failures == [] and max(len(line) for line in output.splitlines()) < 400
+    bom = AIBOM.load(tmp_path / "inventory.json")
+    (pillow,) = [c for c in bom.components if c.name == "pillow"]
+    (entry,) = pillow.properties["advisories"]
+    assert entry["id"] == "CVE-2099-0002"
+    assert entry.get("matched_ids", []) == short_ids
+    assert entry["aliases"] == short_ids
+
+
+def test_a_long_bundle_error_is_clipped_in_its_scan_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import nexus_symbiote.offline_advisories as offline
+
+    def unusable(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("Y" * 10_000)
+
+    monkeypatch.setattr(offline, "match_offline_advisories", unusable)
+    _, failures = _bundle_failures(tmp_path, [_with_id("PYSEC-1")])
+    (failure,) = failures
+    assert failure.endswith("Y…") and len(failure) < 400, len(failure)
+
+
 def test_an_all_packages_scan_reconciles_against_its_unchanged_checkout(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()

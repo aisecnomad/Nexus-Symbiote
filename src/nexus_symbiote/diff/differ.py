@@ -27,7 +27,12 @@ from nexus_symbiote.core.models import (
     MCPServerComponent,
     check_spec_version,
 )
-from nexus_symbiote.scan_advisories import REGISTRY_PACKAGES, parse_receipt
+from nexus_symbiote.scan_advisories import (
+    ADVISORY_PROPERTY,
+    REGISTRY_PACKAGES,
+    advisory_receipts,
+    parse_receipt,
+)
 from nexus_symbiote.utils.crypto import (
     VERIFIED_SIGNING_STATUSES,
     SigningStatus,
@@ -339,17 +344,53 @@ def _property_texts(properties: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def _property_changes(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]]:
+def _feed_bound(entries: Any, feeds: frozenset[str]) -> Any:
+    """Offline advisory entries with each feed digest replaced by whether a receipt of the
+    same snapshot records it.
+
+    Each entry records the digest of the whole bundle, so any refresh rewrites every entry
+    although the receipt diff already reports the bundle. What the exports depend on is
+    the binding: an entry no receipt records leaves the CycloneDX and VEX exports.
+    """
+    if not isinstance(entries, list):
+        return entries
+    return [
+        {**entry, "db_sha256": entry["db_sha256"] in feeds}
+        if isinstance(entry, dict)
+        and entry.get("source") == "osv-offline"
+        and isinstance(entry.get("db_sha256"), str)
+        else entry
+        for entry in entries
+    ]
+
+
+def _property_changes(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    feeds: tuple[frozenset[str], frozenset[str]],
+) -> list[dict[str, str]]:
     """Name each changed property; changing or removing one that records a digest is high.
 
     Collectors keep companion weight files, custom code, settings files and lockfile
-    integrity as digests in properties, so a swapped file shows only there.
+    integrity as digests in properties, so a swapped file shows only there. ``feeds``
+    holds the advisory bundle digests each snapshot's receipts record.
     """
     before, after = _property_texts(old), _property_texts(new)
     changes: list[tuple[str, str, str]] = []
     for key in before.keys() | after.keys():
         old_text, new_text = before.get(key), after.get(key)
         if old_text == new_text:
+            continue
+        if (
+            key == ADVISORY_PROPERTY
+            and old_text is not None
+            and new_text is not None
+            and _same(
+                _feed_bound(old[key], feeds[0]),
+                _feed_bound(new[key], feeds[1]),
+                ("properties", key),
+            )
+        ):
             continue
         if old_text is None:
             changes.append(("medium", key, "added"))
@@ -562,8 +603,12 @@ class AIBOMDiffer:
             )
             report.components_removed.append(change)
 
+        feeds = (
+            frozenset(advisory_receipts(old).values()),
+            frozenset(advisory_receipts(new).values()),
+        )
         for ref in sorted(old_refs & new_refs):
-            modifications = self._compare_components(old_map[ref], new_map[ref])
+            modifications = self._compare_components(old_map[ref], new_map[ref], feeds)
             if modifications:
                 severity = _max_severity(m.get("severity", "info") for m in modifications)
                 change = ComponentChange(
@@ -585,7 +630,12 @@ class AIBOMDiffer:
         report.has_changes = report.total_changes > 0
         return report
 
-    def _compare_components(self, old: Any, new: Any) -> list[dict[str, str]]:
+    def _compare_components(
+        self,
+        old: Any,
+        new: Any,
+        feeds: tuple[frozenset[str], frozenset[str]],
+    ) -> list[dict[str, str]]:
         modifications: list[dict[str, str]] = []
 
         if isinstance(old, MCPServerComponent) and isinstance(new, MCPServerComponent):
@@ -886,7 +936,7 @@ class AIBOMDiffer:
                 modifications.append(
                     {"detail": "Declared autonomy level changed.", "severity": "high"}
                 )
-            modifications.extend(_property_changes(old_props, new_props))
+            modifications.extend(_property_changes(old_props, new_props, feeds))
             handled.add("properties")
         for key in sorted((old_fields.keys() | new_fields.keys()) - handled):
             old_value = old_fields.get(key)

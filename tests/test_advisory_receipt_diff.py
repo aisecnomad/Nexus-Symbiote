@@ -11,20 +11,34 @@ from click.testing import CliRunner
 from nexus_symbiote.cli import main
 from nexus_symbiote.offline_advisories import load_offline_advisory_db
 
+_MODIFIED = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _record(identifier: str, name: str = "pillow", version: str = "1.0") -> dict[str, object]:
+    return {
+        "id": identifier,
+        "modified": _MODIFIED,
+        "affected": [{"package": {"ecosystem": "PyPI", "name": name}, "versions": [version]}],
+    }
+
+
+def _write_feed(path: Path, records: list[dict[str, object]], indent: int | None = None) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(records, indent=indent), encoding="utf-8")
+    return path
+
 
 def _feed(path: Path, *identifiers: str) -> Path:
-    modified = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    records = [
-        {
-            "id": identifier,
-            "modified": modified,
-            "affected": [{"package": {"ecosystem": "PyPI", "name": "pillow"}, "versions": ["1.0"]}],
-        }
-        for identifier in identifiers
+    return _write_feed(path, [_record(identifier) for identifier in identifiers])
+
+
+def _recorded(inventory: Path) -> list[str]:
+    document = json.loads(inventory.read_text(encoding="utf-8"))
+    return [
+        entry["id"]
+        for component in document["components"]
+        for entry in component.get("properties", {}).get("advisories", [])
     ]
-    path.write_text(json.dumps(records), encoding="utf-8")
-    return path
 
 
 def _scan(project: Path, output: Path, *options: str) -> Path:
@@ -50,11 +64,15 @@ def _project(tmp_path: Path, requirements: str) -> Path:
 
 def test_a_refreshed_feed_is_a_note_that_names_both_digests(tmp_path: Path) -> None:
     project = _project(tmp_path, "langchain==0.3.27\npillow==9.0.0\n")
-    monday = _feed(tmp_path / "monday" / "osv.json", "PYSEC-1")
-    tuesday = _feed(tmp_path / "tuesday" / "osv.json", "PYSEC-1", "PYSEC-2")
+    matched = _record("PYSEC-1", version="9.0.0")
+    monday = _write_feed(tmp_path / "monday" / "osv.json", [matched])
+    tuesday = _write_feed(
+        tmp_path / "tuesday" / "osv.json", [matched, _record("PYSEC-2", "unrelated")]
+    )
     options = ("--all-packages", "--advisory-db")
     old = _scan(project, tmp_path / "old.json", *options, str(monday))
     new = _scan(project, tmp_path / "new.json", *options, str(tuesday))
+    assert _recorded(old) == _recorded(new) == ["PYSEC-1"]
     code, report = _diff(old, new)
     assert code == 0, report
     assert report["security_alerts"] == []
@@ -62,6 +80,60 @@ def test_a_refreshed_feed_is_a_note_that_names_both_digests(tmp_path: Path) -> N
     assert change["severity"] == "info"
     for feed in (monday, tuesday):
         assert load_offline_advisory_db(feed)[1] in change["detail"]
+
+
+def test_the_same_records_serialized_differently_do_not_alert(tmp_path: Path) -> None:
+    project = _project(tmp_path, "pillow==9.0.0\n")
+    records = [_record("PYSEC-1", version="9.0.0")]
+    compact = _write_feed(tmp_path / "compact" / "osv.json", records)
+    indented = _write_feed(tmp_path / "indented" / "osv.json", records, indent=2)
+    assert load_offline_advisory_db(compact)[1] != load_offline_advisory_db(indented)[1]
+    options = ("--all-packages", "--advisory-db")
+    old = _scan(project, tmp_path / "old.json", *options, str(compact))
+    new = _scan(project, tmp_path / "new.json", *options, str(indented))
+    assert _recorded(old) == ["PYSEC-1"]
+    code, report = _diff(old, new)
+    assert code == 0, report
+    assert report["security_alerts"] == []
+
+
+def test_an_advisory_the_refreshed_feed_drops_still_alerts(tmp_path: Path) -> None:
+    project = _project(tmp_path, "pillow==9.0.0\n")
+    unrelated = _record("PYSEC-2", "unrelated")
+    monday = _write_feed(
+        tmp_path / "monday" / "osv.json", [_record("PYSEC-1", version="9.0.0"), unrelated]
+    )
+    tuesday = _write_feed(tmp_path / "tuesday" / "osv.json", [unrelated])
+    options = ("--all-packages", "--advisory-db")
+    old = _scan(project, tmp_path / "old.json", *options, str(monday))
+    new = _scan(project, tmp_path / "new.json", *options, str(tuesday))
+    assert _recorded(old) == ["PYSEC-1"] and _recorded(new) == []
+    code, report = _diff(old, new)
+    assert code == 1, report
+    assert any(
+        "properties.advisories removed" in alert["alert"] and alert["severity"] == "high"
+        for alert in report["security_alerts"]
+    ), report["security_alerts"]
+
+
+def test_an_advisory_no_receipt_records_still_alerts(tmp_path: Path) -> None:
+    # recorded_advisories() exports only entries whose digest a receipt records, so an entry
+    # rebound to another digest silently leaves the CycloneDX and VEX exports.
+    project = _project(tmp_path, "pillow==9.0.0\n")
+    feed = _write_feed(tmp_path / "feed" / "osv.json", [_record("PYSEC-1", version="9.0.0")])
+    options = ("--all-packages", "--advisory-db", str(feed))
+    old = _scan(project, tmp_path / "old.json", *options)
+    new = _scan(project, tmp_path / "new.json", *options)
+    document = json.loads(new.read_text(encoding="utf-8"))
+    for component in document["components"]:
+        for entry in component.get("properties", {}).get("advisories", []):
+            entry["db_sha256"] = "sha256:" + "0" * 64
+    new.write_text(json.dumps(document), encoding="utf-8")
+    code, report = _diff(old, new)
+    assert code == 1, report
+    assert any(
+        "properties.advisories changed" in alert["alert"] for alert in report["security_alerts"]
+    ), report["security_alerts"]
 
 
 def test_an_added_pin_does_not_narrow_advisory_coverage(tmp_path: Path) -> None:
