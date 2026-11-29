@@ -17,7 +17,6 @@ from nexus_symbiote.core.models import (
     ModelComponent,
     RegistryEntryComponent,
 )
-from nexus_symbiote.runtime_bom_drift import RuntimeBOMInputError, collect, render
 from nexus_symbiote.scanners.registry import RegistryScanner
 
 _SHA_A = "a" * 64
@@ -70,7 +69,7 @@ def test_untagged_model_declaration_admits_only_latest(tmp_path):
         components=[_model("llama3:70b"), _model("meta-llama/Llama-3.1-8B:attacker-rev")],
     )
     for gate in ("undeclared", "drift"):
-        result = collect(inv, [hostile], fail_on=gate)
+        result = drift.collect(inv, [hostile], fail_on=gate)
         assert result["gate"]["passed"] is False
         assert _names(result, "undeclared") == [
             "llama3:70b",
@@ -84,7 +83,7 @@ def test_untagged_model_declaration_admits_only_latest(tmp_path):
         components=[_model("llama3:latest"), _model("LLAMA3"), _model("qwen2")],
         name="ordinary.cdx.json",
     )
-    ok = collect(inv, [ordinary], fail_on="drift")
+    ok = drift.collect(inv, [ordinary], fail_on="drift")
     assert ok["gate"]["passed"] is True
     assert _names(ok, "matched") == ["LLAMA3", "llama3:latest", "qwen2"]
 
@@ -153,8 +152,8 @@ def test_ambiguous_endpoint_is_refused_on_both_sides(tmp_path, endpoint):
     )
     inv = _inventory(tmp_path, declared)
     rt = _runtime(tmp_path, services=[{"name": "tools", "endpoints": [endpoint]}])
-    with pytest.raises(RuntimeBOMInputError, match="backslash, space or control"):
-        collect(inv, [rt], fail_on="drift")
+    with pytest.raises(drift.RuntimeBOMInputError, match="backslash, space or control"):
+        drift.collect(inv, [rt], fail_on="drift")
     res = CliRunner().invoke(main, ["k8s-drift", str(inv), str(rt)])
     assert res.exit_code == 1
     assert "backslash, space or control" in res.output
@@ -167,8 +166,8 @@ def test_ambiguous_endpoint_is_refused_on_both_sides(tmp_path, endpoint):
         services=[{"name": "tools", "endpoints": ["https://tools.cluster.local:8443/mcp"]}],
         name="clean.cdx.json",
     )
-    with pytest.raises(RuntimeBOMInputError):
-        collect(hostile_static, [clean])
+    with pytest.raises(drift.RuntimeBOMInputError):
+        drift.collect(hostile_static, [clean])
 
 
 def test_ordinary_endpoints_still_normalize():
@@ -218,8 +217,8 @@ def test_slash_delimited_property_secrets_are_redacted(tmp_path):
     props.append({"name": "k8s.namespace", "value": "training"})
     props.append({"name": "k8s.pod.name", "value": "agent-7f9"})
     rt = _runtime(tmp_path, components=[_model("m1")], metadata={"properties": props})
-    result = collect(inv, [rt])
-    assert _SYNTHETIC_SECRET not in render(result)
+    result = drift.collect(inv, [rt])
+    assert _SYNTHETIC_SECRET not in drift.render(result)
     (row,) = result["reconciliation"]["matched"]
     context = row["cluster_context"]
     assert {context[n] for n in secret_names} == {"***"}
@@ -278,18 +277,18 @@ def test_requirement_hash_pins_gate_runtime_digest(tmp_path):
             entry["hashes"] = [{"alg": "SHA-256", "content": sha}]
         return _runtime(tmp_path, components=[entry], name=name)
 
-    tampered = collect(inv, [runtime_pkg(_SHA_C, "c.cdx.json")])
+    tampered = drift.collect(inv, [runtime_pkg(_SHA_C, "c.cdx.json")])
     assert tampered["gate"]["passed"] is False
     assert [d["drift_reasons"] for d in tampered["reconciliation"]["drifted"]] == [
         ["digest_mismatch"]
     ]
-    unhashed = collect(inv, [runtime_pkg(None, "none.cdx.json")], fail_on="drift")
+    unhashed = drift.collect(inv, [runtime_pkg(None, "none.cdx.json")], fail_on="drift")
     assert [d["drift_reasons"] for d in unhashed["reconciliation"]["drifted"]] == [
         ["digest_unverified"]
     ]
     # Any one of pip's --hash values admits the artifact, as pip does.
     for sha in (_SHA_A, _SHA_B):
-        ok = collect(inv, [runtime_pkg(sha, f"{sha[0]}.cdx.json")], fail_on="drift")
+        ok = drift.collect(inv, [runtime_pkg(sha, f"{sha[0]}.cdx.json")], fail_on="drift")
         assert ok["gate"]["passed"] is True
         assert _names(ok, "matched") == ["openai"]
 
@@ -302,11 +301,11 @@ def test_declared_sha256_property_gates_runtime_digest(tmp_path):
     swapped = _runtime(
         tmp_path, components=[_model("m1", hashes=[{"alg": "SHA-256", "content": _SHA_B}])]
     )
-    result = collect(inv, [swapped])
+    result = drift.collect(inv, [swapped])
     assert result["gate"]["passed"] is False
     assert result["reconciliation"]["drifted"][0]["drift_reasons"] == ["digest_mismatch"]
     bare = _runtime(tmp_path, components=[_model("m1")], name="bare.cdx.json")
-    assert collect(inv, [bare], fail_on="drift")["reconciliation"]["drifted"][0][
+    assert drift.collect(inv, [bare], fail_on="drift")["reconciliation"]["drifted"][0][
         "drift_reasons"
     ] == ["digest_unverified"]
 
@@ -319,8 +318,8 @@ def test_declared_sha256_property_gates_runtime_digest(tmp_path):
             properties={"declared_sha256": _SHA_A},
         ),
     )
-    with pytest.raises(RuntimeBOMInputError, match="digests for one algorithm disagree"):
-        collect(conflicting, [bare])
+    with pytest.raises(drift.RuntimeBOMInputError, match="digests for one algorithm disagree"):
+        drift.collect(conflicting, [bare])
 
 
 # Finding: a version-pinned declaration matched a runtime entry that omits its version.
@@ -341,13 +340,13 @@ def test_missing_runtime_version_is_unverified(tmp_path):
             _model("m2", hashes=[{"alg": "SHA-256", "content": _SHA_A}]),
         ],
     )
-    result = collect(inv, [rt], fail_on="drift")
+    result = drift.collect(inv, [rt], fail_on="drift")
     assert result["gate"]["passed"] is False
     drifted = {d["name"]: d["drift_reasons"] for d in result["reconciliation"]["drifted"]}
     assert drifted == {"openai": ["version_unverified"], "m1": ["version_unverified"]}
     # Bytes matching the declared SHA-256 verify the unreported version.
     assert _names(result, "matched") == ["m2"]
-    assert collect(inv, [rt])["gate"]["passed"] is True
+    assert drift.collect(inv, [rt])["gate"]["passed"] is True
 
 
 def test_model_purl_version_is_the_runtime_version(tmp_path):
@@ -357,7 +356,7 @@ def test_model_purl_version_is_the_runtime_version(tmp_path):
     )
     purl = "pkg:huggingface/meta-llama/Llama-3.1-8B@deadbeef"
     other = _runtime(tmp_path, components=[_model("meta-llama/Llama-3.1-8B", purl=purl)])
-    result = collect(inv, [other], fail_on="drift")
+    result = drift.collect(inv, [other], fail_on="drift")
     assert result["reconciliation"]["drifted"][0]["drift_reasons"] == ["version_mismatch"]
     assert result["reconciliation"]["drifted"][0]["version"] == "deadbeef"
     contradicting = _runtime(
@@ -365,8 +364,8 @@ def test_model_purl_version_is_the_runtime_version(tmp_path):
         components=[_model("meta-llama/Llama-3.1-8B", purl=purl, version="0e9e39f")],
         name="contradicting.cdx.json",
     )
-    with pytest.raises(RuntimeBOMInputError, match="model version and package URL disagree"):
-        collect(inv, [contradicting])
+    with pytest.raises(drift.RuntimeBOMInputError, match="model version and package URL disagree"):
+        drift.collect(inv, [contradicting])
 
 
 # Finding: a sha512 reference bypassed a SHA-256 container pin; a PURL ?tag= contradicted
@@ -385,7 +384,7 @@ def test_container_sha256_pin_is_not_bypassed_by_sha512_reference(tmp_path):
         tmp_path,
         components=[{"type": "container", "name": f"ghcr.io/org/agent-runner@sha512:{'d' * 128}"}],
     )
-    result = collect(inv, [rt], fail_on="drift")
+    result = drift.collect(inv, [rt], fail_on="drift")
     assert result["gate"]["passed"] is False
     assert result["reconciliation"]["drifted"][0]["drift_reasons"] == ["digest_unverified"]
 
@@ -401,8 +400,8 @@ def test_container_sha256_pin_is_not_bypassed_by_sha512_reference(tmp_path):
         ],
         name="tag.cdx.json",
     )
-    with pytest.raises(RuntimeBOMInputError, match="tag and package URL tag disagree"):
-        collect(inv, [conflicting_tag])
+    with pytest.raises(drift.RuntimeBOMInputError, match="tag and package URL tag disagree"):
+        drift.collect(inv, [conflicting_tag])
 
 
 def test_container_digest_match_without_tag_stays_matched(tmp_path):
@@ -425,7 +424,7 @@ def test_container_digest_match_without_tag_stays_matched(tmp_path):
             },
         ],
     )
-    result = collect(inv, [rt], fail_on="drift")
+    result = drift.collect(inv, [rt], fail_on="drift")
     assert result["gate"]["passed"] is True, result["gate"]
     assert len(result["reconciliation"]["matched"]) == 2
 
@@ -451,7 +450,7 @@ def test_equal_pep440_versions_match_and_unequal_still_drift(tmp_path):
             {"type": "library", "name": "openai", "purl": "pkg:npm/openai@4.0.0"},
         ],
     )
-    result = collect(inv, [rt], fail_on="drift")
+    result = drift.collect(inv, [rt], fail_on="drift")
     assert _names(result, "matched") == ["torch"]
     assert [d["drift_reasons"] for d in result["reconciliation"]["drifted"]] == [
         ["version_mismatch"]
@@ -461,7 +460,7 @@ def test_equal_pep440_versions_match_and_unequal_still_drift(tmp_path):
         components=[{"type": "library", "name": "torch", "purl": "pkg:pypi/torch@2.1.1"}],
         name="newer.cdx.json",
     )
-    drifted = collect(inv, [newer], fail_on="drift")["reconciliation"]["drifted"]
+    drifted = drift.collect(inv, [newer], fail_on="drift")["reconciliation"]["drifted"]
     assert [d["drift_reasons"] for d in drifted] == [["version_mismatch"]]
 
 
@@ -482,14 +481,14 @@ def test_runtime_model_identity_folding_onto_ascii_is_refused(tmp_path, extra):
         ModelComponent(bom_ref="model:s", name="strasse"),
     )
     rt = _runtime(tmp_path, components=[{"type": "machine-learning-model", **extra}])
-    with pytest.raises(RuntimeBOMInputError, match="folds onto an ASCII name"):
-        collect(inv, [rt])
+    with pytest.raises(drift.RuntimeBOMInputError, match="folds onto an ASCII name"):
+        drift.collect(inv, [rt])
 
 
 def test_non_ascii_model_name_without_ascii_fold_is_accepted(tmp_path):
     inv = _inventory(tmp_path, ModelComponent(bom_ref="model:q", name="通义-7b"))
     rt = _runtime(tmp_path, components=[_model("通义-7b")])
-    assert _names(collect(inv, [rt], fail_on="drift"), "matched") == ["通义-7b"]
+    assert _names(drift.collect(inv, [rt], fail_on="drift"), "matched") == ["通义-7b"]
 
 
 _SHA512_D = "d" * 128
@@ -529,14 +528,14 @@ def test_sha512_and_sha384_pins_are_compared(tmp_path, declared, reported):
         components=[_model("m1", hashes=[{"alg": a, "content": v} for a, v in declared.items()])],
         name="same.cdx.json",
     )
-    assert _names(collect(inv, [same], fail_on="drift"), "matched") == ["m1"]
+    assert _names(drift.collect(inv, [same], fail_on="drift"), "matched") == ["m1"]
     # A SHA-256 alone cannot verify a SHA-512 or SHA-384 pin.
     other_alg = _runtime(
         tmp_path, components=[_model("m1", hashes=_hashes(SHA_256=_SHA_A))], name="other.cdx.json"
     )
-    unverified = collect(inv, [other_alg], fail_on="drift")
+    unverified = drift.collect(inv, [other_alg], fail_on="drift")
     assert unverified["reconciliation"]["drifted"][0]["drift_reasons"] == ["digest_unverified"]
-    assert collect(inv, [other_alg])["gate"]["passed"] is True
+    assert drift.collect(inv, [other_alg])["gate"]["passed"] is True
 
 
 def test_every_shared_algorithm_must_agree(tmp_path):
@@ -549,14 +548,14 @@ def test_every_shared_algorithm_must_agree(tmp_path):
     mixed = _runtime(
         tmp_path, components=[_model("m1", hashes=_hashes(SHA_256=_SHA_A, SHA_512=_SHA512_E))]
     )
-    result = collect(inv, [mixed])
+    result = drift.collect(inv, [mixed])
     assert result["gate"]["passed"] is False
     assert result["reconciliation"]["drifted"][0]["drift_reasons"] == ["digest_mismatch"]
     # Reporting only one of the declared algorithms, with the declared value, verifies.
     partial = _runtime(
         tmp_path, components=[_model("m1", hashes=_hashes(SHA_512=_SHA512_D))], name="p.cdx.json"
     )
-    assert _names(collect(inv, [partial], fail_on="drift"), "matched") == ["m1"]
+    assert _names(drift.collect(inv, [partial], fail_on="drift"), "matched") == ["m1"]
 
 
 def test_sha512_container_reference_is_compared_with_a_sha512_pin(tmp_path):
@@ -573,7 +572,7 @@ def test_sha512_container_reference_is_compared_with_a_sha512_pin(tmp_path):
         tmp_path,
         components=[{"type": "container", "name": f"ghcr.io/org/agent-runner@sha512:{_SHA512_E}"}],
     )
-    result = collect(inv, [other])
+    result = drift.collect(inv, [other])
     assert result["gate"]["passed"] is False
     assert result["reconciliation"]["drifted"][0]["drift_reasons"] == ["digest_mismatch"]
     same = _runtime(
@@ -581,7 +580,7 @@ def test_sha512_container_reference_is_compared_with_a_sha512_pin(tmp_path):
         components=[{"type": "container", "name": f"ghcr.io/org/agent-runner@sha512:{_SHA512_D}"}],
         name="same.cdx.json",
     )
-    assert len(collect(inv, [same], fail_on="drift")["reconciliation"]["matched"]) == 1
+    assert len(drift.collect(inv, [same], fail_on="drift")["reconciliation"]["matched"]) == 1
 
 
 def test_pip_sha512_hash_pins_are_any_of(tmp_path):
@@ -602,7 +601,9 @@ def test_pip_sha512_hash_pins_are_any_of(tmp_path):
             "purl": "pkg:pypi/openai@1.50.0",
             "hashes": _hashes(SHA_512=value),
         }
-        result = collect(inv, [_runtime(tmp_path, components=[entry], name=name)], fail_on="drift")
+        result = drift.collect(
+            inv, [_runtime(tmp_path, components=[entry], name=name)], fail_on="drift"
+        )
         assert result["gate"]["passed"] is (value != "0" * 128), name
 
 
@@ -612,13 +613,13 @@ def test_conflicting_or_malformed_sha512_reports_are_refused(tmp_path):
         tmp_path,
         components=[_model("m1", hashes=_hashes(SHA_512=_SHA512_D) + _hashes(SHA_512=_SHA512_E))],
     )
-    with pytest.raises(RuntimeBOMInputError, match="digests for one algorithm disagree"):
-        collect(inv, [conflicting])
+    with pytest.raises(drift.RuntimeBOMInputError, match="digests for one algorithm disagree"):
+        drift.collect(inv, [conflicting])
     malformed = _runtime(
         tmp_path, components=[_model("m1", hashes=_hashes(SHA_512="d" * 127))], name="bad.cdx.json"
     )
-    with pytest.raises(RuntimeBOMInputError, match="invalid SHA512 digest"):
-        collect(inv, [malformed])
+    with pytest.raises(drift.RuntimeBOMInputError, match="invalid SHA512 digest"):
+        drift.collect(inv, [malformed])
     # Separate snapshots that report two SHA-512 values for one entry conflict.
     a = _runtime(
         tmp_path, components=[_model("m1", hashes=_hashes(SHA_512=_SHA512_D))], name="a.json"
@@ -626,12 +627,11 @@ def test_conflicting_or_malformed_sha512_reports_are_refused(tmp_path):
     b = _runtime(
         tmp_path, components=[_model("m1", hashes=_hashes(SHA_512=_SHA512_E))], name="b.json"
     )
-    reasons = [d["drift_reasons"] for d in collect(inv, [a, b])["reconciliation"]["drifted"]]
+    reasons = [d["drift_reasons"] for d in drift.collect(inv, [a, b])["reconciliation"]["drifted"]]
     assert reasons == [["conflicting_reported_digests"]] * 2
 
 
 def test_sarif_keeps_findings_that_differ_only_by_sha512(tmp_path):
-    from nexus_symbiote.runtime_bom_drift import sarif_document
 
     inv = _inventory(
         tmp_path, ModelComponent(bom_ref="model:m1", name="m1", hashes={"SHA-512": "1" * 128})
@@ -643,7 +643,7 @@ def test_sarif_keeps_findings_that_differ_only_by_sha512(tmp_path):
             _model("m1", hashes=_hashes(SHA_512=_SHA512_E)),
         ],
     )
-    result = collect(inv, [rt])
+    result = drift.collect(inv, [rt])
     assert len(result["reconciliation"]["drifted"]) == 2
-    sarif = sarif_document(result, "static.aibom.json")
+    sarif = drift.sarif_document(result, "static.aibom.json")
     assert len(sarif["runs"][0]["results"]) == 2
