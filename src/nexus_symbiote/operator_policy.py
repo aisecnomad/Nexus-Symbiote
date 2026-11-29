@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from xml.sax.saxutils import escape as xml_escape
 
 from nexus_symbiote.core.hashing import gate_input_files, open_directory_nofollow, open_regular_file
+from nexus_symbiote.credential_allowlist import credential_allowlist_record
 from nexus_symbiote.policy import (
     MAX_POLICY_YAML_NODES,
     Policy,
@@ -543,6 +544,12 @@ def render_gate_markdown(gate_name: str, document: dict[str, Any]) -> str:
         lines.append("#### Reasons")
         for reason in reasons[:25]:
             lines.append(f"- {inert_markdown_cell(reason)}")
+    # A suppressed finding is not among the reasons, so its record is shown here.
+    record = credential_allowlist_record(document.get("policy_weakened"))
+    if record:
+        lines.append("")
+        lines.append("#### Credential allowlist")
+        lines.extend(f"- {inert_markdown_cell(entry)}" for entry in record)
     return "\n".join(lines) + "\n"
 
 
@@ -558,6 +565,12 @@ def render_gate_junit(gate_name: str, document: dict[str, Any]) -> str:
     if not passed:
         joined = xml_escape("; ".join(reasons[:25]), {'"': "&quot;", "'": "&apos;"})
         body = f'<failure message="{joined}">{joined}</failure>'
+    record = [
+        neutralize(entry) for entry in credential_allowlist_record(document.get("policy_weakened"))
+    ]
+    if record:
+        # The record is output, not a failure: a passing gate still shows what was suppressed.
+        body += f"<system-out>{xml_escape(chr(10).join(record))}</system-out>"
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         f'<testsuite name="nexus-symbiote.{safe_gate}" tests="1" failures="{failures}">'

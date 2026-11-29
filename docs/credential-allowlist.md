@@ -11,7 +11,7 @@ Suppression is a file at the scan root, not a key in `.nexus-symbiote.yaml` (tha
 - `.nexus-symbiote-credential-allowlist.yaml`, or
 - `.nexus-symbiote-credential-allowlist.yml`
 
-A checkout can request credential suppressions. Pass `--accept-project-policy` to apply a reviewed allowlist to `scan`, `validate --project`, and `risk --project`. An operator policy withholds checkout credential suppressions. The MCP collector still redacts recognized literals from output, including reviewed samples.
+A checkout can request credential suppressions. Pass `--accept-project-policy` to apply a reviewed allowlist to `scan`, `validate --project`, and `risk --project`. An operator policy withholds checkout credential suppressions, and so does `baseline`, whose built-in gate a project policy cannot relax. The MCP collector still redacts recognized literals from output, including reviewed samples.
 
 A missing file suppresses nothing. A case variant of either filename, both names at once, a file over 64 KiB, undecodable bytes, or a document that is not the mapping below suppresses nothing and is a collection failure. When an [operator's list](#an-operators-list) replaces the file, such a defect is a warning instead, since the file is not applied. `--no-project-policy` does not load the file.
 
@@ -41,11 +41,11 @@ operator credential allowlist entry 2 (path "deploy/.env"): suppressed 1 env fil
 operator credential allowlist entry 3 (fingerprint): unused
 ```
 
-A glob is quoted, so its text cannot read as another line. A fingerprint is not repeated, and no token appears. A token counts once per file, however often it repeats there. An env store counts once, whatever number of its assignments the entry withheld. An `unused` entry is a candidate for removal.
+A glob is quoted, so its text cannot read as another line. A fingerprint is not repeated, and no token appears. A token counts once however often, and in however many files, it repeats; the file count says how many files held one. An env store counts once, whatever number of its assignments the entry withheld. An `unused` entry is a candidate for removal. When a collector did not run or did not complete, for instance under `scan --scanner model`, the line says `unused in a partial collection` instead.
 
-The counts cover the collection that command ran: `scan` records its own pass, and `validate --project` and `risk --project` record the pass they repeat against the checkout. When a command collects nothing, for instance `validate` under a policy that skips completeness, the record says `not evaluated, nothing was collected` instead of calling an entry unused.
+The counts cover the collection that command ran: `scan` records its own pass, and `validate --project` and `risk --project` record the pass they repeat against the checkout. When a command collects nothing, for instance `validate` under a policy that skips completeness, the record says `not evaluated, nothing was collected` instead of calling an entry unused. A file a collector refuses, such as one with more than 32 shapes or an unterminated value, adds no finding with or without the list, so what the list matched there is not counted.
 
-The record is shown where a person reads the result, not only in JSON: `scan` prints each line to stderr, after a warning that an operator list is applied; the `validate` and `risk` text reports list them, and so do the Action's logs; SARIF output carries them in `runs[0].properties.credentialAllowlist`.
+The record is shown where a person reads the result, not only in JSON: `scan` prints each line to stderr, after a warning that an operator list is applied; the `validate` and `risk` text, Markdown and JUnit reports list them (JUnit in `system-out`, not as a failure), and so do the Action's logs and step summary; SARIF output carries them in `runs[0].properties.credentialAllowlist`. Only the record's own lines are shown: those that start with `operator credential allowlist` or `project credential allowlist`.
 
 ```yaml
 allow:

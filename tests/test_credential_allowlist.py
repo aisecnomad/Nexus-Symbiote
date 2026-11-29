@@ -538,7 +538,8 @@ def test_the_usage_record_counts_without_repeating_a_fingerprint_or_token() -> N
         lines = credential_allowlist_usage("operator")
     entry = "operator credential allowlist entry"
     assert lines == [
-        f"{entry} 1 (fingerprint): suppressed 2 distinct vendor token(s) in 2 file(s)",
+        # One token in two files is one distinct token.
+        f"{entry} 1 (fingerprint): suppressed 1 distinct vendor token(s) in 2 file(s)",
         f'{entry} 2 (path "deploy/.env"): suppressed 1 env file(s)',
         f'{entry} 3 (path "docs/**"): unused',
     ]
@@ -643,3 +644,152 @@ def test_a_glob_cannot_write_a_record_line_of_its_own() -> None:
     ):
         lines = credential_allowlist_usage("project")
     assert lines == [f'project credential allowlist entry 1 (path "{forged}"): unused']
+
+
+@pytest.mark.parametrize("report_format", ["markdown", "junit"])
+def test_markdown_and_junit_gate_reports_show_the_record(
+    tmp_path: Path, report_format: str
+) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    out = tmp_path / "inventory.json"
+    runner = CliRunner()
+    listed = ["--no-project-policy", "--credential-allowlist", str(reviewed)]
+    scan = runner.invoke(main, ["scan", str(project), "--report-only", "-o", str(out), *listed])
+    assert scan.exit_code == 0, scan.output
+    # Markdown escapes the punctuation, so the words are what is compared.
+    used = "operator credential allowlist entry 1"
+    for command in ("validate", "risk"):
+        result = runner.invoke(
+            main,
+            [
+                command,
+                str(out),
+                "--project",
+                str(project),
+                *listed,
+                "--report-format",
+                report_format,
+            ],
+        )
+        assert used in result.stdout and "suppressed 1 distinct" in result.stdout, result.output
+        if report_format == "markdown":
+            assert "#### Credential allowlist" in result.stdout
+        if report_format == "junit":
+            # The record is output: a passing gate still shows it, and it is no failure.
+            assert "<system-out>" in result.stdout and 'failures="0"' in result.stdout
+
+
+def test_only_the_records_own_lines_are_shown_as_the_record() -> None:
+    from nexus_symbiote.credential_allowlist import credential_allowlist_record
+
+    weakened = [
+        # A checkout's exclude path can hold any text, including text shaped like the record.
+        'scan.exclude_paths=project credential allowlist entry 1 (path ".env"): unused',
+        "project credential allowlist",
+        'project credential allowlist entry 1 (path ".env"): suppressed 1 env file(s)',
+    ]
+    assert credential_allowlist_record(weakened) == weakened[1:]
+    assert credential_allowlist_record(None) == []
+
+
+def test_a_file_the_collector_refuses_counts_nothing_as_suppressed(tmp_path: Path) -> None:
+    from nexus_symbiote.credential_allowlist import (
+        CredentialAllowlist,
+        credential_allowlist_usage,
+    )
+    from nexus_symbiote.env_credentials import apply_env_credential_findings
+
+    (tmp_path / "deploy").mkdir()
+    # The quote that never closes makes the reader refuse the whole store.
+    (tmp_path / "deploy" / ".env").write_text('A=1\nB="never closed\n', encoding="utf-8")
+    (tmp_path / "notes.md").write_text("notes\n", encoding="utf-8")
+    notes = PromptComponent(bom_ref="prompt:notes", name="notes", source_path="notes.md")
+    allow = CredentialAllowlist.model_validate(
+        {"allow": [{"path": "deploy/.env", "reason": "Reviewed store."}]}
+    )
+    failures: list[str] = []
+    with bind_credential_allowlist(allow):
+        apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures)
+        lines = credential_allowlist_usage("operator")
+    assert failures and not notes.risks
+    assert lines == ['operator credential allowlist entry 1 (path "deploy/.env"): unused']
+
+
+def test_a_partial_scan_qualifies_an_unused_entry(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    out = tmp_path / "inventory.json"
+    scan = CliRunner().invoke(
+        main,
+        [
+            "scan",
+            str(project),
+            "--report-only",
+            "--no-project-policy",
+            "--scanner",
+            "model",
+            "--credential-allowlist",
+            str(reviewed),
+            "-o",
+            str(out),
+        ],
+    )
+    assert scan.exit_code == 0, scan.output
+    weakened = AIBOM.load(out).metadata.policy_weakened or []
+    assert 'entry 1 (path "CLAUDE.md"): unused in a partial collection' in " ".join(weakened)
+
+
+def test_a_source_file_over_the_shape_limit_counts_nothing_as_suppressed(tmp_path: Path) -> None:
+    from nexus_symbiote.credential_allowlist import (
+        CredentialAllowlist,
+        credential_allowlist_usage,
+    )
+
+    others = [f"ghp_{number:02d}" + "Q7rT2kLm9xVb4nWc8yZd3fGh6jKp1sAe5u" for number in range(33)]
+    (tmp_path / "docs.md").write_text(
+        "\n".join([f"listed {_FAKE}", *(f"other {token}" for token in others)]) + "\n",
+        encoding="utf-8",
+    )
+    docs = PromptComponent(bom_ref="prompt:docs", name="docs", source_path="docs.md")
+    allow = CredentialAllowlist.model_validate(
+        {"allow": [{"fingerprint": _digest(_FAKE), "reason": "Reviewed sample."}]}
+    )
+    failures: list[str] = []
+    with bind_credential_allowlist(allow):
+        apply_literal_credential_findings(AIBOM(components=[docs]), tmp_path, failures=failures)
+        lines = credential_allowlist_usage("operator")
+    assert any("more than 32" in failure for failure in failures) and not docs.risks
+    assert lines == ["operator credential allowlist entry 1 (fingerprint): unused"]
+
+
+def test_baseline_does_not_let_the_checkout_list_relax_its_built_in_gate(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, _ = _project_with_a_documented_sample(tmp_path)
+    # Twelve assignments put the built-in gate's aggregate score over its threshold.
+    (project / "deploy").mkdir()
+    (project / "deploy" / ".env").write_text(
+        "".join(f"SETTING_{number}=value{number}\n" for number in range(12)), encoding="utf-8"
+    )
+    (project / ".nexus-symbiote-credential-allowlist.yaml").write_text(
+        'allow:\n  - path: "deploy/.env"\n    reason: "The checkout vouches for itself."\n',
+        encoding="utf-8",
+    )
+    target = tmp_path / "baseline.json"
+    runner = CliRunner()
+    plain = runner.invoke(main, ["baseline", str(project), "-o", str(target)])
+    assert plain.exit_code != 0 and not target.exists(), plain.output
+    accepted = runner.invoke(
+        main, ["baseline", str(project), "-o", str(target), "--accept-project-policy"]
+    )
+    assert "baseline withholds checkout credential suppressions" in accepted.output
+    assert accepted.exit_code != 0 and not target.exists(), accepted.output

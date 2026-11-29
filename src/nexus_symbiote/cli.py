@@ -267,6 +267,10 @@ def _bind_project_credential_policy(
                     "WARNING: operator policy withholds checkout credential suppressions.", err=True
                 )
                 _LAST_CLAMPED_SETTINGS.set((*_LAST_CLAMPED_SETTINGS.get(), "credential allowlist"))
+            elif _staged_inventory():
+                # baseline re-gates the inventory with the built-in policy, which a project
+                # policy cannot relax; a suppression applied before that gate would.
+                echo_line("WARNING: baseline withholds checkout credential suppressions.", err=True)
             elif allow_weakening:
                 accepted = proposed
                 weakened.append("project credential allowlist")
@@ -282,15 +286,18 @@ def _bind_project_credential_policy(
     return error
 
 
-def _credential_allowlist_record(*, evaluated: bool = True) -> list[str]:
+def _credential_allowlist_record(*, evaluated: bool = True, partial: bool = False) -> list[str]:
     """What the bound allowlist suppressed so far, for the command's record of relaxations.
 
-    ``evaluated`` is false when the command collected nothing from the project.
+    ``evaluated`` is false when the command collected nothing from the project, and
+    ``partial`` true when a collector did not run or did not complete.
     """
     from nexus_symbiote.credential_allowlist import credential_allowlist_usage
 
     source = click.get_current_context().meta.get(_ALLOWLIST_SOURCE)
-    return credential_allowlist_usage(source, evaluated=evaluated) if source else []
+    if not source:
+        return []
+    return credential_allowlist_usage(source, evaluated=evaluated, partial=partial)
 
 
 def _policy_with_source(
@@ -1482,7 +1489,8 @@ def scan(
     )
     if len(scan_failures) > env_failure_count:
         failures_by["env_credentials"] = scan_failures[env_failure_count:]
-    if suppressed := _credential_allowlist_record():
+    partial = any(state != "complete" for state in scanner_status.values())
+    if suppressed := _credential_allowlist_record(partial=partial):
         # A suppressed finding leaves the inventory; this is the record that it existed.
         aibom.metadata.policy_weakened = [*(aibom.metadata.policy_weakened or []), *suppressed]
         for entry in suppressed:

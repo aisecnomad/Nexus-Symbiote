@@ -215,13 +215,11 @@ def credential_allowlist_lines(document: Mapping[str, Any]) -> list[ReportLine]:
 
     A suppressed finding is not in the report, so its record is shown beside it.
     """
-    weakened = document.get("policy_weakened")
-    if not isinstance(weakened, list):
-        return []
+    from nexus_symbiote.credential_allowlist import credential_allowlist_record
+
     return [
         (safe_line("  - ", entry), "yellow")
-        for entry in weakened
-        if isinstance(entry, str) and "credential allowlist" in entry
+        for entry in credential_allowlist_record(document.get("policy_weakened"))
     ]
 
 

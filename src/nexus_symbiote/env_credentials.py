@@ -18,7 +18,11 @@ from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.collection import is_imported
 from nexus_symbiote.core.enums import RiskSeverity
 from nexus_symbiote.core.models import RiskAssessment
-from nexus_symbiote.credential_allowlist import credential_path_suppressed, credential_suppressed
+from nexus_symbiote.credential_allowlist import (
+    credential_path_suppressed,
+    credential_suppressed,
+    staged_credential_usage,
+)
 from nexus_symbiote.literal_credentials import MAX_LITERALS, _commitment, _literals, _visible
 from nexus_symbiote.scanners.base import KnownValues, declared_server_name
 from nexus_symbiote.scanners.mcp_credentials import CredentialScrubber, normalize_credential
@@ -407,9 +411,13 @@ def apply_env_credential_findings(
             # A shell keeps a lone carriage return inside the line; loaders end it there.
             # dash and bash delete NUL bytes before parsing, so one can hide "${" or "\".
             unclear = "\r" in text.replace("\r\n", "") or "\x00" in text
-            findings = _line_findings(
-                rel_path, lines, kind == "template", read_failures, known, unclear=unclear
-            )
+            # A file _line_findings refuses adds no finding, so the list suppressed nothing.
+            with staged_credential_usage() as collected:
+                findings = _line_findings(
+                    rel_path, lines, kind == "template", read_failures, known, unclear=unclear
+                )
+                if findings is not None:
+                    collected()
             if findings:
                 pending.append((component, rel_path, findings))
     # A location or key can contain an assignment from a later file, including an

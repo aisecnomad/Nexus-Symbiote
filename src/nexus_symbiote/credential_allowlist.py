@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from fnmatch import fnmatchcase
@@ -50,6 +50,12 @@ _PATH: ContextVar[str] = ContextVar("ns_credential_allowlist_path", default="")
 _USED: ContextVar[dict[int, set[tuple[str, str]]] | None] = ContextVar(
     "ns_credential_allowlist_used", default=None
 )
+# Matches in a file the collector may still refuse: they count only once it is collected.
+_STAGED: ContextVar[dict[int, set[tuple[str, str]]] | None] = ContextVar(
+    "ns_credential_allowlist_staged", default=None
+)
+# The record's own lines, each written by credential_allowlist_usage.
+_RECORD_PREFIXES = ("operator credential allowlist", "project credential allowlist")
 
 
 class AllowlistError(ValueError):
@@ -217,19 +223,56 @@ def bind_credential_allowlist(allowlist: CredentialAllowlist | None) -> Iterator
 
 
 def _note(index: int, rel_path: str, digest: str) -> None:
-    used = _USED.get()
+    staged = _STAGED.get()
+    used = _USED.get() if staged is None else staged
     if used is not None:
         used.setdefault(index, set()).add((rel_path, digest))
 
 
-def credential_allowlist_usage(source: str, *, evaluated: bool = True) -> list[str]:
+@contextmanager
+def staged_credential_usage() -> Iterator[Callable[[], None]]:
+    """Hold this file's matches until the collector calls the commit it is given.
+
+    A file the collector then refuses, which adds no finding either way, suppressed
+    nothing, so its matches leave no record.
+    """
+    staged: dict[int, set[tuple[str, str]]] = {}
+    committed = False
+
+    def commit() -> None:
+        nonlocal committed
+        committed = True
+
+    token = _STAGED.set(staged)
+    try:
+        yield commit
+    finally:
+        _STAGED.reset(token)
+        used = _USED.get()
+        if committed and used is not None:
+            for index, matched in staged.items():
+                used.setdefault(index, set()).update(matched)
+
+
+def credential_allowlist_record(entries: object) -> list[str]:
+    """The record's lines among ``entries``, a ``policy_weakened`` list, and no other text."""
+    if not isinstance(entries, list):
+        return []
+    return [
+        entry for entry in entries if isinstance(entry, str) and entry.startswith(_RECORD_PREFIXES)
+    ]
+
+
+def credential_allowlist_usage(
+    source: str, *, evaluated: bool = True, partial: bool = False
+) -> list[str]:
     """One line per entry of the bound list: what it suppressed in this run, or that it did not.
 
     A suppressed finding leaves the inventory, so this is its record. An entry is named by
     its position and kind, and a glob is quoted so that it cannot read as another line; a
-    fingerprint is not repeated, and no token or digest appears. A token counts once per
-    file however often it repeats there. ``evaluated`` is false when the command collected
-    nothing, so no entry could be used.
+    fingerprint is not repeated, and no token or digest appears. ``evaluated`` is false when
+    the command collected nothing, so no entry could be used; ``partial`` says that some
+    collectors did not run or failed, so an unused entry may match files they would read.
     """
     allow, used = _ALLOW.get(), _USED.get() or {}
     if allow is None:
@@ -241,14 +284,17 @@ def credential_allowlist_usage(source: str, *, evaluated: bool = True) -> list[s
         kind = "fingerprint" if entry.fingerprint is not None else f"path {json.dumps(entry.path)}"
         matched = used.get(index, set())
         files = len({rel_path for rel_path, digest in matched if digest})
-        tokens = len({pair for pair in matched if pair[1]})
+        tokens = len({digest for _, digest in matched if digest})
         stores = len({rel_path for rel_path, digest in matched if not digest})
         parts = []
         if tokens:
             parts.append(f"{tokens} distinct vendor token(s) in {files} file(s)")
         if stores:
             parts.append(f"{stores} env file(s)")
-        outcome = f"suppressed {' and '.join(parts)}" if parts else "unused"
+        if parts:
+            outcome = f"suppressed {' and '.join(parts)}"
+        else:
+            outcome = "unused in a partial collection" if partial else "unused"
         lines.append(f"{source} credential allowlist entry {index + 1} ({kind}): {outcome}")
     return lines
 

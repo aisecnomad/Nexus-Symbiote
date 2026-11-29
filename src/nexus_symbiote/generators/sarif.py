@@ -192,12 +192,11 @@ class SARIFGenerator(Generator):
         return self._anchor, "anchor"
 
     def generate(self, bom: AIBOM) -> dict[str, Any]:
+        from nexus_symbiote.credential_allowlist import credential_allowlist_record
         from nexus_symbiote.validators.risk import effective_component_risks
 
         prepare(bom)
-        allowlisted = [
-            entry for entry in bom.metadata.policy_weakened or [] if "credential allowlist" in entry
-        ]
+        allowlisted = credential_allowlist_record(bom.metadata.policy_weakened or [])
         by_ref = {component.bom_ref: component for component in bom.components}
         findings: dict[tuple[str, str], dict[str, Any]] = {}
         rules: dict[str, dict[str, Any]] = {}
