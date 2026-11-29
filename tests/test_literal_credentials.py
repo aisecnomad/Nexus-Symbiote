@@ -1113,3 +1113,44 @@ def test_a_token_after_a_whitespace_escape_is_found(tmp_path: Path, name: str, l
     # _OTHER_GHP follows an escape's letter, which is not part of the word after it.
     bound = {risk.detail.split(":")[1] for risk in server.risks}
     assert bound == {"1"} and len(server.risks) == (2 if _GHP in line else 1)
+
+
+_PROSE_NUMBERS = [
+    "Markets covered: ASIA 2021 2022 2023 2024 and EMEA.",
+    "ASIA  3912  4410  5127  2864",
+    "Regions: ASIA FY23 FY24 FY25 FY26 targets.",
+    "Checksum: SK 123fead50246387983ee340507115ef4",
+    "Run: pip install sk-video h5py boto3 s3fs py7zr lz4",
+    "Don't file ASIA 2021 2022 2023 2024 under EMEA.",
+]
+
+
+@pytest.mark.parametrize("line", _PROSE_NUMBERS)
+def test_words_after_a_vendor_word_in_prose_are_not_joined(tmp_path: Path, line: str) -> None:
+    # Whitespace separates words in prose and table cells; only a quoted value or one
+    # assigned to a credential name is read across it.
+    (tmp_path / "AGENTS.md").write_text(line + "\n", encoding="utf-8")
+    skill = PromptComponent(bom_ref="skill:agents", name="agents", source_path="AGENTS.md")
+    failures: list[str] = []
+    apply_literal_credential_findings(AIBOM(components=[skill]), tmp_path, failures=failures)
+    assert (skill.risks, failures) == ([], [])
+
+
+def test_a_table_of_vendor_words_and_numbers_is_not_a_collection_failure(tmp_path: Path) -> None:
+    rows = [f"ASIA  {3000 + i}  {4400 + i}  {5100 + i}  {2800 + i}" for i in range(40)]
+    assert _failures_and_risks(tmp_path, "AGENTS.md", rows) == ([], 0)
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("notes.md", "Key: AKIA 2RTX 4512 QW9Z 7HKP"),
+        ("deploy.md", "AWS_ACCESS_KEY_ID: AKIA2RTX 4512QW9Z7HKP"),
+        ("app.py", 'TWILIO_KEY = "SKa1b2c3d4 12345678 e5f6a7b8 c9d0e1f2"'),
+        ("app.py", f'T = "{_GHP[:20]} {_GHP[20:]}"'),
+    ],
+)
+def test_a_token_split_inside_a_value_is_still_recovered(
+    tmp_path: Path, name: str, line: str
+) -> None:
+    assert _finding_lines(tmp_path, name, [line]) == [1]
