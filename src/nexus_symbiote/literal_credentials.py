@@ -105,9 +105,13 @@ _TOKEN_WORD = re.compile(r"[\w-]++(?:[.=][\w-]++)*+=*+")
 # NAME:, NAME :=, NAME ?=, NAME += or NAME =>, the name quoted or not ("KEY": <value>); or
 # a Dockerfile's legacy "ENV NAME <value>", indented or not.
 _REVERSED_ASSIGNMENT = re.compile(
-    # The schemes utils/secrets.py reads after an Authorization header, JWT and OAuth.
-    r"(?:\s+(?i:reraeb|nekot|cisab|tob|yekipa|yek-ipa|swss|knulps|yekeineg|tsegid|twj"
-    r"|htuao|yek))?\s*(?:=[:?+]?|>=|:)\s*[\"']?([A-Za-z_0-9.-]+)"
+    # The value's own opening quote may come first (NAME = "<value>", Authorization:
+    # "Bearer <value>"), so a quoted assigned value does not depend on the quote state,
+    # which a comment, an apostrophe or a Windows path ending in a backslash can turn off.
+    # The schemes are those utils/secrets.py reads after an Authorization header, JWT and
+    # OAuth.
+    r"(?:[\"'`]|\s+(?i:reraeb|nekot|cisab|tob|yekipa|yek-ipa|swss|knulps|yekeineg|tsegid"
+    r"|twj|htuao|yek)[\"'`]?)?\s*(?:=[:?+]?|>=|:)\s*[\"']?([A-Za-z_0-9.-]+)"
     # An indented or ONBUILD instruction is still one.
     r"|[ \t]+([A-Za-z_0-9.-]+)[ \t]+(?i:vne)(?:[ \t]+(?i:dliubno))?[ \t]*(?![^\n])"
 )
@@ -178,7 +182,7 @@ def _assigned_to_credential(
         env_at = start - assignment.end()
         if not docker or (env_at > 0 and visible[env_at - 1] != "\n"):
             return False
-    elif not quoted and ">=" in assignment.group():
+    elif not quoted and assignment.group()[:1] not in "\"'`" and ">=" in assignment.group():
         # NAME => is a hash entry only before a quoted value; unquoted it is an arrow.
         return False
     name = (assignment[1] or assignment[2])[::-1]
@@ -188,7 +192,9 @@ def _assigned_to_credential(
         name = name.replace("-", ".").rpartition(".")[2]
         if not name or name[0].isdigit():
             return False
-    if credential_name(name):
+    # A dotted or hyphenated path names a credential by its last word too
+    # (pub.github.token): a public word earlier in the path does not make it public.
+    if credential_name(name) or credential_name(re.split(r"[.-]", name)[-1]):
         return True
     if name[-2:].lower() != "id":
         return False
@@ -203,7 +209,7 @@ def _assigned_to_credential(
 
 def _ends_assigned_value(visible: str, start: int, end: int, *, docker: bool = False) -> bool:
     """Whether this final word closes a quoted value assigned to a credential name."""
-    if not start or end >= len(visible) or visible[end] not in ("'", '"'):
+    if not start or end >= len(visible) or visible[end] not in ("'", '"', "`"):
         return False
     if visible[start - 1] != visible[end]:
         return False
@@ -214,6 +220,14 @@ def _ends_assigned_value(visible: str, start: int, end: int, *, docker: bool = F
     return _assigned_to_credential(visible, opening, docker=docker, quoted=True, closing=True)
 
 
+def _hash_rocket(text: str, index: int) -> bool:
+    """Whether ``=>`` before ``index`` ends a hash key (token=>, "token"=>, x[0]=>): a
+    quote after ``=>`` that follows other punctuation, such as inline code `=>"`, is text."""
+    if text[max(0, index - 2) : index] != "=>":
+        return False
+    return index < 3 or text[index - 3].isalnum() or text[index - 3] in "_'\")]} \t"
+
+
 def _opens_value(text: str, index: int) -> bool:
     """Whether the quote at ``index`` starts a word, or follows a string prefix or a
     one-letter option that does (``f"``, ``-H"``): a quote inside a word (``don't``,
@@ -221,7 +235,7 @@ def _opens_value(text: str, index: int) -> bool:
     if index == 0 or text[index - 1].isspace() or text[index - 1] in "=:([{,":
         return True
     # A hash rocket maps a key to the value after it (token=>"...").
-    if text[max(0, index - 2) : index] == "=>":
+    if _hash_rocket(text, index):
         return True
     return _GLUED_OPENER.search(text, max(0, index - 3), index) is not None
 
@@ -291,6 +305,31 @@ def _alphabetic_word(word: str) -> bool:
     return word.replace("-", "").isalpha()
 
 
+def _ordinary_body(word: str) -> bool:
+    """A lower-case word of three or more letters: a random body starts that way about
+    once in 13 (26/62 cubed), a package or role name after a vendor prefix nearly always."""
+    letters = word.replace("-", "")
+    return len(letters) >= 3 and letters.isascii() and letters.isalpha() and letters.islower()
+
+
+# An Authorization scheme right before a value names it a credential (Bearer <value>).
+_AFTER_SCHEME = re.compile(
+    r"(?<![\w-])(?i:bearer|token|basic|bot|apikey|api-key|ssws|splunk|geniekey|digest|jwt|oauth)"
+    r"[ \t]+\Z"
+)
+
+
+def _value_assigned(visible: str, start: int, *, docker: bool = False) -> bool:
+    """Whether the value starting at ``start``, or the quoted value it opens, is assigned
+    to a credential name or follows an Authorization scheme."""
+    if _AFTER_SCHEME.search(visible, max(0, start - 16), start):
+        return True
+    opening = start
+    while opening and visible[opening - 1] in "\"'`":
+        opening -= 1
+    return _assigned_to_credential(visible, opening, docker=docker, quoted=opening < start)
+
+
 def _split_candidate(
     visible: str, prefix: re.Match[str], *, docker: bool = False
 ) -> tuple[str, int]:
@@ -308,6 +347,15 @@ def _split_candidate(
     if ("=" in candidate and not allows_equals) or candidate.count(".") > max_dots:
         # The first word already holds what no shape after this prefix can.
         return candidate, end
+    # A prefix glued to a lower-case word names a package or a role (sk-video,
+    # pypi-attestations, xoxb-bot), not the start of a random body: the words after it in
+    # a prompt or an install line are more names. A value assigned to a credential name is
+    # still read whole, and so is a split inside the vendor's own prefix (sk-pro j-...).
+    named = (
+        word is not None
+        and _ordinary_body(word.group())
+        and not _value_assigned(visible, prefix.start(), docker=docker)
+    )
     pieces = 1
     crossed = False
     while (
@@ -343,6 +391,11 @@ def _split_candidate(
             # An ordinary word is insufficient evidence outside a complete assigned value.
             # Explicit backslash and string joins were already resolved by the caller.
             break
+        if named:
+            longer = _SPLIT_PREFIX.match(candidate + word.group())
+            if longer is None or longer.end() <= len(candidate):
+                break
+            named = False
         candidate += word.group()
         end = word.end()
         pieces += 1
@@ -453,7 +506,7 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
         last -= 1
     if last == 0 or line[last - 1].isspace() or line[last - 1] in "=:([{,":
         return True
-    if line[max(0, last - 2) : last] == "=>":
+    if _hash_rocket(line, last):
         return True
     # After a string prefix only a triple quote, or a raw string (r", R"() that ends the
     # line, spans lines, as in Python, Rust and C++; a one-letter option may.
@@ -520,6 +573,10 @@ _PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[rbuft]{0,2})(?P<quote>"{3}|'{3}|"|')"
 
 
 # Python 3.12 splits an f-string into start, middle and end tokens, and 3.14 a t-string.
+# NUL and the control characters other than tab, line feed, form feed and carriage
+# return stop Python 3.12+'s tokenizer, NUL anywhere in the file before the first token.
+# A space of the same width keeps every column, and no string's extent depends on them.
+_TOKENIZE_MASK = dict.fromkeys((*range(0, 9), 11, *range(14, 32), 127), " ")
 _STRING_STARTS = frozenset(
     getattr(tokenize, name)
     for name in ("FSTRING_START", "TSTRING_START")
@@ -554,7 +611,8 @@ def _python_literal_joins(
     opened: list[int] = []
     read = 0
     try:
-        for token in tokenize.generate_tokens(io.StringIO(text, newline=None).readline):
+        masked = text.translate(_TOKENIZE_MASK)
+        for token in tokenize.generate_tokens(io.StringIO(masked, newline=None).readline):
             if token.type == tokenize.ENDMARKER:
                 # Every line: more than any count of them.
                 read = len(text) + 1
@@ -564,7 +622,9 @@ def _python_literal_joins(
                 # Python 3.11 reports an unterminated string here and reads on; past it the
                 # tokens no longer say where strings are, as 3.12 and later raise instead.
                 break
-            if token.type == tokenize.NL or (token.type == tokenize.OP and token.string == "+"):
+            if token.type in (tokenize.NL, tokenize.COMMENT) or (
+                token.type == tokenize.OP and token.string == "+"
+            ):
                 continue
             opening = closing = 0
             if token.type == tokenize.STRING:
@@ -585,9 +645,13 @@ def _python_literal_joins(
                 left, right = column - length, token.start[1] + opening
                 if token.start[0] == line:
                     cuts.setdefault(line - 1, []).append((left, right))
-                elif token.start[0] == line + 1:
+                else:
+                    # Blank and comment lines between the two literals are dropped whole.
                     cuts.setdefault(line - 1, []).append((left, None))
-                    cuts.setdefault(line, []).append((0, right))
+                    for between in range(line, token.start[0] - 1):
+                        cuts.setdefault(between, []).append((0, None))
+                        joined.add(between)
+                    cuts.setdefault(token.start[0] - 1, []).append((0, right))
                     joined.add(line - 1)
             previous = (token.end[0], token.end[1], closing) if closing else None
     except (tokenize.TokenError, SyntaxError):
@@ -631,7 +695,7 @@ _JS_REGEX_START = (
 # expression. A string ends at a line break no backslash escapes, closed or not, and its
 # closing quote is captured; a regular expression ends at its line's end at the latest.
 _JS_CODE = re.compile(
-    r"""//|/\*|`"""
+    r"""//|(?<![\w*])/\*|`"""
     r"""|'(?:[^'\\\n]|\\[\s\S]?)*+(?P<single>')?|"(?:[^"\\\n]|\\[\s\S]?)*+(?P<double>")?"""
     r"|" + _JS_REGEX_START + r"(?:[^/\\\[\n]|\\.?|\[(?:[^\]\\\n]|\\.?)*+\]?)*+/?"
 )
@@ -728,6 +792,19 @@ def _js_line_states(original: list[str]) -> list[_JsState]:
     return states
 
 
+def _cut_line(line: str, spans: list[tuple[int, int | None]]) -> str:
+    """``line`` without the columns of each span, to the end of the line where a span
+    has no end. The kept text is joined once: a line holding one literal after another
+    has a span per join, and cutting them one at a time would copy the line each time."""
+    kept: list[str] = []
+    position = 0
+    for left, right in sorted(spans, key=lambda span: span[0]):
+        kept.append(line[position:left])
+        position = len(line) if right is None else max(position, right)
+    kept.append(line[position:])
+    return "".join(kept)
+
+
 def _literal_windows(
     text: str,
     *,
@@ -751,9 +828,7 @@ def _literal_windows(
     # Cut each line right to left, so every column still refers to the source; a line a
     # join continues ends in a backslash, which the window then joins like any other.
     for at, spans in cuts.items():
-        line = lines[at]
-        for left, right in sorted(spans, key=lambda span: span[0], reverse=True):
-            line = line[:left] + ("" if right is None else line[right:])
+        line = _cut_line(lines[at], spans)
         lines[at] = line + "\\" if at in joined else line
     # A "+" at the start of a line that starts inside a template literal is text, such as
     # a diff hunk, not a concatenation broken before its operator. Commented-out code
