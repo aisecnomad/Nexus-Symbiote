@@ -915,6 +915,14 @@ def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warn
                 },
                 True,
             ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "\ufdfa" * 16_000,
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
         )
     ):
         gw_dir = tmp_path / f"gw_{idx}"
@@ -972,3 +980,20 @@ def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warn
         )
         == "executed:search_docs"
     )
+
+    # NFKC expansion bomb in tool output flags fail-closed instead of raising ValueError.
+    nfkc_out = sanitize_tool_output("\ufdfa" * 20_000)
+    assert nfkc_out.flagged is True
+    assert nfkc_out.poisoning_hits[0].rule_id == "TP-LIMIT-001"
+
+    # CLI keyless verify-receipts surfaces authenticated=False and warnings in JSON output.
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main as cli_main
+
+    cli_res = CliRunner().invoke(cli_main, ["runtime", "verify-receipts", str(log)])
+    assert cli_res.exit_code == 0, cli_res.output
+    cli_payload = json.loads(cli_res.output)
+    assert cli_payload["verified"] is True
+    assert cli_payload["authenticated"] is False
+    assert cli_payload["warnings"]

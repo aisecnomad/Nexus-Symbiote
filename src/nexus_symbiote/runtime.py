@@ -1665,9 +1665,13 @@ def _descriptor_is_poisoned(definition: Mapping[str, Any]) -> bool:
         for risk in definition_text_risks(cleaned_strings, "served-tool", include_name=True)
     ):
         return True
-    return any(
-        scan_text_block(text, surface="served-tool", is_tool_surface=True) for text in raw_strings
-    )
+    try:
+        return any(
+            scan_text_block(text, surface="served-tool", is_tool_surface=True)
+            for text in raw_strings
+        )
+    except (ValueError, RecursionError):
+        return True
 
 
 class ReferenceGateway(Generic[T]):

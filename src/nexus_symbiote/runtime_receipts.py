@@ -26,6 +26,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import Field
 
+from nexus_symbiote.core.enums import RiskSeverity
 from nexus_symbiote.core.hashing import (
     descriptor_binding,
     open_directory_nofollow,
@@ -43,7 +44,11 @@ from nexus_symbiote.runtime import (
     key_id,
     strict_json,
 )
-from nexus_symbiote.text_poisoning import TextPoisoningHit, scan_text_block
+from nexus_symbiote.text_poisoning import (
+    CATEGORY_TOOL_POISONING,
+    TextPoisoningHit,
+    scan_text_block,
+)
 from nexus_symbiote.utils.secrets import redact_text
 
 RECEIPT_SCHEMA_VERSION: Literal["nexus-symbiote/runtime-receipt/v1"] = (
@@ -539,7 +544,19 @@ def verify_receipt_chain(
 def sanitize_tool_output(text: str, *, source_name: str = "tool-output") -> ToolOutputScanResult:
     """Redact credential patterns and flag indirect prompt injection in tool output text."""
     sanitized = redact_text(text)
-    hits = tuple(scan_text_block(text, surface=source_name, is_tool_surface=True))
+    try:
+        hits = tuple(scan_text_block(text, surface=source_name, is_tool_surface=True))
+    except (ValueError, RecursionError):
+        hits = (
+            TextPoisoningHit(
+                rule_id="TP-LIMIT-001",
+                category=CATEGORY_TOOL_POISONING,
+                severity=RiskSeverity.HIGH,
+                byte_offset=0,
+                surface=source_name,
+                summary="lexical normalization or nesting limit exceeded",
+            ),
+        )
     return ToolOutputScanResult(
         sanitized_text=sanitized,
         redacted=sanitized != text,

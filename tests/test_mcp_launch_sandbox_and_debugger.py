@@ -179,6 +179,36 @@ def test_wrapped_and_script_argument_node_boundaries_do_not_clear_or_fabricate_f
     assert "debugger_enabled" not in npx_arg.context
     assert npx_arg.embedded_node_runtime is False
 
+    # Standalone binary launches never treat positional `"node"` or `*.js` paths as Node runtimes.
+    for cmd, args in (
+        ("mcp-server-sqlite", ["node", "--inspect=0.0.0.0:9229"]),
+        ("my-mcp-binary", ["--port", "8080", "node"]),
+        ("mcp-server-sqlite", ["./locks/node.js"]),
+        ("python3", ["-u", "node", "--inspect=0.0.0.0:9229"]),
+        ("npm", ["run", "exec", "--", "node", "--inspect=0.0.0.0:9229"]),
+        ("bun", ["run", "--watch", "server.ts", "node", "--inspect=0.0.0.0:9229"]),
+    ):
+        non_node = analyze(cmd, args)
+        assert "debugger_enabled" not in non_node.context, (cmd, args)
+        assert non_node.embedded_node_runtime is False, (cmd, args)
+        if cmd not in {"npm", "bun"}:
+            assert node_tls_disabled(non_node, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+    # Bundled/numeric/lockfile/assignment command wrappers still inspect the wrapped Node binary.
+    for cmd, args in (
+        ("nice", ["-10", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("nice", ["-n5", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("stdbuf", ["-oL", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("sudo", ["-u", "node", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("sudo", ["-n", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("flock", ["./locks/node.js", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+    ):
+        wrapped = analyze(cmd, args)
+        assert wrapped.context.get("debugger_enabled") == 1, (cmd, args)
+        assert wrapped.embedded_node_runtime is True, (cmd, args)
+    cross_tls = analyze("cross-env", ["NODE_TLS_REJECT_UNAUTHORIZED=0", "node", "./server.js"])
+    assert cross_tls.context.get("tls_verification_disabled") == 1
+
 
 @pytest.mark.parametrize("option", ["--inspect", "--inspect-port=9230"])
 def test_direct_ts_node_refuses_node_inspector_args(option: str) -> None:

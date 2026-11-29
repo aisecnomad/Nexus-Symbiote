@@ -284,10 +284,13 @@ _KERAS_DANGEROUS_CALLABLES = frozenset(
         ("joblib", "load"),
         ("keras.src.utils.file_utils", "get_file"),
         ("keras.utils", "get_file"),
+        ("keras.utils.data_utils", "get_file"),
         ("pandas", "read_pickle"),
         ("pandas.io.pickle", "read_pickle"),
         ("profile", "run"),
         ("profile", "runctx"),
+        ("tensorflow.keras.utils", "get_file"),
+        ("tf_keras.utils", "get_file"),
         ("torch", "load"),
         ("torch.hub", "load"),
     }
@@ -1350,11 +1353,18 @@ def _keras_config_has_code(document: object, *, required: bool) -> bool | None:
                     return True
                 if class_name in _KERAS_OP_LAMBDA_CLASSES:
                     function = cfg.get("function") if isinstance(cfg, dict) else None
-                    if (
-                        isinstance(function, str)
-                        and function.split(".", 1)[0] in _KERAS_DANGEROUS_MODULES
-                    ):
-                        return True
+                    if isinstance(function, str):
+                        norm_fn = function.strip()
+                        fn_root = norm_fn.split(".", 1)[0].lower()
+                        fn_pair = (
+                            (norm_fn.rsplit(".", 1)[0].lower(), norm_fn.rsplit(".", 1)[1])
+                            if "." in norm_fn
+                            else None
+                        )
+                        if fn_root in _KERAS_DANGEROUS_MODULES or (
+                            fn_pair is not None and fn_pair in _KERAS_DANGEROUS_CALLABLES
+                        ):
+                            return True
                     if (
                         not isinstance(module, str)
                         or not (

@@ -87,6 +87,16 @@ _NODE_DEBUGGER_NEGATIONS = {option.replace("--", "--no-", 1): option for option 
 _NODE_DEBUG_PORTS = frozenset({"--inspect-port", "--debug-port"})
 _WRAPPER_PREFIX_WORDS = frozenset({"exec", "run"})
 _WRAPPER_DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?", re.ASCII)
+_COMMAND_WRAPPERS = _set(
+    "nice timeout gtimeout sudo doas stdbuf gstdbuf ionice chrt taskset setsid"
+    " time flock caffeinate arch setpriv runuser cross-env dotenv direnv unbuffer"
+)
+_WRAPPER_NOARG_FLAGS = _set(
+    "-n -v -x -E -H -P --verbose --foreground --preserve-status --nonblock --nb"
+    " --exclusive --shared --close --no-fork --preserve-env --non-interactive"
+    " --reset-timestamp --set-home --watch --hot --bun --smol --silent --if-present"
+)
+_WRAPPER_BUNDLED_PREFIXES = ("-n", "-i", "-o", "-e", "-k", "-s", "-u", "-g", "-c", "-p")
 # Node options that take a value as the next word (node --help); the value is never the script.
 _NODE_VALUES = _NODE_PRELOAD | _set(
     "--allow-fs-read --allow-fs-write --build-snapshot-config -C --conditions --cpu-prof-dir"
@@ -1579,7 +1589,11 @@ def _inline(family: str, launch: Launch | None) -> str:
 
 
 def _embedded_reason(
-    words: list[str], stop: int | None = None, launch: Launch | None = None
+    words: list[str],
+    stop: int | None = None,
+    launch: Launch | None = None,
+    *,
+    wrapper: str | None = None,
 ) -> str | None:
     """A package runner, shell, wrapper or inline interpreter code that a word starts.
 
@@ -1595,17 +1609,25 @@ def _embedded_reason(
     characters = sum(len(word) for word in words)
     budget = [4 * total + characters // 16 + 256]
     try:
-        return _scan_words(words, len(words) if stop is None else stop, budget, launch=launch)
+        return _scan_words(
+            words, len(words) if stop is None else stop, budget, launch=launch, wrapper=wrapper
+        )
     except _ScanLimitError:
         return "arguments exceed the launcher scan limit"
 
 
 def _scan_words(
-    words: list[str], stop: int, budget: list[int], *, launch: Launch | None = None
+    words: list[str],
+    stop: int,
+    budget: list[int],
+    *,
+    launch: Launch | None = None,
+    wrapper: str | None = None,
 ) -> str | None:
     walks: _Walks = {}
     accept_runtime = launch is not None
     after_option = False
+    skip_operands = 1 if wrapper == "flock" else 0
     for index in range(min(stop, len(words))):
         raw_word = words[index]
         word = raw_word
@@ -1614,7 +1636,13 @@ def _scan_words(
             after_option = False
             continue
         if word.startswith("-"):
-            after_option = "=" not in word
+            has_inline_val = (
+                "=" in word
+                or word[1:].isdigit()
+                or word in _WRAPPER_NOARG_FLAGS
+                or (len(word) > 2 and word[:2] in _WRAPPER_BUNDLED_PREFIXES)
+            )
+            after_option = not has_inline_val
             _, equals, word = word.partition("=")
             if not equals:
                 continue
@@ -1622,7 +1650,12 @@ def _scan_words(
             return "arguments contain shell syntax that can start a program"
         pass_launch = (
             launch
-            if (accept_runtime and not after_option and not raw_word.startswith("-"))
+            if (
+                accept_runtime
+                and not after_option
+                and skip_operands == 0
+                and not raw_word.startswith("-")
+            )
             else None
         )
         if any(char.isspace() for char in word):
@@ -1654,8 +1687,21 @@ def _scan_words(
             if reason is not None:
                 return reason
         if accept_runtime and not raw_word.startswith("-"):
+            norm_word = normalize_command(word)
             if after_option:
                 after_option = False
+            elif skip_operands > 0:
+                skip_operands -= 1
+            elif _ASSIGNMENT.match(word):
+                if wrapper == "cross-env" and launch is not None:
+                    key, _, val = word.partition("=")
+                    if key == "NODE_TLS_REJECT_UNAUTHORIZED":
+                        launch.node_tls_override = val
+                wrapper = wrapper or "cross-env"
+            elif norm_word in _COMMAND_WRAPPERS:
+                wrapper = norm_word
+                if norm_word == "flock":
+                    skip_operands = 1
             elif word not in _WRAPPER_PREFIX_WORDS and _WRAPPER_DURATION.fullmatch(word) is None:
                 # Once the wrapped program or script begins, trailing arguments belong to it.
                 accept_runtime = False
@@ -1684,6 +1730,7 @@ def _starts_code(
     launch: Launch | None = None,
 ) -> str | None:
     """What ``word`` followed by ``words[start:]`` starts, if it names a program that may."""
+    direct_family = _interpreter_family(normalize_command(word))
     for name in _program_names(word, budget):
         if name in {"node", "ts-node", "python"} or name in _INLINE_FLAGS:
             embedded_launch = (
@@ -1691,6 +1738,7 @@ def _starts_code(
                 if (
                     launch is not None
                     and name in {"node", "ts-node"}
+                    and direct_family in {"node", "ts-node"}
                     and (
                         launch.executable is None or _interpreter_family(launch.executable) is None
                     )
@@ -2124,7 +2172,12 @@ def _program_reason(name: str, rest: list[str], launch: Launch) -> str | None:
         reason = _interpreter_reason(family, rest, launch)
         if reason is not None:
             return reason
-    return _embedded_reason(rest, launch=launch)
+    is_wrapper = family is None and name in _COMMAND_WRAPPERS
+    return _embedded_reason(
+        rest,
+        launch=launch if is_wrapper else None,
+        wrapper=name if is_wrapper else None,
+    )
 
 
 def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> None:
@@ -2133,7 +2186,11 @@ def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> 
     family = _interpreter_family(launch.executable)
     reason = _interpreter_reason(family, words[1:], launch) if family else None
     # What the words start in turn is the more specific reason, so it is named first.
-    reason = reason or _embedded_reason(words, launch=None if family is not None else launch)
+    is_wrapper = family is None and launch.executable in _COMMAND_WRAPPERS
+    reason = reason or _embedded_reason(
+        words,
+        launch=launch if is_wrapper else None,
+    )
     if reason is None and package_entry:
         if re.search(r"[\\/]", words[0]) or words[0].startswith("."):
             reason = "runner command is a path, not a package entry point"
@@ -2159,8 +2216,12 @@ def _package_program(package: Package, words: list[str], launch: Launch) -> None
     if norm and norm in (_SHELLS | _INJECTORS | _WRAPPERS | _EXTRA_RUNNER_SHELLS):
         launch.fail(f"runner starts {norm} instead of a package entry point")
         return
-    reason = (
-        _embedded_reason([implied, *words], launch=launch) if implied else _embedded_reason(words)
+    allow_node = package.ecosystem == "npm" and (
+        _interpreter_family(norm) in {"node", "ts-node"} or norm in _COMMAND_WRAPPERS
+    )
+    reason = _embedded_reason(
+        [implied, *words] if implied else words,
+        launch=launch if allow_node else None,
     )
     if reason is not None:
         launch.fail(reason)
@@ -2817,9 +2878,9 @@ _PNPM_NESTED = _set("recursive multi m")
 _BUN_FETCHES = _set("x create c add a install i update upgrade link pm remove rm")
 
 
-def _local_subcommand(words: list[str], launch: Launch) -> None:
+def _local_subcommand(words: list[str], launch: Launch, *, allow_runtime: bool = True) -> None:
     """A runner subcommand that runs project code; its arguments are still checked."""
-    reason = _embedded_reason(words, launch=launch)
+    reason = _embedded_reason(words, launch=launch if allow_runtime else None)
     if reason is not None:
         launch.fail(reason)
 
@@ -2975,7 +3036,7 @@ def _npm(name: str, rest: list[str], launch: Launch) -> None:
         elif _npm_options([*found, *unread], launch):
             # The words after the subcommand, as written: a script's own arguments may
             # hold options the port does not model.
-            _local_subcommand(parsed.after, launch)
+            _local_subcommand(parsed.after, launch, allow_runtime=False)
     else:
         launch.fail("npm subcommand fetches or installs packages")
 
