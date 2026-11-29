@@ -1003,9 +1003,9 @@ nexus-symbiote security-graph [OPTIONS] INVENTORY
 | `--fail-on-kev` | Exit non-zero if any KEV-listed advisory reaches an inventory component or agent. |
 | `-o`, `--output` `PATH` | Write the report to this file instead of standard output (required for HTML). |
 
-Chains from the `--advisories` report rank first, so checkout content cannot push them
-out of the window; then KEV, severity (an explicit `unknown` ranks below `info`), EPSS
-and chain ID. Report records match components by exact `bom_ref`;
+Chains are shown by KEV, severity (an explicit `unknown` ranks below `info`), EPSS and
+chain ID; `--advisories` report chains fill the window first, so checkout content cannot
+push them out. Report records match components by exact `bom_ref`;
 `unmatched_advisory_count` counts records that name no component, and any makes
 `--fail-on-chain` and `--fail-on-kev` fail. With `--allow-partial-advisories`,
 `advisory_coverage`, a limitation and a standard-error warning record partial or empty
@@ -1013,7 +1013,7 @@ coverage. Per component, advisory aliases link transitively; the chain prefers a
 primary CVE ID, then lexical order, and keeps the strongest severity, any KEV listing
 and the highest EPSS score. `chains_omitted` counts chains beyond `--max-chains` or
 16 MiB of HTML-escaped chain JSON, which also bounds Markdown and HTML; the first chain
-is always kept, and `omitted_chain_ids` lists up to 64 omitted IDs by priority.
+is always kept, and `omitted_chain_ids` lists up to 64 omitted IDs in selection order.
 `traversal_complete` is false when the walk (eight hops per direction, 4,096 edges per
 subject, 100,000 per report) or displayed path reaches a limit; agents, sinks, paths
 and severity may then be incomplete, but the KEV count includes every KEV advisory.

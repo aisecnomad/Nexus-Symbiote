@@ -738,7 +738,8 @@ def build_security_graph(
                 has_sensitive_sink=context.sensitive,
             )
             chain_id = _make_chain_id(trigger_kind, trigger_id, ref)
-            # Checkout text must not push hash-bound report records out of the bounded window.
+            # Selection only: checkout text must not push hash-bound report records out of the
+            # bounded window. The kept chains are shown by rank[1:] below.
             rank = (
                 method != "advisory-report",
                 not kev,
@@ -797,7 +798,9 @@ def build_security_graph(
     # highest-priority chains that fit the bound, and always the first. Sizing the JSON with
     # HTML escaping bounds the Markdown and HTML views as well.
     sizes = (len(html.escape(json.dumps(chain.to_dict(), indent=2))) for chain in chains)
-    kept = tuple(chains[: max(1, _fitting(sizes, MAX_REPORT_CHAIN_CHARS))])
+    count = max(1, _fitting(sizes, MAX_REPORT_CHAIN_CHARS))
+    shown = sorted(zip((r[1:] for r in priorities[:count]), chains[:count], strict=True))
+    kept = tuple(chain for _, chain in shown)
     omitted = total - len(kept)
     dropped.extend(priorities[len(kept) :])
     records = advisory_report.advisories if advisory_report is not None else ()

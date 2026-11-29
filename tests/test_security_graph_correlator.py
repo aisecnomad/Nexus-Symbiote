@@ -29,6 +29,7 @@ from nexus_symbiote.core.models import (
 from nexus_symbiote.graph import AgentDeclaration, assemble_repository_agent, blast_radius
 from nexus_symbiote.security_graph import (
     SECURITY_GRAPH_SCHEMA,
+    AttackChain,
     build_security_graph,
     render_security_graph_html,
     render_security_graph_json,
@@ -1771,6 +1772,12 @@ def _trusted_report(*entries: dict) -> LoadedAdvisoryReport:
     return LoadedAdvisoryReport(list(entries), "sha256:" + "0" * 64, "complete", 1, 0, 0, 0)
 
 
+def _display_rank(chain: AttackChain) -> tuple[bool, int, float, str]:
+    order = ("critical", "high", "medium", "low", "info", "unknown")
+    epss = chain.epss if chain.epss is not None else -1.0
+    return (not chain.kev, order.index(chain.severity), -epss, chain.chain_id)
+
+
 def test_inventory_findings_cannot_push_a_trusted_report_advisory_out_of_the_report() -> None:
     finding = [
         RiskAssessment(severity=RiskSeverity.CRITICAL, category="instruction_injection", detail="x")
@@ -1793,7 +1800,12 @@ def test_inventory_findings_cannot_push_a_trusted_report_advisory_out_of_the_rep
                 }
             ),
         )
-        assert report.chains[0].trigger_id == "GHSA-trusted-0001", severity
+        shown = [c.trigger_id for c in report.chains]
+        assert "GHSA-trusted-0001" in shown, severity
+        # Selection reserves the window; display keeps severity order across sources.
+        if severity != "critical":  # a critical one ties the findings but for chain ID
+            assert shown.index("GHSA-trusted-0001") == 101
+        assert report.chains == tuple(sorted(report.chains, key=_display_rank))
         assert report.chain_count == 102
         assert report.chains_omitted == 19
         # Every omitted chain is named, highest priority first, within the list bounds.
@@ -1818,7 +1830,8 @@ def test_inventory_findings_cannot_push_a_trusted_report_advisory_out_of_the_rep
         ),
         max_chains=2,
     )
-    assert [c.trigger_id for c in report.chains] == ["GHSA-low", "CVE-2099-7"]
+    # Both are kept ahead of the findings, and shown KEV first, as without a reservation.
+    assert [c.trigger_id for c in report.chains] == ["CVE-2099-7", "GHSA-low"]
     assert report.kev_chain_count == 1
     assert report.chains_omitted == 5
     # The five dropped findings tie on everything but chain ID, so they are listed in ID order.
