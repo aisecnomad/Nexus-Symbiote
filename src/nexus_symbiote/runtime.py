@@ -1616,23 +1616,37 @@ _JOINERS = "\u200c\u200d"
 
 
 def _without_ordinary_joiners(text: str) -> str:
-    """Return ``text`` without ZWNJ/ZWJ joiners kept as ordinary spelling.
+    """Return ``text`` without ZWNJ/ZWJ joiners kept as ordinary letter/mark spelling.
 
-    Uses ``neutral_text`` (RFC 5892 contextual rules for Arabic/Persian/Indic plus
-    emoji ZWJ sequences): ordinary joiners stay identical in ``neutral_text(text)``
-    and are omitted so hidden-character counting ignores them; any non-ordinary
-    joiner is replaced by ``neutral_text`` and therefore kept for rejection.
+    Uses ``neutral_text`` (RFC 5892 contextual rules for Arabic/Persian/Indic):
+    ordinary joiners following a letter or mark stay identical in ``neutral_text``
+    and are omitted so hidden-character counting ignores them; any joiner following
+    a symbol character is retained so ``definition_text_risks``'s emoji context
+    decides (allowing pictograph ZWJ sequences while denying box/Braille joiners),
+    and virama+ZWJ followed by a different-script letter stays flagged.
     """
     if "\u200c" not in text and "\u200d" not in text:
         return text
-    from nexus_symbiote.core.identifiers import neutral_text
+    import unicodedata
+
+    from nexus_symbiote.core.identifiers import _script_word, neutral_text
 
     kept = neutral_text(text)
-    return "".join(
-        char
-        for char, neutral in zip(text, kept, strict=True)
-        if char not in _JOINERS or neutral != char
-    )
+    out: list[str] = []
+    for index, (char, neutral) in enumerate(zip(text, kept, strict=True)):
+        if char in _JOINERS and neutral == char and index > 0:
+            prev = text[index - 1]
+            if unicodedata.category(prev)[0] in "LM":
+                if char == "\u200d" and unicodedata.combining(prev) == 9 and index + 1 < len(text):
+                    nxt = text[index + 1]
+                    if unicodedata.category(nxt)[0] == "L" and _script_word(nxt) != _script_word(
+                        prev
+                    ):
+                        out.append(char)
+                        continue
+                continue
+        out.append(char)
+    return "".join(out)
 
 
 def _descriptor_is_poisoned(definition: Mapping[str, Any]) -> bool:

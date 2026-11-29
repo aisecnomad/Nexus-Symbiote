@@ -282,6 +282,8 @@ _KERAS_DANGEROUS_CALLABLES = frozenset(
         ("cprofile", "run"),
         ("cprofile", "runctx"),
         ("joblib", "load"),
+        ("keras.api.utils", "get_file"),
+        ("keras.src.utils", "get_file"),
         ("keras.src.utils.file_utils", "get_file"),
         ("keras.utils", "get_file"),
         ("keras.utils.data_utils", "get_file"),

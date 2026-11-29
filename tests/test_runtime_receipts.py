@@ -997,3 +997,42 @@ def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warn
     assert cli_payload["verified"] is True
     assert cli_payload["authenticated"] is False
     assert cli_payload["warnings"]
+
+    # Symbol-adjacent ZWJ (box drawing, Braille, emoji+box) and virama+ZWJ+Latin are denied,
+    # while emoji ZWJ family, Persian ZWNJ, and Malayalam chillu stay admitted.
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    zwj = "\u200d"
+    for bad_desc in (
+        "Results " + zwj.join("\u2500" * 9),
+        "Temp \u00b0" + zwj + "\u2103",
+        "\u2801" + zwj + "\u2803",
+        "\U0001f468" + zwj + "\u2500",
+        "\u0d4d" + zwj + "a",
+    ):
+        assert _descriptor_is_poisoned(
+            {"name": "t", "description": bad_desc, "inputSchema": {"type": "object"}}
+        )
+    for ok_desc in (
+        zwj.join(["\U0001f468", "\U0001f469", "\U0001f467"]),
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+        "\u0d05\u0d35\u0d28\u0d4d\u200d.",
+    ):
+        assert not _descriptor_is_poisoned(
+            {"name": "t", "description": ok_desc, "inputSchema": {"type": "object"}}
+        )
+
+    # List descent into enum/anyOf/examples catches hidden tag payloads (kills list-skip mutant).
+    tag_payload = "".join(chr(0xE0000 + ord(c)) for c in "hidden")
+    for schema_kw, val in (
+        ("enum", ["ok", f"opt{tag_payload}"]),
+        ("examples", [f"ex{tag_payload}"]),
+        ("anyOf", [{"type": "string", "enum": [f"a{tag_payload}"]}]),
+    ):
+        assert _descriptor_is_poisoned(
+            {
+                "name": "t",
+                "description": "Search docs",
+                "inputSchema": {"type": "object", "properties": {"p": {schema_kw: val}}},
+            }
+        )

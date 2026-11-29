@@ -90,37 +90,109 @@ _WRAPPER_DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?", re.ASCII)
 _COMMAND_WRAPPERS = _set(
     "nice timeout gtimeout sudo doas stdbuf gstdbuf ionice chrt taskset setsid"
     " time flock caffeinate arch setpriv runuser cross-env dotenv direnv unbuffer"
+    " gosu su-exec chroot tini dumb-init xargs watchexec catatonit"
 )
-_WRAPPER_NOARG_FLAGS = _set(
-    "-n -v -x -E -H -P --verbose --foreground --preserve-status --nonblock --nb"
-    " --exclusive --shared --close --no-fork --preserve-env --non-interactive"
-    " --reset-timestamp --set-home --watch --hot --bun --smol --silent --if-present"
-)
-_WRAPPER_BUNDLED_PREFIXES = ("-n", "-i", "-o", "-e", "-k", "-s", "-u", "-g", "-c", "-p")
-# Options of a command wrapper that take the next word as their value (each tool's manual).
-# Any other option that is not a known flag is ambiguous: the word after it is read both as
-# its value and as the wrapped program, so `caffeinate -i node --inspect` or `arch -x86_64
-# node --inspect` cannot hide an open inspector behind a flag the grammar does not list.
-_WRAPPER_VALUE_OPTIONS: dict[str, frozenset[str]] = {
-    "nice": _set("-n --adjustment"),
-    "timeout": _set("-s --signal -k --kill-after"),
-    "gtimeout": _set("-s --signal -k --kill-after"),
-    "sudo": _set(
-        "-u --user -g --group -h --host -p --prompt -C --close-from -D --chdir -r --role"
-        " -t --type -T --command-timeout -U --other-user -R --chroot"
+_ENV_WRAPPERS = frozenset({"cross-env", "env", "sudo", "dotenv"})
+# Per-wrapper option grammars: (short_value_letters, long_value_options, noarg_flags, positional_operands).
+# Any flag outside a wrapper's known table is treated conservatively as potentially taking a value
+# AND exposing the next word as a wrapped command (fail-closed for unknown flags).
+_WRAPPER_GRAMMAR: dict[str, tuple[str, frozenset[str], frozenset[str], int]] = {
+    "nice": ("n", frozenset({"--adjustment"}), frozenset(), 0),
+    "timeout": (
+        "sk",
+        frozenset({"--signal", "--kill-after"}),
+        _set("-v --verbose --foreground --preserve-status"),
+        0,
     ),
-    "doas": _set("-u -C"),
-    "stdbuf": _set("-i --input -o --output -e --error"),
-    "gstdbuf": _set("-i --input -o --output -e --error"),
-    "ionice": _set("-c --class -n --classdata -p --pid -P --pgid -u --uid"),
-    "chrt": _set("-T --sched-runtime -P --sched-period -D --sched-deadline"),
-    "time": _set("-f --format -o --output"),
-    "flock": _set("-w --wait --timeout -E --conflict-exit-code"),
-    "caffeinate": _set("-t -w"),
-    "arch": _set("-arch -d -e"),
-    "runuser": _set("-u --user -g --group -G --supp-group -s --shell -w --whitelist-environment"),
-    "dotenv": _set("-e -c -v -p"),
+    "gtimeout": (
+        "sk",
+        frozenset({"--signal", "--kill-after"}),
+        _set("-v --verbose --foreground --preserve-status"),
+        0,
+    ),
+    "sudo": (
+        "CDghpRrTtUu",
+        _set(
+            "--user --group --host --prompt --close-from --chdir --role --type --command-timeout --other-user --chroot"
+        ),
+        _set(
+            "-A -b -E -e -H -i -K -k -l -n -P -S -s -V -v --preserve-env --non-interactive --reset-timestamp --set-home --background --login"
+        ),
+        0,
+    ),
+    "doas": ("Cu", frozenset(), _set("-L -n -s"), 0),
+    "stdbuf": ("ioe", _set("--input --output --error"), frozenset(), 0),
+    "gstdbuf": ("ioe", _set("--input --output --error"), frozenset(), 0),
+    "ionice": ("cnpPu", _set("--class --classdata --pid --pgid --uid"), _set("-t --ignore"), 0),
+    "chrt": (
+        "TPD",
+        _set("--sched-runtime --sched-period --sched-deadline"),
+        _set(
+            "-a -b -d -f -i -o -r -R -v --all-tasks --batch --deadline --fifo --idle --other --rr --reset-on-fork --verbose"
+        ),
+        0,
+    ),
+    "taskset": ("cp", _set("--cpu-list --pid"), _set("-a --all-tasks"), 1),
+    "setsid": ("", frozenset(), _set("-c -f -w --ctty --fork --wait"), 0),
+    "time": (
+        "fo",
+        _set("--format --output"),
+        _set("-a -p -q -v --append --portability --quiet --verbose"),
+        0,
+    ),
+    "flock": (
+        "wE",
+        _set("--wait --timeout --conflict-exit-code"),
+        _set(
+            "-e -x -s -u -n -o -F --exclusive --shared --unlock --nonblock --nb --no-fork --close"
+        ),
+        1,
+    ),
+    "caffeinate": ("tw", frozenset(), _set("-d -i -m -s -u"), 0),
+    "arch": ("de", frozenset(), _set("-32 -64 -c -h -x86_64 -arm64 -i386"), 0),
+    "setpriv": (
+        "",
+        _set(
+            "--reuid --regid --groups --inh-caps --ambient-caps --bounding-set --securebits --apparmor-profile --selinux-label"
+        ),
+        _set("--init-groups --clear-groups --no-new-privs --keep-groups"),
+        0,
+    ),
+    "runuser": (
+        "ugGsw",
+        _set("--user --group --supp-group --shell --whitelist-environment"),
+        _set("-l -m -p --login --preserve-environment"),
+        0,
+    ),
+    "cross-env": ("", frozenset(), frozenset(), 0),
+    "dotenv": ("ecvp", frozenset(), frozenset(), 0),
+    "direnv": ("", frozenset(), frozenset(), 0),
+    "unbuffer": ("", frozenset(), _set("-p"), 0),
+    "gosu": ("", frozenset(), frozenset(), 1),
+    "su-exec": ("", frozenset(), frozenset(), 1),
+    "chroot": ("", _set("--userspec --groups"), _set("--skip-chdir"), 1),
+    "tini": ("pe", _set("--verbosity"), _set("-g -l -r -s -v -w"), 0),
+    "catatonit": ("pe", _set("--verbosity"), _set("-g -l -r -s -v -w"), 0),
+    "dumb-init": ("cr", _set("--rewrite"), _set("-v --single-child"), 0),
+    "xargs": (
+        "adEIiLnPrs",
+        _set(
+            "--arg-file --delimiter --eof --max-lines --max-args --max-procs --max-chars --process-slot-var"
+        ),
+        _set(
+            "-0 -o -p -r -t -x --null --open-tty --interactive --no-run-if-empty --verbose --exit"
+        ),
+        0,
+    ),
+    "watchexec": (
+        "efwi",
+        _set("--exts --filter --watch --ignore --shell"),
+        _set("-c -n -N -o -p -r -v --clear --no-vcs-ignore --no-ignore --postpone --restart"),
+        0,
+    ),
 }
+# Kept empty/minimal fallback when no named wrapper grammar is active.
+_WRAPPER_NOARG_FLAGS = _set("--watch --hot --bun --smol --silent --if-present")
 # Node options that take a value as the next word (node --help); the value is never the script.
 _NODE_VALUES = _NODE_PRELOAD | _set(
     "--allow-fs-read --allow-fs-write --build-snapshot-config -C --conditions --cpu-prof-dir"
@@ -280,6 +352,9 @@ class Launch:
     # Wrapper override for NODE_TLS_REJECT_UNAUTHORIZED: None = inherit server env,
     # "" = explicitly cleared/unset by env -i/-u, otherwise the last wrapper value.
     node_tls_override: str | None = None
+    # Child-only override (cross-env NODE_TLS_REJECT_UNAUTHORIZED=...) that applies to
+    # wrapped Node/Bun/ts-node children without overriding the package runner itself.
+    child_node_tls_override: str | None = None
     # A non-interpreter wrapper (e.g. nice, timeout, pnpm exec) starts Node/ts-node.
     embedded_node_runtime: bool = False
 
@@ -1640,6 +1715,43 @@ def _embedded_reason(
         return "arguments exceed the launcher scan limit"
 
 
+def _parse_wrapper_option(word: str, wrapper: str | None) -> tuple[bool, bool, bool]:
+    """Return ``(after_option, ambiguous_option, clears_operand)`` for a wrapper option."""
+    if "=" in word:
+        flag = word.partition("=")[0]
+        clears = wrapper == "taskset" and flag in {"-c", "--cpu-list", "-p", "--pid"}
+        return False, False, clears
+    if word[1:].isdigit():
+        return False, False, False
+    grammar = _WRAPPER_GRAMMAR.get(wrapper or "")
+    if grammar is None:
+        if word in _WRAPPER_NOARG_FLAGS:
+            return False, False, False
+        return True, True, False
+    short_vals, long_vals, noarg, _ = grammar
+    if word in noarg:
+        return False, False, False
+    if word.startswith("--"):
+        if wrapper in {"flock", "runuser"} and word in {"--command", "--session-command"}:
+            return True, True, True
+        if word in long_vals:
+            clears = wrapper == "taskset" and word in {"--cpu-list", "--pid"}
+            return True, False, clears
+        return True, True, False
+    # Getopt-style short option or cluster (e.g. `sudo -nu node`, `time -po log`, `flock -oE 3`).
+    letters = word[1:]
+    for pos, ch in enumerate(letters):
+        if wrapper in {"flock", "runuser"} and ch == "c":
+            return True, True, True
+        if ch in short_vals:
+            clears = wrapper == "taskset" and ch in {"c", "p"}
+            has_inline = pos < len(letters) - 1
+            return (not has_inline), False, clears
+        if f"-{ch}" not in noarg:
+            return True, True, False
+    return False, False, False
+
+
 def _scan_words(
     words: list[str],
     stop: int,
@@ -1652,24 +1764,19 @@ def _scan_words(
     accept_runtime = launch is not None
     after_option = False
     ambiguous_option = False
-    skip_operands = 1 if wrapper == "flock" else 0
+    skip_operands = _WRAPPER_GRAMMAR[wrapper][3] if wrapper in _WRAPPER_GRAMMAR else 0
     for index in range(min(stop, len(words))):
         raw_word = words[index]
         word = raw_word
         _spend(budget, word)
         if word == "--":
             after_option = False
+            ambiguous_option = False
             continue
         if word.startswith("-"):
-            takes_value = word in _WRAPPER_VALUE_OPTIONS.get(wrapper or "", ())
-            has_inline_val = not takes_value and (
-                "=" in word
-                or word[1:].isdigit()
-                or word in _WRAPPER_NOARG_FLAGS
-                or (len(word) > 2 and word[:2] in _WRAPPER_BUNDLED_PREFIXES)
-            )
-            after_option = not has_inline_val
-            ambiguous_option = after_option and not takes_value
+            after_option, ambiguous_option, clears_operand = _parse_wrapper_option(word, wrapper)
+            if clears_operand:
+                skip_operands = 0
             _, equals, word = word.partition("=")
             if not equals:
                 continue
@@ -1692,6 +1799,7 @@ def _scan_words(
                     return reason
             accept_runtime = False
             after_option = False
+            ambiguous_option = False
             continue
         readings = _rewritten(word, budget) if _REWRITABLE.search(word) else [[word]]
         if readings is None:
@@ -1716,18 +1824,25 @@ def _scan_words(
             norm_word = normalize_command(word)
             if after_option:
                 after_option = False
+                ambiguous_option = False
             elif skip_operands > 0:
                 skip_operands -= 1
             elif _ASSIGNMENT.match(word):
-                if wrapper == "cross-env" and launch is not None:
-                    key, _, val = word.partition("=")
-                    if key == "NODE_TLS_REJECT_UNAUTHORIZED":
-                        launch.node_tls_override = val
-                wrapper = wrapper or "cross-env"
+                if wrapper in (None, *_ENV_WRAPPERS):
+                    if launch is not None:
+                        key, _, val = word.partition("=")
+                        if key == "NODE_TLS_REJECT_UNAUTHORIZED":
+                            if wrapper == "cross-env":
+                                launch.child_node_tls_override = val
+                            elif wrapper in {"env", "sudo", "dotenv"}:
+                                launch.node_tls_override = val
+                    wrapper = wrapper or "cross-env"
+                else:
+                    # Non-env wrappers like `nice` treat `FOO=1` as a missing binary path.
+                    accept_runtime = False
             elif norm_word in _COMMAND_WRAPPERS:
                 wrapper = norm_word
-                if norm_word == "flock":
-                    skip_operands = 1
+                skip_operands = _WRAPPER_GRAMMAR[norm_word][3]
             elif wrapper == "direnv" and word == "exec":
                 # `direnv exec DIR program ...`: the directory is not the program.
                 skip_operands = 1
@@ -2313,12 +2428,24 @@ def node_tls_disabled(launch: Launch, server_env: Mapping[str, object] | None = 
     """Whether the effective launch environment disables Node/Bun TLS verification."""
     if not node_tls_runtime(launch):
         return False
-    if launch.node_tls_override is not None:
-        return launch.node_tls_override == "0"
-    if server_env is None:
-        return False
-    value = server_env.get("NODE_TLS_REJECT_UNAUTHORIZED")
-    return isinstance(value, str) and value == "0"
+    raw_env = server_env.get("NODE_TLS_REJECT_UNAUTHORIZED") if server_env is not None else None
+    env_val = raw_env if isinstance(raw_env, str) else None
+    outer_val = launch.node_tls_override if launch.node_tls_override is not None else env_val
+    # Bun package runners (`bunx`, `bun x`, `bun`) honor NODE_TLS_REJECT_UNAUTHORIZED on their
+    # own registry requests, independently of a wrapped `cross-env` child override.
+    if launch.family == "bun" and outer_val == "0":
+        return True
+    child_node = launch.embedded_node_runtime or (
+        launch.executable is not None
+        and _interpreter_family(launch.executable) in {"node", "ts-node", "bun"}
+    )
+    if launch.child_node_tls_override is not None and not child_node:
+        # `cross-env NODE_TLS_REJECT_UNAUTHORIZED=... non_node` does not affect npm/yarn or python3.
+        return env_val == "0" if launch.family == "npm" or launch.family == "yarn" else False
+    effective = (
+        launch.child_node_tls_override if launch.child_node_tls_override is not None else outer_val
+    )
+    return effective == "0"
 
 
 def analyze(command: str, args: list[str]) -> Launch:
@@ -3097,7 +3224,7 @@ def _pnpm(name: str, rest: list[str], launch: Launch) -> None:
         if subcommand == "exec" and _pnpm_shell_mode(remainder):
             _shell_subcommand(remainder, launch)
         else:
-            _local_subcommand([subcommand, *remainder], launch)
+            _local_subcommand([subcommand, *remainder], launch, allow_runtime=subcommand != "run")
 
 
 def _yarn(name: str, rest: list[str], launch: Launch) -> None:
@@ -3124,7 +3251,7 @@ def _yarn(name: str, rest: list[str], launch: Launch) -> None:
         # yarn exec runs its command word as a script in Yarn's portable shell.
         _shell_subcommand(remainder, launch)
     else:
-        _local_subcommand([subcommand, *remainder], launch)
+        _local_subcommand([subcommand, *remainder], launch, allow_runtime=subcommand != "run")
 
 
 def _bun(name: str, rest: list[str], launch: Launch) -> None:
@@ -3925,7 +4052,7 @@ def _deno(name: str, rest: list[str], launch: Launch) -> None:
         if flag is not None:
             # deno task --eval runs the task name as a command line in its task shell.
             _shell_subcommand([*rest[1:flag], *rest[flag + 1 :]], launch)
-        _local_subcommand(rest[1:], launch)
+        _local_subcommand(rest[1:], launch, allow_runtime=False)
         _deno_task_eval(rest, launch)
         return
     elif rest[:1] in (["eval"], ["repl"]):

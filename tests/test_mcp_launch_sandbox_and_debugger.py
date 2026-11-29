@@ -468,3 +468,72 @@ def test_a_wrapper_option_value_named_node_is_not_read_as_a_node_runtime(
     assert "debugger_enabled" not in launch.context, (command, args)
     assert launch.embedded_node_runtime is False, (command, args)
     assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+
+def test_per_wrapper_grammar_getopt_clusters_subcommands_and_cross_env_scoping() -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    # 1. deno task / pnpm run / yarn run never fabricate Node debugger or (for deno) TLS findings.
+    for cmd, args in (
+        ("deno", ["task", "node"]),
+        ("deno", ["task", "--cwd", "/srv", "node", "--inspect"]),
+        ("pnpm", ["run", "node", "--inspect"]),
+        ("yarn", ["run", "node", "--inspect"]),
+    ):
+        launch = analyze(cmd, args)
+        assert "debugger_enabled" not in launch.context, (cmd, args)
+        if cmd == "deno":
+            assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False, (
+                cmd,
+                args,
+            )
+
+    # 2. cross-env child-only TLS vs bunx outer TLS vs npx non-node child.
+    bunx_cross = analyze("bunx", ["cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=1", "node", "./s.js"])
+    assert node_tls_disabled(bunx_cross, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+    npx_py = analyze(
+        "npx", ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=0", "python3", "s.py"]
+    )
+    assert node_tls_disabled(npx_py, None) is False
+    npx_node = analyze(
+        "npx", ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=1", "node", "./s.js"]
+    )
+    assert node_tls_disabled(npx_node, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+    # 3. sudo/doas getopt clusters, flock/time options, taskset/gosu/su-exec/chroot/PID1, non-env assignments.
+    sudo_nu = analyze("sudo", ["-nu", "node", "/usr/bin/python3", "-m", "acme_mcp"])
+    assert sudo_nu.embedded_node_runtime is False
+    assert node_tls_disabled(sudo_nu, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    sudo_env = analyze("sudo", ["NODE_TLS_REJECT_UNAUTHORIZED=1", "node", "./server.js"])
+    assert node_tls_disabled(sudo_env, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    flock_oe = analyze("flock", ["-oE", "3", "-x", "/run/lock/node", "/opt/mcp/bin/server"])
+    assert node_tls_disabled(flock_oe, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    nice_assign = analyze("nice", ["FOO=1", "node", "--inspect=0.0.0.0:9229", "./server.js"])
+    assert "debugger_enabled" not in nice_assign.context
+
+    for cmd, args in (
+        ("flock", ["-s", "./locks/mcp.lock", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("flock", ["-o", "./locks/mcp.lock", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("flock", ["-F", "./locks/mcp.lock", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("/usr/bin/time", ["-po", "./logs/t.log", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("taskset", ["0x1", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("gosu", ["nobody", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("su-exec", ["nobody", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("chroot", ["/srv/root", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("tini", ["--", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("dumb-init", ["node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("xargs", ["node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("watchexec", ["-r", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("catatonit", ["--", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+    ):
+        lch = analyze(cmd, args)
+        assert lch.context.get("debugger_enabled") == 1, (cmd, args)
+        assert node_tls_disabled(lch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+
+    # 4. Mutant guards: docker -rm does not fake npm package, nested monotonic debugger flags.
+    docker_lch = analyze("docker", ["run", "--rm", "-i", "node:22-alpine", "/app/s.js"])
+    assert node_tls_disabled(docker_lch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    mono_lch = analyze(
+        "timeout", ["60", "node", "--inspect=0.0.0.0:9229", "./s.js", "node", "--no-inspect"]
+    )
+    assert mono_lch.context.get("debugger_enabled") == 1

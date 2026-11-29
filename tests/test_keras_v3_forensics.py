@@ -862,6 +862,9 @@ def test_keras_lzma_huge_dict_misflagged_marker_numpy_prefix_budget_and_decoy(
         ("torch", "load"),
         ("torch.hub", "load"),
         ("joblib", "load"),
+        ("keras.api.utils", "get_file"),
+        ("keras.src.utils", "get_file"),
+        ("keras.src.utils.file_utils", "get_file"),
         ("keras.utils", "get_file"),
         ("keras.utils.data_utils", "get_file"),
         ("tensorflow.keras.utils", "get_file"),
@@ -886,6 +889,24 @@ def test_keras_additional_dangerous_callables_are_flagged_unsafe(
     }
     archive = _write_keras_zip(tmp_path / f"{module}_{callable_name}.keras", cfg)
     assert inspect_model_format(archive) == (
+        SerializationSafety.UNSAFE_CODE_EXECUTION,
+        ZIP_KERAS_CODE_EXECUTION,
+    )
+    fn_cfg = {
+        "module": "keras",
+        "class_name": "Sequential",
+        "config": {
+            "layers": [
+                {
+                    "module": module,
+                    "class_name": "function",
+                    "config": callable_name,
+                }
+            ]
+        },
+    }
+    fn_archive = _write_keras_zip(tmp_path / f"fn_{module}_{callable_name}.keras", fn_cfg)
+    assert inspect_model_format(fn_archive) == (
         SerializationSafety.UNSAFE_CODE_EXECUTION,
         ZIP_KERAS_CODE_EXECUTION,
     )
