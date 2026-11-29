@@ -74,6 +74,9 @@ def _python_adjacent(quote: str) -> str:
 # (its joins across lines come from tokenize), a shell only where the quotes touch. A
 # shell has no triple quote, so a run of quotes there is empty words joined in pairs.
 _ADJACENT_QUOTES = re.compile(f"{_python_adjacent(chr(34))}|{_python_adjacent(chr(39))}")
+# An empty Python literal standing alone ("", '', """""" or '''''') adds nothing to the
+# literals it joins, so it is removed first; the delimiters around it then meet directly.
+_EMPTY_LITERALS = re.compile(r"(?<![\\\"'])(?:\"{6}|\"{2}|'{6}|'{2})(?![\"'])")
 _TOUCHING_QUOTES = re.compile(r"""(?<!\\)(['"])\1""")
 # A string prefix (f, r, b, u, t, rb, ...) or a one-letter option (-H, -d) glued to a quote
 # at a word start: the quote still opens a value.
@@ -469,7 +472,8 @@ def _normalized_window(
         start += len(part) + 1
         boundaries.append(start)
 
-    for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, adjacent):
+    empties = _EMPTY_LITERALS if adjacent is _ADJACENT_QUOTES else None
+    for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, empties, adjacent):
         if pattern is None:
             continue
         if boundaries:
