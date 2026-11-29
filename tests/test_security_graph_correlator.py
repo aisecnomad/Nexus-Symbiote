@@ -1197,6 +1197,33 @@ def test_chain_list_bound_changes_only_what_is_listed(monkeypatch) -> None:
         assert listed == complete
 
 
+def test_declarations_no_chain_reaches_are_not_validated(monkeypatch) -> None:
+    # Validation is lazy: an inventory with no trigger pays nothing for its declarations,
+    # where validating every component up front cost about 5x on a large trigger-free BOM.
+    from nexus_symbiote import graph as graph_module
+
+    calls = 0
+    validate = graph_module._workload_value
+
+    def counting(field: str, raw: str) -> str:
+        nonlocal calls
+        calls += 1
+        return validate(field, raw)
+
+    monkeypatch.setattr(graph_module, "_workload_value", counting)
+    servers = [
+        MCPServerComponent(
+            bom_ref=f"mcp:server:{i:03d}",
+            name=f"s{i}",
+            properties={"declared_egress_domains": [f"h{j:03d}.example.com" for j in range(256)]},
+        )
+        for i in range(20)
+    ]
+    report = build_security_graph(AIBOM(components=servers))
+    assert report.chain_count == 0
+    assert calls == 0
+
+
 def test_declared_workload_values_are_validated_once_per_component(monkeypatch) -> None:
     from nexus_symbiote import graph as graph_module
 

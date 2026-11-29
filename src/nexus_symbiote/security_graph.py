@@ -614,13 +614,15 @@ def build_security_graph(
     component_classes: dict[str, set[RiskClass]] = {
         ref: set(classify(comp).classes) for ref, comp in nodes.items()
     }
-    # Validating declarations per subject would cost subjects x reached components x values.
-    component_declared = {
-        field: {
-            ref: frozenset(_declared_workload_values(comp, field)) for ref, comp in nodes.items()
-        }
-        for field in ("egress_domains", "spiffe_id")
-    }
+    # Validating declarations per subject would cost subjects x reached components x values;
+    # once per reached component keeps it linear without validating components no chain reads.
+    component_declared: dict[tuple[str, str], frozenset[str]] = {}
+
+    def declared_values(field: str, ref: str) -> frozenset[str]:
+        if (field, ref) not in component_declared:
+            values = frozenset(_declared_workload_values(nodes[ref], field))
+            component_declared[field, ref] = values
+        return component_declared[field, ref]
 
     budget = _WalkBudget(MAX_REPORT_EDGE_VISITS)
 
@@ -643,7 +645,7 @@ def build_security_graph(
         )
 
         def declared(field: str) -> tuple[str, ...]:
-            return tuple(sorted({v for ref in refs for v in component_declared[field][ref]}))
+            return tuple(sorted({v for ref in refs for v in declared_values(field, ref)}))
 
         egress = declared("egress_domains")
         target = next((ref for ref in (*sinks, *tools) if paths.get(ref)), None)
