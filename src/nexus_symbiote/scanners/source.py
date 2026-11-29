@@ -25,7 +25,7 @@ from nexus_symbiote.scanners.mcp_sources import (
 )
 from nexus_symbiote.scanners.source_python import PythonReader
 from nexus_symbiote.scanners.source_python_tables import SDK_IMPORT, SDK_WORD
-from nexus_symbiote.scanners.source_references import Declarations
+from nexus_symbiote.scanners.source_references import MODEL_FILES, Declarations
 from nexus_symbiote.utils.confined import ConfinedCollection
 
 SKIPPED_DIRECTORIES = frozenset(
@@ -75,6 +75,8 @@ class SourceScanner(Scanner):
             for path in files.iter_files():
                 if path.suffix.lower() == ".py":
                     modules.add(path.as_posix())
+                elif path.name.lower().endswith(MODEL_FILES):
+                    found.local.update(parent.as_posix() for parent in path.parents)
                 if eligible(PurePosixPath(path.as_posix())):
                     selected.append(path)
             python = PythonReader(found, frozenset(modules))

@@ -40,9 +40,9 @@ A model identifier written as a literal argument becomes one `model` component f
 project at `declared` assurance. Its `source_reference` claim names the file and the
 line of the argument, up to 16 places, and `references_unlisted` counts the rest. The
 identifier is kept as written, routing prefix and all, and no provider is recorded. Any
-`trust_remote_code` but a false literal, given to a call or in a dict of its options,
-such as `model_kwargs`, records that the model may run its own code. A relative path or a
-weight file names a file in the project, which the model collector reads.
+`trust_remote_code` but a false literal, given to a call or in a dict of its options, such as
+`model_kwargs`, records that the model may run its own code. The model collector reads a `./`
+or `../` path, a weight file and, in a call without it, a root-relative directory of weights.
 
 What the reader knows is there and cannot read is a coverage gap:
 
