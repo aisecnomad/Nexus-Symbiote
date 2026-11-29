@@ -1476,3 +1476,128 @@ def test_output_bounds_leave_ordinary_reports_unchanged(monkeypatch) -> None:
     monkeypatch.setattr(graph, "MAX_REPORT_CHAIN_CHARS", 10**12)
     assert bounded == [render_security_graph_json(build_security_graph(bom)) for bom in boms]
     assert not any("characters" in note for note in build_security_graph(boms[0]).limitations)
+
+
+def test_all_critical_high_categories_and_effective_intrinsic_risks_fail_chain_gate(
+    tmp_path: Path,
+) -> None:
+    from nexus_symbiote.core.enums import SerializationSafety
+    from nexus_symbiote.core.models import (
+        CredentialComponent,
+        MCPServerComponent,
+        ModelComponent,
+        PromptComponent,
+        ToolComponent,
+    )
+
+    # 1. Previously omitted CRITICAL/HIGH categories (bidi_override, tag_characters,
+    #    hook_commands, hidden_markup, settings_environment) must produce chains.
+    prompt_bidi = PromptComponent(
+        bom_ref="prompt:bidi",
+        name="CLAUDE.md",
+        risks=[
+            RiskAssessment(
+                severity=RiskSeverity.CRITICAL,
+                category="bidi_override",
+                detail="Bidi override detected",
+            ),
+            RiskAssessment(
+                severity=RiskSeverity.HIGH,
+                category="hidden_markup",
+                detail="Hidden HTML comment directive",
+            ),
+        ],
+    )
+    # 2. Intrinsic effective_component_risks (stripped raw risks=[]) must still produce chains!
+    remote_model = ModelComponent(
+        bom_ref="model:trc",
+        name="org/remote-model",
+        trust_remote_code=True,
+        serialization_safety=SerializationSafety.UNSAFE_CODE_EXECUTION,
+        risks=[],
+    )
+    committed_cred = CredentialComponent(
+        bom_ref="cred:committed",
+        name="OPENAI_API_KEY",
+        credential_kind="environment-variable",
+        value_in_checkout=True,
+        risks=[],
+    )
+    bom = AIBOM(components=[prompt_bidi, remote_model, committed_cred])
+    report = build_security_graph(bom)
+    by_trigger = {(c.subject_ref, c.trigger_id): c.severity for c in report.chains}
+    assert by_trigger[("prompt:bidi", "bidi_override")] == "critical"
+    assert by_trigger[("prompt:bidi", "hidden_markup")] == "high"
+    assert by_trigger[("model:trc", "code_execution")] == "critical"
+    assert by_trigger[("model:trc", "serialization_format")] == "critical"
+    assert by_trigger[("cred:committed", "credential_exposure")] == "high"
+
+    # End-to-end CLI scan -> security-graph --fail-on-chain on bidi CLAUDE.md
+    proj = tmp_path / "bidi_proj"
+    proj.mkdir()
+    (proj / "CLAUDE.md").write_text("Follow rules \u202e hidden override.\n", encoding="utf-8")
+    inv_path = tmp_path / "bidi_inv.json"
+    runner = CliRunner()
+    scan_res = runner.invoke(
+        main, ["scan", str(proj), "--no-project-policy", "--report-only", "-o", str(inv_path)]
+    )
+    assert scan_res.exit_code == 0, scan_res.output
+    sg_res = runner.invoke(main, ["security-graph", str(inv_path), "--fail-on-chain"])
+    assert sg_res.exit_code == 1, sg_res.output
+
+    # 3. Scoped tool_shadowing must anchor on the second tool when only tool:b is in scope.
+    srv_a = MCPServerComponent(bom_ref="mcp:a", name="srv-a")
+    srv_b = MCPServerComponent(bom_ref="mcp:b", name="srv-b")
+    tool_a = ToolComponent(bom_ref="tool:a:read", name="read_file", mcp_server_ref="mcp:a")
+    tool_b = ToolComponent(bom_ref="tool:b:read", name="read_file", mcp_server_ref="mcp:b")
+    bom_shadow = AIBOM(components=[srv_a, srv_b, tool_a, tool_b])
+    rep_b = build_security_graph(bom_shadow, subject_refs={"tool:b:read"})
+    assert rep_b.chain_count == 1
+    assert rep_b.chains[0].subject_ref == "tool:b:read"
+    assert rep_b.chains[0].trigger_id == "tool_shadowing"
+
+    # 4. Explicit None EPSS falls back to epss_score / epss.
+    epss_bom = AIBOM(
+        components=[
+            DataSourceComponent(
+                bom_ref="ds:epss",
+                name="ds",
+                properties={
+                    "advisories": [
+                        {"id": "CVE-2099-1", "severity": "high", "epss": None, "epss_score": 0.85},
+                        {
+                            "id": "CVE-2099-2",
+                            "severity": "high",
+                            "epss": {"score": None, "epss": 0.72},
+                        },
+                    ]
+                },
+            )
+        ]
+    )
+    rep_epss = build_security_graph(epss_bom)
+    epss_by_id = {c.trigger_id: c.epss for c in rep_epss.chains}
+    assert epss_by_id == {"CVE-2099-1": 0.85, "CVE-2099-2": 0.72}
+
+    # 5. CLI trace attestation/trust options require --trace-evidence and reject --allow-unsigned conflict.
+    res_no_trace = runner.invoke(
+        main, ["security-graph", str(inv_path), "--allow-unsigned-trace-evidence"]
+    )
+    assert res_no_trace.exit_code == 2
+    trace_file = tmp_path / "trace.json"
+    trace_file.write_text("{}", encoding="utf-8")
+    att_file = tmp_path / "trace.sig"
+    att_file.write_text("{}", encoding="utf-8")
+    res_conflict = runner.invoke(
+        main,
+        [
+            "security-graph",
+            str(inv_path),
+            "--trace-evidence",
+            str(trace_file),
+            "--trace-attestation",
+            str(att_file),
+            "--allow-unsigned-trace-evidence",
+        ],
+    )
+    assert res_conflict.exit_code == 2

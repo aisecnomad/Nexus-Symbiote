@@ -39,6 +39,7 @@ from nexus_symbiote.graph import (
 from nexus_symbiote.risk_classes import RiskClass, classify
 from nexus_symbiote.trifecta import analyze_trifecta
 from nexus_symbiote.utils.terminal import neutralize
+from nexus_symbiote.validators.risk import effective_component_risks
 from nexus_symbiote.vex_decisions import ExecutionEvidence, LoadedAdvisoryReport
 
 SECURITY_GRAPH_SCHEMA = "nexus-symbiote/security-graph/v1"
@@ -58,19 +59,6 @@ _SEVERITY_ORDER: dict[str, int] = {
     "info": 4,
     "unknown": 5,
 }
-_TRIGGER_RISK_CATEGORIES = frozenset(
-    {
-        "tool_description_poisoning",
-        "instruction_injection",
-        "serialization_format",
-        "launch_context",
-        "credential_exposure",
-        "known_vulnerability",
-        "capability_scope",
-        "oversight_gap",
-        "tool_shadowing",
-    }
-)
 _CREDENTIAL_PROP_KEYS = (
     "env_vars_referenced",
     "credential_env_vars",
@@ -250,7 +238,8 @@ def _normalize_severity(raw: object) -> str:
 
 def _parse_epss(raw: object) -> float | None:
     if isinstance(raw, dict):
-        raw = raw.get("score", raw.get("epss"))
+        score = raw.get("score")
+        raw = raw.get("epss") if score is None else score
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 <= raw <= 1:
         return None
     return round(float(raw), 6)
@@ -328,13 +317,14 @@ def _collect_advisories(
             if isinstance(raw_aliases, list)
             else ()
         )
+        epss_raw = raw.get("epss")
         by_subject[ref].append(
             _AdvisoryEntry(
                 advisory_id=adv_id,
                 component_ref=ref,
                 severity=_normalize_severity(raw.get("severity")),
                 kev=_parse_kev(raw),
-                epss=_parse_epss(raw.get("epss", raw.get("epss_score"))),
+                epss=_parse_epss(raw.get("epss_score") if epss_raw is None else epss_raw),
                 source=source,
                 aliases=aliases,
             )
@@ -675,8 +665,9 @@ def build_security_graph(
     advisories = _collect_advisories(bom, advisory_report, scope)
     trifectas: dict[str, dict[str, str]] = defaultdict(dict)
     for finding in trifecta_report.findings:
-        if finding.component_refs and finding.component_refs[0] in scope:
-            kinds = trifectas[finding.component_refs[0]]
+        anchor_ref = next((ref for ref in finding.component_refs if ref in scope), None)
+        if anchor_ref is not None:
+            kinds = trifectas[anchor_ref]
             sev = finding.severity.value
             if (
                 finding.kind not in kinds
@@ -698,11 +689,8 @@ def build_security_graph(
                 adv.source,
             )
         best_by_cat: dict[str, str] = {}
-        for risk in subject.risks:
-            if (
-                risk.severity in (RiskSeverity.CRITICAL, RiskSeverity.HIGH)
-                and risk.category in _TRIGGER_RISK_CATEGORIES
-            ):
+        for risk in effective_component_risks(subject):
+            if risk.severity in (RiskSeverity.CRITICAL, RiskSeverity.HIGH):
                 sev = risk.severity.value
                 if (
                     risk.category not in best_by_cat
@@ -717,12 +705,20 @@ def build_security_graph(
     priorities: list[tuple[bool, int, float, str]] = []
     chains: list[AttackChain] = []
     total = total_kev_chains = 0
-    for ref in sorted(scope):
+    subject_triggers = [(ref, list(triggers(nodes[ref]))) for ref in sorted(scope)]
+    subject_triggers.sort(
+        key=lambda item: (
+            not any(t[3] for t in item[1]),
+            min((_SEVERITY_ORDER[t[2]] for t in item[1]), default=99),
+            item[0],
+        )
+    )
+    for ref, item_triggers in subject_triggers:
+        if not item_triggers:
+            continue
         subject = nodes[ref]
-        context = None
-        for trigger_kind, trigger_id, base, kev, epss, kind, method in triggers(subject):
-            if context is None:
-                context = exposure(ref)
+        context = exposure(ref)
+        for trigger_kind, trigger_id, base, kev, epss, kind, method in item_triggers:
             total += 1
             total_kev_chains += int(kev)
             severity = _chain_severity(

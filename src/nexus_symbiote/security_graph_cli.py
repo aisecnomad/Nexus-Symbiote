@@ -142,7 +142,15 @@ def register_security_graph_commands(main: click.Group) -> None:
                 raise click.ClickException(neutralize(exc)) from exc
 
         execution_evidence = None
-        if trace_path is not None:
+        if trace_path is None:
+            if trace_attestation is not None or trusted_keys or allow_unsigned_trace_evidence:
+                raise click.UsageError("trace attestation/trust options require --trace-evidence")
+        else:
+            if allow_unsigned_trace_evidence and (trace_attestation is not None or trusted_keys):
+                raise click.UsageError(
+                    "--allow-unsigned-trace-evidence cannot be combined with "
+                    "--trace-attestation or --trusted-key"
+                )
             try:
                 execution_evidence = load_execution_evidence(
                     trace_path,
