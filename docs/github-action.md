@@ -46,7 +46,7 @@ Outputs: `result` (`passed` or `failed`), `aibom-digest` (`sha256:<hex>` of the 
 | --- | --- | --- |
 | **Collection & default excludes** | `scan-path`, `accept-default-excludes`, `limits` | Accepts root `.git` by default (`root:.git`; explicit `.git` also accepts nested submodule metadata files; set `'false'` to flag every occupied built-in exclusion). `limits` raises [collection limits](collection-limits.md#set-a-limit) (e.g. `'entries=200000,model-total-bytes=512GiB'`); job-level `NEXUS_SYMBIOTE_LIMITS` is ignored. |
 | **Completeness & integrity** | `validate`, `validate-integrity`, `signature-policy`, `allow-unsigned-discovery` | `validate: 'true'` requires complete coverage plus at least one verified digest/signature with zero unknown evidence. Models pass only as SafeTensors with every weight file signed/pinned in caller-owned `signature-policy` ([model integrity](model-integrity.md#operator-signature-policy)). Unsigned ShadowScan reports fail unless `allow-unsigned-discovery: 'true'` (warns). Note: an instruction file digest satisfies integrity without verifying MCP servers ([known limitations](known-limitations.md#gates-and-drift))—use `reviewed-baseline` to gate MCP changes. Set `validate-integrity: 'false'` to check completeness only, or `validate: 'false'` to skip both. |
-| **Risk gate** | `risk-check`, `fail-on-severity`, `risk-threshold` | Always reconciles against `scan-path` with the same signer policy. `fail-on-severity` defaults to **`high`** (set `critical` for CLI default or `none` to disable with warning). `risk-threshold` (0–100) gates the uncapped risk sum (`'0'` disables only the score threshold—severity, `invalid_safetensors`, completeness, and missing-evidence gates remain active). |
+| **Risk gate** | `risk-check`, `fail-on-severity`, `risk-threshold`, `credential-allowlist` | Always reconciles against `scan-path` with the same signer policy. `fail-on-severity` defaults to **`high`** (set `critical` for CLI default or `none` to disable with warning). `risk-threshold` (0–100) gates the uncapped risk sum (`'0'` disables only the score threshold—severity, `invalid_safetensors`, completeness, and missing-evidence gates remain active). |
 | **Drift gate** | `reviewed-baseline`, `reviewed-baseline-attestation`, `trusted-keys`, `source-binding-key` | Compares an absolute baseline path **outside the workspace** via `diff --fail-on-alert`, exporting `drift-passed` and `drift-alerts`. Requires a ≥32-char `source-binding-key` / `NEXUS_SYMBIOTE_SOURCE_BINDING_KEY` (refuses baseline without it; warns if absent without baseline). Optionally verifies a DSSE `reviewed` attestation using caller-owned Ed25519 public key PEMs outside `GITHUB_WORKSPACE` before diffing ([drift gate](drift-gate.md)). |
 | **Provenance & SARIF** | `attest`, `sarif-upload`, `artifact-name`, `sarif-category` | `attest: 'true'` signs build provenance via `actions/attest-build-provenance` (requires `id-token: write`, `attestations: write`). `sarif-upload: 'true'` uploads SARIF (requires `security-events: write`; skipped with warning when ShadowScan discovery is merged). Give multiple Action steps distinct `artifact-name` and `sarif-category` values. |
 
@@ -75,3 +75,20 @@ Write the signer policy **outside the workspace** from a trusted repository or o
 - On POSIX, the file and every ancestor directory must be owned by the caller or root; the file must be owner-writable only (`0600` inside a `0700` directory recommended, with `022` umask), and any group-/world-writable ancestor must have the sticky bit.
 - In `container:` jobs where the host UID owns `runner.temp`, mount operator files under a container-owned or root-owned path (for example `/run/nexus-operator/signers.json`) and remove group write bits (avoid `2775` `fsGroup` volumes).
 - The Action snapshots one private copy into a verified temp directory (`RUNNER_TEMP`, platform temp dir, or `/tmp`), reports its SHA-256 in `signature-policy-digest`, and verifies signatures offline exclusively against the trust root embedded in its hash-locked `sigstore` package.
+
+## Suppress a reviewed credential sample
+
+The Action runs every command with `--no-project-policy`, so a `.nexus-symbiote-credential-allowlist.yaml` in the checkout is never read: a pull request cannot vouch for its own tokens. To suppress a reviewed sample, such as a vendor's documented example key, write a [credential allowlist](credential-allowlist.md#an-operators-list) **outside the workspace** from a trusted variable and name it in `credential-allowlist`:
+
+```yaml
+      - name: Write the credential allowlist
+        env:
+          CREDENTIAL_ALLOWLIST: ${{ vars.NEXUS_SYMBIOTE_CREDENTIAL_ALLOWLIST }}
+        run: printf '%s' "$CREDENTIAL_ALLOWLIST" > "$RUNNER_TEMP/credential-allowlist.yaml"
+      - uses: aisecnomad/Nexus-Symbiote@<reviewed-40-character-commit-sha>
+        with:
+          scan-path: .
+          credential-allowlist: ${{ runner.temp }}/credential-allowlist.yaml
+```
+
+The ownership and path rules of `signature-policy` apply, with a 64 KiB limit. The Action passes one private snapshot to collection, validation and the risk gate. Each records, in `policy_weakened`, how many findings every entry suppressed or that it was unused; the inventory in the evidence artifact keeps that record.

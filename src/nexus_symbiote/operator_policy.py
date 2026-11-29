@@ -54,9 +54,10 @@ class LoadedOperatorPolicy:
 
 
 def _read_confined_operator_policy(
-    policy_path: Path, root: Path | None, *, attestation: bool = False
+    policy_path: Path, root: Path | None, *, attestation: bool = False, label: str | None = None
 ) -> tuple[bytes, str]:
-    label = "Operator policy attestation" if attestation else "Operator policy"
+    named = label is not None
+    label = label or ("Operator policy attestation" if attestation else "Operator policy")
     inside_msg = (
         f"{label} must be provisioned outside the scanned project and outside "
         "every repository that holds it"
@@ -108,8 +109,8 @@ def _read_confined_operator_policy(
         raise
     except OSError as exc:
         message = (
-            "Operator policy attestation cannot be safely read"
-            if attestation
+            f"{label} cannot be safely read"
+            if named or attestation
             else "Selected operator policy cannot be safely read"
         )
         raise OperatorPolicyError(message) from exc

@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from nexus_symbiote.utils.crypto import SigstoreArtifactPolicy
 
 DEBUG_KEY = "nexus_symbiote.debug"
+_ALLOWLIST_SOURCE = "nexus_symbiote.credential_allowlist_source"
 BUILTIN_SCANNERS = "mcp, model, prompt, rag, registry, a2a, ide_agents, shadowscan"
 # Gate reports name the agent manifest and the graph check like collectors.
 MANIFEST = "agent.yaml"
@@ -211,19 +212,36 @@ def _bind_project_credential_policy(
     ignore_project: bool,
     allow_weakening: bool,
     operator: Policy | None,
+    operator_allowlist: Path | None = None,
 ) -> str | None:
     """Apply reviewed suppressions for this command and its local recollection."""
     from nexus_symbiote.credential_allowlist import (
+        AllowlistError,
         bind_credential_allowlist,
         load_credential_allowlist,
+        load_operator_credential_allowlist,
     )
 
     accepted = None
     error = None
+    source = "project"
+    if operator_allowlist is not None:
+        try:
+            accepted = load_operator_credential_allowlist(operator_allowlist, root)
+        except AllowlistError as exc:
+            raise click.BadParameter(str(exc), param_hint="--credential-allowlist") from None
+        source = "operator"
+        weakened.append("operator credential allowlist")
     if root is not None and not ignore_project:
         proposed, error = load_credential_allowlist(root, exclude_paths=policy.scan.exclude_paths)
         if proposed.allow:
-            if operator is not None:
+            if operator_allowlist is not None:
+                echo_line(
+                    "WARNING: the operator credential allowlist replaces checkout credential "
+                    "suppressions.",
+                    err=True,
+                )
+            elif operator is not None:
                 echo_line(
                     "WARNING: operator policy withholds checkout credential suppressions.", err=True
                 )
@@ -237,8 +255,18 @@ def _bind_project_credential_policy(
                     "WARNING: checkout credential suppressions require --accept-project-policy.",
                     err=True,
                 )
-    click.get_current_context().with_resource(bind_credential_allowlist(accepted))
+    context = click.get_current_context()
+    context.with_resource(bind_credential_allowlist(accepted))
+    context.meta[_ALLOWLIST_SOURCE] = source if accepted is not None else None
     return error
+
+
+def _credential_allowlist_record() -> list[str]:
+    """What the bound allowlist suppressed so far, for the command's record of relaxations."""
+    from nexus_symbiote.credential_allowlist import credential_allowlist_usage
+
+    source = click.get_current_context().meta.get(_ALLOWLIST_SOURCE)
+    return credential_allowlist_usage(source) if source else []
 
 
 def _policy_with_source(
@@ -335,11 +363,16 @@ def _inventory_policy(
     operator: Policy | None = None,
     operator_digest: str | None = None,
     operator_signers: tuple[str, ...] = (),
+    operator_allowlist: Path | None = None,
 ) -> tuple[Policy, str, list[str], dict[str, str] | None]:
     """Policy for a command that reads an inventory: only a named project or operator supplies one."""
     from nexus_symbiote.policy import default_policy, nearest_policy_file, weakened_settings
 
     _LAST_CLAMPED_SETTINGS.set(())
+    if operator_allowlist is not None and project is None:
+        raise click.BadParameter(
+            "--credential-allowlist requires --project", param_hint="--credential-allowlist"
+        )
     if project is not None:
         result = _policy_with_source(
             project,
@@ -358,6 +391,7 @@ def _inventory_policy(
             ignore_project=ignore_project,
             allow_weakening=allow_weakening,
             operator=operator,
+            operator_allowlist=operator_allowlist,
         ):
             raise click.ClickException(error)
         return result
@@ -833,6 +867,11 @@ def _operator_policy_options(func: _F) -> _F:
             show_default=True,
             help="Maximum attestation age in days when --operator-policy-attestation is verified (0 disables).",
         ),
+        click.option(
+            "--credential-allowlist",
+            type=click.Path(exists=True, dir_okay=False, path_type=Path),
+            help="Operator's credential allowlist YAML outside the scanned checkout; it replaces the checkout's list and applies with --no-project-policy.",
+        ),
     )
 
 
@@ -1194,6 +1233,7 @@ def scan(
     operator_policy_key: tuple[Path, ...] = (),
     allow_unsigned_operator_policy: bool = False,
     operator_policy_max_age_days: int = 90,
+    credential_allowlist: Path | None = None,
     no_project_policy: bool = False,
     accept_project_policy: bool = False,
     accept_default_excludes: bool = False,
@@ -1247,6 +1287,7 @@ def scan(
         ignore_project=no_project_policy,
         allow_weakening=accept_project_policy,
         operator=op_policy,
+        operator_allowlist=credential_allowlist,
     )
     signature_policies = _signer_policies(signature_policy, root)
     output_format = output_format or policy.output.default_format
@@ -1417,6 +1458,9 @@ def scan(
     )
     if len(scan_failures) > env_failure_count:
         failures_by["env_credentials"] = scan_failures[env_failure_count:]
+    if suppressed := _credential_allowlist_record():
+        # A suppressed finding leaves the inventory; this is the record that it existed.
+        aibom.metadata.policy_weakened = [*(aibom.metadata.policy_weakened or []), *suppressed]
     graph_failures = validate_graph(aibom)
     scan_failures.extend(graph_failures)
     if graph_failures:
@@ -2213,6 +2257,7 @@ def validate(
     operator_policy_key: tuple[Path, ...] = (),
     allow_unsigned_operator_policy: bool = False,
     operator_policy_max_age_days: int = 90,
+    credential_allowlist: Path | None = None,
     no_project_policy: bool = False,
     accept_project_policy: bool = False,
     accept_default_excludes: bool = False,
@@ -2290,6 +2335,7 @@ def validate(
         operator=op_policy,
         operator_digest=op_digest,
         operator_signers=op_signers,
+        operator_allowlist=credential_allowlist,
     )
     minimum = policy.validation.minimum_assurance_level
     if minimum == "verified":
@@ -2382,7 +2428,7 @@ def validate(
         "verification_mode": "static-offline",
         "assessment_basis": basis,
         "policy_source": policy_source,
-        "policy_weakened": policy_weakened,
+        "policy_weakened": [*policy_weakened, *_credential_allowlist_record()],
         "completeness": completeness,
         "integrity": integrity,
         **({"attestation": attestation_report} if attestation_report is not None else {}),
@@ -2506,6 +2552,7 @@ def risk(
     operator_policy_key: tuple[Path, ...] = (),
     allow_unsigned_operator_policy: bool = False,
     operator_policy_max_age_days: int = 90,
+    credential_allowlist: Path | None = None,
     no_project_policy: bool = False,
     accept_project_policy: bool = False,
     accept_default_excludes: bool = False,
@@ -2593,6 +2640,7 @@ def risk(
         operator=op_policy,
         operator_digest=op_digest,
         operator_signers=op_signers,
+        operator_allowlist=credential_allowlist,
     )
     threshold_from_cli = threshold is not None or no_score_threshold
     threshold = threshold if threshold is not None else policy.risk.fail_threshold
@@ -2633,6 +2681,8 @@ def risk(
             signature_policies=signature_policies,
             accept_default_excludes=accept_default_excludes or accept_default_exclude,
         )
+        # The recollection is what applies the allowlist; record what it suppressed.
+        context["policy_weakened"] = [*policy_weakened, *_credential_allowlist_record()]
         discovery: list[str] = []
         if discovery_signature_required(
             policy.validation.require_discovery_signature or require_discovery_signature,

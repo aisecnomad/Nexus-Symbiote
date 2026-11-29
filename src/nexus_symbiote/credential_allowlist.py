@@ -5,6 +5,10 @@ scan root: ``.nexus-symbiote-credential-allowlist.yaml``. Absence suppresses
 nothing. A broken file suppresses nothing and is a collection failure. Each entry
 is one SHA-256 fingerprint or one path glob, and a reason. ``--no-project-policy``
 does not load it.
+
+An operator can name a list of their own with ``--credential-allowlist``. That file
+sits outside the scanned checkout, replaces the checkout's list, and applies with
+``--no-project-policy``; a defect in it is an error, never an empty list.
 """
 
 from __future__ import annotations
@@ -39,6 +43,11 @@ _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 
 _ALLOW: ContextVar[CredentialAllowlist | None] = ContextVar("ns_credential_allowlist", default=None)
 _PATH: ContextVar[str] = ContextVar("ns_credential_allowlist_path", default="")
+# What each entry of the bound list suppressed in this run: entry index to the files, and
+# with each file the token digest or "" for a whole store, that it matched.
+_USED: ContextVar[dict[int, set[tuple[str, str]]] | None] = ContextVar(
+    "ns_credential_allowlist_used", default=None
+)
 
 
 class AllowlistError(ValueError):
@@ -70,13 +79,17 @@ class CredentialAllowlist(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     allow: list[AllowEntry] = Field(default_factory=list, max_length=_MAX_ENTRIES)
 
-    def suppresses(self, rel_path: str, digest: str) -> bool:
-        for entry in self.allow:
-            if entry.fingerprint is not None and entry.fingerprint == digest:
-                return True
+    def matching(self, rel_path: str, digest: str | None) -> int | None:
+        """The first entry that names this token, or the file that holds it."""
+        for index, entry in enumerate(self.allow):
+            if entry.fingerprint is not None and digest is not None and entry.fingerprint == digest:
+                return index
             if entry.path is not None and path_glob_matches(entry.path, rel_path):
-                return True
-        return False
+                return index
+        return None
+
+    def suppresses(self, rel_path: str, digest: str) -> bool:
+        return self.matching(rel_path, digest) is not None
 
 
 def _check_glob(pattern: str) -> None:
@@ -85,14 +98,16 @@ def _check_glob(pattern: str) -> None:
         or len(pattern) > _MAX_PATTERN
         or "\\" in pattern
         or pattern.startswith("/")
-        or "\x00" in pattern
+        # The glob is repeated in the run's record of what it suppressed.
+        or not pattern.isprintable()
     ):
         raise ValueError("path glob must be a relative pattern")
     parts = pattern.split("/")
     if len(parts) > _MAX_PATTERN_PARTS or any(part == ".." or part == "" for part in parts):
         raise ValueError("path glob must be a relative pattern")
-    if set(pattern) <= set("*?/"):
-        # Only wildcards: the entry would silence the detector for every file it reaches.
+    if all("*" in part or "?" in part for part in parts):
+        # No segment is a plain name: "**/*.*" or "**/.*" would silence the detector for
+        # nearly every file. One literal file or directory name keeps an entry reviewable.
         raise ValueError("path glob must name a file or directory")
 
 
@@ -174,13 +189,67 @@ def load_credential_allowlist(
     return loaded, None
 
 
+def load_operator_credential_allowlist(path: Path, root: Path | None) -> CredentialAllowlist:
+    """Read the list an operator names. It must sit outside the scanned checkout."""
+    from nexus_symbiote.operator_policy import OperatorPolicyError, _read_confined_operator_policy
+
+    try:
+        raw, _ = _read_confined_operator_policy(path, root, label="Credential allowlist")
+    except OperatorPolicyError as exc:
+        raise AllowlistError(str(exc)) from None
+    if len(raw) > _MAX_BYTES:
+        raise AllowlistError(f"Credential allowlist exceeds {_MAX_BYTES} bytes")
+    try:
+        parsed: Any = parse_yaml_mapping(raw.decode("utf-8"), max_nodes=4096)
+        return CredentialAllowlist.model_validate(parsed)
+    except (PolicyError, UnicodeDecodeError, ValueError):
+        raise AllowlistError("Credential allowlist is not a valid allowlist") from None
+
+
 @contextmanager
 def bind_credential_allowlist(allowlist: CredentialAllowlist | None) -> Iterator[None]:
     token = _ALLOW.set(allowlist)
+    used = _USED.set({})
     try:
         yield
     finally:
+        _USED.reset(used)
         _ALLOW.reset(token)
+
+
+def _note(index: int, rel_path: str, digest: str) -> None:
+    used = _USED.get()
+    if used is not None:
+        used.setdefault(index, set()).add((rel_path, digest))
+
+
+def credential_allowlist_usage(source: str) -> list[str]:
+    """One line per entry of the bound list: what it suppressed in this run, or that it did not.
+
+    A suppressed finding leaves the inventory, so this is its record. An entry is named by
+    its position and kind; a fingerprint is not repeated, and no token or digest appears.
+    """
+    allow, used = _ALLOW.get(), _USED.get() or {}
+    if allow is None:
+        return []
+    lines = []
+    for index, entry in enumerate(allow.allow):
+        kind = "fingerprint" if entry.fingerprint is not None else f"path {entry.path}"
+        matched = used.get(index, set())
+        files = len({rel_path for rel_path, _ in matched})
+        tokens = len({pair for pair in matched if pair[1]})
+        stores = len({rel_path for rel_path, digest in matched if not digest})
+        if not matched:
+            outcome = "unused"
+        else:
+            parts = []
+            if tokens:
+                parts.append(f"{tokens} vendor token finding(s)")
+            if stores:
+                parts.append(f"{stores} env file(s)")
+            outcome = f"suppressed {' and '.join(parts)} in {files} file(s)"
+        lines.append(f"{source} credential allowlist entry {index + 1} ({kind}): {outcome}")
+    return lines
 
 
 @contextmanager
@@ -198,12 +267,19 @@ def credential_suppressed(literal: str, *, rel_path: str | None = None) -> bool:
     if allow is None or not allow.allow:
         return False
     digest = hashlib.sha256(normalize_credential(literal).encode("utf-8")).hexdigest()
-    return allow.suppresses(_PATH.get() if rel_path is None else rel_path, digest)
+    path = _PATH.get() if rel_path is None else rel_path
+    index = allow.matching(path, digest)
+    if index is None:
+        return False
+    _note(index, path, digest)
+    return True
 
 
 def credential_path_suppressed(rel_path: str) -> bool:
     """Store assignments can only be suppressed by path, without hashing their values."""
     allow = _ALLOW.get()
-    return allow is not None and any(
-        entry.path is not None and path_glob_matches(entry.path, rel_path) for entry in allow.allow
-    )
+    index = None if allow is None else allow.matching(rel_path, None)
+    if index is None:
+        return False
+    _note(index, rel_path, "")
+    return True

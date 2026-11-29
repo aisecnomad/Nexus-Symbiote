@@ -11,9 +11,36 @@ Suppression is a file at the scan root, not a key in `.nexus-symbiote.yaml` (tha
 - `.nexus-symbiote-credential-allowlist.yaml`, or
 - `.nexus-symbiote-credential-allowlist.yml`
 
-A checkout can request credential suppressions. Pass `--accept-project-policy` to apply a reviewed allowlist to `scan`, `validate --project`, and `risk --project`. Each command records the accepted relaxation in `policy_weakened`. An operator policy withholds checkout credential suppressions. The MCP collector still redacts recognized literals from output, including reviewed samples.
+A checkout can request credential suppressions. Pass `--accept-project-policy` to apply a reviewed allowlist to `scan`, `validate --project`, and `risk --project`. An operator policy withholds checkout credential suppressions. The MCP collector still redacts recognized literals from output, including reviewed samples.
 
 A missing file suppresses nothing. A case variant of either filename, both names at once, a file over 64 KiB, undecodable bytes, or a document that is not the mapping below suppresses nothing and is a collection failure. `--no-project-policy` does not load the file.
+
+## An operator's list
+
+A checkout that vouches for its own tokens is not a review. When the gate runs with `--no-project-policy`, as the GitHub Action does, pass a list kept outside the checkout instead:
+
+```bash
+nexus-symbiote scan . --no-project-policy --credential-allowlist "$RUNNER_TEMP/credential-allowlist.yaml" -o aibom.json
+```
+
+```bash
+nexus-symbiote risk aibom.json --project . --no-project-policy --credential-allowlist "$RUNNER_TEMP/credential-allowlist.yaml"
+```
+
+`--credential-allowlist` takes the same YAML as the checkout file. `scan`, `validate --project` and `risk --project` accept it; `validate` and `risk` refuse it without `--project`. The file must sit outside the scanned project and every repository that holds it, and is read with the same checks as `--operator-policy`: no symlinks, no hard links, a regular file of at most 64 KiB. A defect in it (unreadable, invalid YAML, an unknown key, a refused glob) stops the command with exit code 2; it never becomes an empty list. It replaces the checkout's list, which is then not applied, with a warning.
+
+In the Action, set the `credential-allowlist` input to a path the workflow writes under `RUNNER_TEMP` from a trusted source ([GitHub Action](github-action.md#suppress-a-reviewed-credential-sample)).
+
+## What the run records
+
+A suppressed finding leaves the inventory, so each command records what the list did in `policy_weakened`: the inventory's `metadata.policy_weakened`, and the `policy_weakened` field of the `validate` and `risk` JSON reports. The first line names the list, `project credential allowlist` or `operator credential allowlist`. Then each entry gets one line, by position and kind:
+
+```text
+operator credential allowlist entry 1 (path CLAUDE.md): suppressed 1 vendor token finding(s) in 1 file(s)
+operator credential allowlist entry 2 (fingerprint): unused
+```
+
+A fingerprint is not repeated, and no token appears. An `unused` entry is a candidate for removal. The counts cover the collection that command ran: `scan` records its own pass, and `validate --project` and `risk --project` record the pass they repeat against the checkout.
 
 ```yaml
 allow:
@@ -28,7 +55,7 @@ Each entry has a `reason` (one line, at most 200 characters, not blank) and exac
 | Field | Matches |
 | --- | --- |
 | `fingerprint` | 64 lowercase hex digits. SHA-256 of the token after NFKC and after format characters, spaces and variation selectors are removed. The finding does not print this digest. |
-| `path` | A relative glob. `*` is one path segment, `**` is any number of segments. No absolute path, backslash, or `..`, and not only wildcards: `**`, `*` and `**/*` are refused. |
+| `path` | A relative glob. `*` is one path segment, `**` is any number of segments. No absolute path, backslash, `..`, or control or format character. At least one segment must be a plain name without `*` or `?`: `docs/**`, `**/README.md` and `docs/**/*.md` are accepted; `**`, `*`, `**/*`, `**/*.*`, `**/.*` and `*.md` are refused, because each reaches nearly every file. |
 
 A path entry suppresses every vendor-shaped token in each matching file. A fingerprint entry suppresses that spelling wherever the active file path is set. At most 256 entries.
 

@@ -265,3 +265,235 @@ def test_case_variant_refuses_checkout_suppressions(tmp_path: Path, canonical: b
     allow, error = load_credential_allowlist(tmp_path)
     assert not allow.allow
     assert error and "case" in error
+
+
+_AWS_SAMPLE = "AKIA" + "IOSFODNN7EXAMPLE"
+
+
+def _project_with_a_documented_sample(tmp_path: Path) -> tuple[Path, Path]:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "CLAUDE.md").write_text(
+        f"# Deploy\n\nSet `AWS_ACCESS_KEY_ID={_AWS_SAMPLE}` as the vendor documents.\n",
+        encoding="utf-8",
+    )
+    reviewed = tmp_path / "operator" / "allow.yaml"
+    reviewed.parent.mkdir()
+    reviewed.write_text(
+        'allow:\n  - path: "CLAUDE.md"\n    reason: "Vendor documentation sample."\n'
+        '  - path: "docs/examples/**"\n    reason: "Nothing here yet."\n',
+        encoding="utf-8",
+    )
+    return project, reviewed
+
+
+def _credential_findings(inventory: Path) -> int:
+    return sum(
+        risk.category == "credential_exposure"
+        for component in AIBOM.load(inventory).components
+        for risk in component.risks
+    )
+
+
+def test_an_operator_list_applies_without_checkout_policy_and_records_each_entry(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    out = tmp_path / "inventory.json"
+    runner = CliRunner()
+    base = ["--no-project-policy"]
+    listed = [*base, "--credential-allowlist", str(reviewed)]
+
+    plain = runner.invoke(main, ["scan", str(project), "--report-only", "-o", str(out), *base])
+    assert plain.exit_code == 0, plain.output
+    assert _credential_findings(out) == 1
+    assert AIBOM.load(out).metadata.policy_weakened in (None, [])
+
+    scan = runner.invoke(main, ["scan", str(project), "--report-only", "-o", str(out), *listed])
+    assert scan.exit_code == 0, scan.output
+    assert _credential_findings(out) == 0
+    used = (
+        "operator credential allowlist entry 1 (path CLAUDE.md): "
+        "suppressed 1 vendor token finding(s) in 1 file(s)"
+    )
+    unused = "operator credential allowlist entry 2 (path docs/examples/**): unused"
+    assert AIBOM.load(out).metadata.policy_weakened == [
+        "operator credential allowlist",
+        used,
+        unused,
+    ]
+    assert _AWS_SAMPLE not in out.read_text(encoding="utf-8")
+
+    gate = ["--project", str(project), "--json-output"]
+    risk = runner.invoke(main, ["risk", str(out), *gate, *listed, "--fail-on-severity", "high"])
+    assert risk.exit_code == 0, risk.output
+    assert json.loads(risk.stdout)["policy_weakened"][-2:] == [used, unused]
+    validate = runner.invoke(main, ["validate", str(out), *gate, *listed])
+    assert json.loads(validate.stdout)["policy_weakened"][-2:] == [used, unused]
+
+    # The same inventory does not reconcile once the list is withheld.
+    bare = runner.invoke(main, ["risk", str(out), *gate, *base, "--fail-on-severity", "high"])
+    assert bare.exit_code == 1, bare.output
+
+
+def test_an_operator_list_replaces_the_checkout_list(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    (project / ".nexus-symbiote-credential-allowlist.yaml").write_text(
+        'allow:\n  - path: "CLAUDE.md"\n    reason: "The checkout vouches for itself."\n',
+        encoding="utf-8",
+    )
+    reviewed.write_text(
+        'allow:\n  - path: "docs/examples/**"\n    reason: "Elsewhere."\n', encoding="utf-8"
+    )
+    out = tmp_path / "inventory.json"
+    scan = CliRunner().invoke(
+        main,
+        [
+            "scan",
+            str(project),
+            "--report-only",
+            "--accept-project-policy",
+            "--credential-allowlist",
+            str(reviewed),
+            "-o",
+            str(out),
+        ],
+    )
+    assert scan.exit_code == 0, scan.output
+    assert "replaces checkout credential suppressions" in scan.output
+    assert _credential_findings(out) == 1
+    weakened = AIBOM.load(out).metadata.policy_weakened or []
+    assert "project credential allowlist" not in weakened
+    assert weakened[-1] == "operator credential allowlist entry 1 (path docs/examples/**): unused"
+
+
+def _inside_the_project(project: Path, reviewed: Path) -> Path:
+    inside = project / "allow.yaml"
+    inside.write_text(reviewed.read_text(encoding="utf-8"), encoding="utf-8")
+    return inside
+
+
+def _rewritten(text: str):  # type: ignore[no-untyped-def]
+    def build(project: Path, reviewed: Path) -> Path:
+        reviewed.write_text(text, encoding="utf-8")
+        return reviewed
+
+    return build
+
+
+@pytest.mark.parametrize(
+    "build,message",
+    [
+        (_inside_the_project, "outside the scanned project"),
+        (_rewritten("allow: [\n"), "not a valid allowlist"),
+        (_rewritten("allow:\n  - path: '**/*.*'\n    reason: Everything.\n"), "not a valid"),
+        (_rewritten("allow: []\nignore: all\n"), "not a valid allowlist"),
+        (_rewritten("# " + "x" * 64 * 1024 + "\nallow: []\n"), "exceeds 65536 bytes"),
+    ],
+)
+def test_a_defective_operator_list_stops_the_command(tmp_path: Path, build, message: str) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    out = tmp_path / "inventory.json"
+    named = build(project, reviewed)
+    scan = CliRunner().invoke(
+        main,
+        [
+            "scan",
+            str(project),
+            "--report-only",
+            "--no-project-policy",
+            "--credential-allowlist",
+            str(named),
+            "-o",
+            str(out),
+        ],
+    )
+    assert scan.exit_code == 2, scan.output
+    assert message in scan.output
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("command", ["validate", "risk"])
+def test_an_operator_list_needs_the_project_it_applies_to(tmp_path: Path, command: str) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    out = tmp_path / "inventory.json"
+    runner = CliRunner()
+    assert (
+        runner.invoke(main, ["scan", str(project), "--report-only", "-o", str(out)]).exit_code == 0
+    )
+    result = runner.invoke(main, [command, str(out), "--credential-allowlist", str(reviewed)])
+    assert result.exit_code == 2
+    assert "--credential-allowlist requires --project" in result.output
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["**/*.*", "**/.*", "*.md", "**/*.md", "?*/**", "a*/**", "docs/\x1b[2K*", "docs/\u202e*"],
+)
+def test_a_glob_without_a_plain_name_or_with_hidden_text_is_refused(pattern: str) -> None:
+    from nexus_symbiote.credential_allowlist import AllowEntry
+
+    with pytest.raises(ValueError, match="path glob must"):
+        AllowEntry(path=pattern, reason="Fixture.")
+
+
+@pytest.mark.parametrize(
+    "pattern", ["CLAUDE.md", "docs/**", "**/README.md", "docs/**/*.md", ".env", "**/.env.example"]
+)
+def test_a_glob_that_names_a_file_or_directory_is_kept(pattern: str) -> None:
+    from nexus_symbiote.credential_allowlist import AllowEntry
+
+    assert AllowEntry(path=pattern, reason="Fixture.").path == pattern
+
+
+def test_the_usage_record_counts_without_repeating_a_fingerprint_or_token() -> None:
+    from nexus_symbiote.credential_allowlist import (
+        AllowEntry,
+        CredentialAllowlist,
+        credential_allowlist_usage,
+        credential_path_suppressed,
+        credential_suppressed,
+    )
+
+    assert credential_allowlist_usage("operator") == []
+    allow = CredentialAllowlist(
+        allow=[
+            AllowEntry(fingerprint=_digest(_FAKE), reason="Sample."),
+            AllowEntry(path="deploy/.env", reason="Reviewed store."),
+            AllowEntry(path="docs/**", reason="Samples."),
+        ]
+    )
+    with bind_credential_allowlist(allow):
+        assert credential_suppressed(_FAKE, rel_path="a.md")
+        assert credential_suppressed(_FAKE, rel_path="a.md")
+        assert credential_suppressed(_FAKE, rel_path="b.md")
+        assert credential_path_suppressed("deploy/.env")
+        assert not credential_suppressed(_DUMMY, rel_path="src/app.py")
+        lines = credential_allowlist_usage("operator")
+    assert lines == [
+        "operator credential allowlist entry 1 (fingerprint): "
+        "suppressed 2 vendor token finding(s) in 2 file(s)",
+        "operator credential allowlist entry 2 (path deploy/.env): "
+        "suppressed 1 env file(s) in 1 file(s)",
+        "operator credential allowlist entry 3 (path docs/**): unused",
+    ]
+    assert _digest(_FAKE) not in "".join(lines) and _FAKE not in "".join(lines)
+    assert credential_allowlist_usage("operator") == []
