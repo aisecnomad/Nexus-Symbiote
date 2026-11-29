@@ -37,6 +37,10 @@ MAX_LITERALS = 32
 # whole, so a token split across its lines is matched as one. Only the per-file read
 # limit bounds a span: every step over it is linear.
 _CANDIDATE_CHARS = 256
+# A token split into more whitespace-separated pieces than this is not recovered. Real
+# groupings are far shorter (an access key in fours is five pieces); without the cap a
+# prefix followed by one-character words rechecks a 256-character candidate at each word.
+_MAX_PIECES = 32
 # NFKC composes a combining mark at the start of a line with the characters before it.
 _NFKC_CONTEXT = 32
 _JS_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
@@ -44,7 +48,7 @@ _BACKSLASH_JOIN = re.compile(r"\\\n")
 _PLUS_JOIN = re.compile(r"""(?s)(['"])\s*\+\s*\1""")
 # Adjacent quoted words join as the language joins them: Python across blanks on a line
 # (its joins across lines come from tokenize), a shell only where the quotes touch.
-_ADJACENT_QUOTES = re.compile(r"""(['"])[ \t]*\1""")
+_ADJACENT_QUOTES = re.compile(r"""(['"])[ \t\f]*\1""")
 _TOUCHING_QUOTES = re.compile(r"""(['"])\1""")
 # A string prefix (f, r, b, u, t, rb, ...) or a one-letter option (-H, -d) glued to a quote
 # at a word start: the quote still opens a value.
@@ -52,14 +56,6 @@ _GLUED_OPENER = re.compile(r"(?:^|[\s=:([{,])(?:[rRbBuUfFtT]{1,2}|-[A-Za-z])\Z")
 # An escape that stands for whitespace inside a string (\n, \t, \r): its letter is not part
 # of the word after it.
 _ESCAPED_SPACE = re.compile(r"\\[ntr]")
-_BACKTICK = re.compile(r"(?<!\\)`")
-# A Markdown code fence, and the fence languages that join adjacent string literals across
-# blanks as Python does. Prose and other fences keep the touching-quote rule.
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*([\w+-]*)")
-_JOINING_FENCES = frozenset({"python", "py", "python3", "py3", "pycon", "ipython"}) | frozenset(
-    {"c", "h", "cpp", "c++", "cc", "cxx", "hpp", "objc", "objective-c", "ruby", "rb"}
-)
-_MARKDOWN_SUFFIXES = frozenset({".md", ".mdc", ".markdown"})
 _CONFIG_SUFFIXES = frozenset({".json", ".jsonc", ".yaml", ".yml", ".toml"})
 _TEXT_SUFFIXES = frozenset(
     {
@@ -211,7 +207,16 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
     head = prefix.group()
     max_dots = head.count(".") + (2 if head == "eyJ" else 1 if head in _ONE_MORE_DOT else 0)
     allows_equals = head == "ATATT3"
-    while end < limit and visible[end].isspace() and not _complete_candidate(candidate):
+    if ("=" in candidate and not allows_equals) or candidate.count(".") > max_dots:
+        # The first word already holds what no shape after this prefix can.
+        return candidate, end
+    pieces = 1
+    while (
+        end < limit
+        and pieces < _MAX_PIECES
+        and visible[end].isspace()
+        and not _complete_candidate(candidate)
+    ):
         next_start = end + 1
         while next_start < limit and visible[next_start].isspace():
             next_start += 1
@@ -232,6 +237,7 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
             break
         candidate += word.group()
         end = word.end()
+        pieces += 1
     return candidate, end
 
 
@@ -336,7 +342,9 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
         last -= 1
     if last == 0 or line[last - 1].isspace() or line[last - 1] in "=:([{,":
         return True
-    return _GLUED_OPENER.search(line, 0, last) is not None
+    # Only a triple quote spans lines after a string prefix; a one-letter option may.
+    glued = _GLUED_OPENER.search(line, 0, last)
+    return glued is not None and ("-" in glued.group() or line.startswith('"""', last))
 
 
 def _normalized_window(
@@ -425,21 +433,46 @@ def _python_literal_joins(text: str) -> dict[int, tuple[int, int]]:
     return joins
 
 
-def _joining_fence_lines(original: list[str]) -> frozenset[int]:
-    """0-based lines inside a fenced code block in a language that joins adjacent literals."""
-    inside: set[int] = set()
-    fence: str | None = None
-    joining = False
-    for index, line in enumerate(original):
-        match = _FENCE.match(line)
-        if fence is None:
-            if match:
-                fence, joining = match[1], match[2].lower() in _JOINING_FENCES
-        elif match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2]:
-            fence = None
-        elif joining:
-            inside.add(index)
-    return frozenset(inside)
+# Code a backtick can sit in without opening a template literal: a comment, a quoted
+# string, or a regular expression after an operator. Each alternative ends at its own
+# close or the end of the line, so a line is read once.
+_JS_CODE = re.compile(
+    r"""//|/\*|`|'(?:[^'\\]|\\.?)*+'?|"(?:[^"\\]|\\.?)*+"?"""
+    r"""|(?:^|(?<=[(,=:\[!&|?{};>])|(?<=\breturn))[ \t]*/(?![/*])"""
+    r"""(?:[^/\\\[]|\\.?|\[(?:[^\]\\]|\\.?)*+\]?)*+/?"""
+)
+_TEMPLATE_END = re.compile(r"(?:[^`\\]|\\.?)*+`")
+
+
+def _template_lines(original: list[str]) -> list[bool]:
+    """Whether each line starts inside a JS template literal (a block comment's state is
+    carried too). A backtick in a comment, string or regular expression opens nothing."""
+    starts: list[bool] = []
+    state = ""
+    for line in original:
+        starts.append(state == "`")
+        pos = 0
+        while True:
+            if state == "`":
+                end = _TEMPLATE_END.match(line, pos)
+                if end is None:
+                    break
+                state, pos = "", end.end()
+            elif state == "*":
+                close = line.find("*/", pos)
+                if close < 0:
+                    break
+                state, pos = "", close + 2
+            else:
+                token = _JS_CODE.search(line, pos)
+                if token is None or token.group() == "//":
+                    break
+                if token.group() == "`":
+                    state = "`"
+                elif token.group() == "/*":
+                    state = "*"
+                pos = token.end()
+    return starts
 
 
 def _literal_windows(
@@ -448,7 +481,6 @@ def _literal_windows(
     python_source: bool = False,
     leading_plus: bool = False,
     adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES,
-    fences: bool = False,
 ) -> Iterator[tuple[int, str, list[int]]]:
     """First line, normalized text and continuation offsets of each continued span.
 
@@ -465,15 +497,9 @@ def _literal_windows(
     for boundary, (left, right) in reversed(joins.items()):
         lines[boundary - 1] = lines[boundary - 1][:left] + "\\"
         lines[boundary] = lines[boundary][right:]
-    fenced = _joining_fence_lines(original) if fences else frozenset()
     # Whether each line starts inside a template literal: a "+" there is text, such as a
     # diff hunk, not a concatenation broken before its operator.
-    in_template = [False] * len(original)
-    if leading_plus:
-        inside = False
-        for number, line in enumerate(original):
-            in_template[number] = inside
-            inside ^= len(_BACKTICK.findall(line)) % 2 == 1
+    in_template = _template_lines(original) if leading_plus else [False] * len(original)
     index = 0
     while index < len(lines):
         first = index
@@ -490,17 +516,22 @@ def _literal_windows(
         ):
             index += 1
             quote_open = _quote_open_after(original[index], quote_open)
-        rule = _ADJACENT_QUOTES if first in fenced else adjacent
-        normalized, boundaries = _normalized_window(lines[first : index + 1], rule)
+        normalized, boundaries = _normalized_window(lines[first : index + 1], adjacent)
         yield first + 1, normalized, boundaries
         index += 1
 
 
-def _read_from_line(other: str, literal: str, lo: int, hi: int) -> bool:
-    """Whether ``literal`` is in ``other[lo:hi]``, the part of a span match read from one
-    line, give or take its own length. Searching only that part keeps the per-line pass
-    linear when one match runs through every line of a long span."""
-    return other.find(literal, max(0, lo - len(literal)), hi + len(literal)) >= 0
+def _read_from_line(crossing: list[tuple[str, int, int]], reached: list[int], literal: str) -> bool:
+    """Whether ``literal`` is in ``other[lo:hi]`` for a span match through this line, the
+    part of it read from the line, give or take its own length, and after ``reached``.
+    Searching only that part keeps the per-line pass linear when one match runs through
+    every line of a long span, and ``reached`` when it runs through one long line."""
+    for index, (other, lo, hi) in enumerate(crossing):
+        found = other.find(literal, max(0, lo - len(literal), reached[index]), hi + len(literal))
+        if found >= 0:
+            reached[index] = found + 1
+            return True
+    return False
 
 
 def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
@@ -525,7 +556,6 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
         python_source=python_source,
         leading_plus=suffix in _JS_SUFFIXES,
         adjacent=adjacent,
-        fences=suffix in _MARKDOWN_SUFFIXES,
     ):
         for start, end, literal in _spans(normalized):
             line_no = first_line + bisect_right(boundaries, start)
@@ -544,6 +574,10 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
         starts[line_no] = sorted(set(spelled))
     for line_no, line in enumerate(io.StringIO(text, newline=None), 1):
         spelled = starts.get(line_no, [])
+        crossing = through.get(line_no, [])
+        # A line's tokens come in order, so in each match through the line the search for
+        # the next one starts after the last one found: a long line is read once per match.
+        reached = [0] * len(crossing)
         # Only a whole token: a space-split candidate the spans did not form is not one.
         # A whitespace escape is read as the space it stands for, two characters for two.
         own = _visible(_ESCAPED_SPACE.sub("  ", line.removesuffix("\n")))
@@ -555,12 +589,9 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
             # A span that ran into this token from the line before (two literals missing a
             # separator) read its tail as a token at this line; that one stands for it. At
             # most MAX_LITERALS spellings get here, as the caller refuses a file past that.
-            if any(other in literal for other in spelled):
+            if crossing and any(literal.endswith(other) for other in spelled):
                 continue
-            if any(
-                _read_from_line(other, literal, lo, hi)
-                for other, lo, hi in through.get(line_no, ())
-            ):
+            if _read_from_line(crossing, reached, literal):
                 continue
             yield line_no, literal
 

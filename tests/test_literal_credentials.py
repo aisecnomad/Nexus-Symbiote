@@ -970,23 +970,19 @@ def test_a_split_doppler_token_keeps_its_config_dot(tmp_path: Path) -> None:
     assert _finding_lines(tmp_path, "notes.md", lines) == [1, 2, 3, 4]
 
 
-def test_a_split_token_in_a_code_fence_joins_as_its_language_does(tmp_path: Path) -> None:
-    # Python and C join adjacent literals across blanks; a shell joins only touching quotes,
-    # so its array keeps two words, and the second one is the token.
+def test_quoted_package_names_in_a_code_fence_are_not_joined(tmp_path: Path) -> None:
+    # Markdown keeps the touching-quote rule inside fences too: quoted words inside another
+    # string are separate words there, and a shell array still yields its token once.
     lines = [
         "```python",
-        f'API_KEY = "{_GHP[:20]}" \\',
-        f'    "{_GHP[20:]}"',
-        f'OTHER = "{_OTHER_GHP[:20]}" "{_OTHER_GHP[20:]}"',
-        "```",
-        "```c",
-        f'const char *key = "{_GHP[:20]}" "{_GHP[20:]}";',
+        "os.system(\"pip install 'hf_transfer' 'transformers' 'accelerate'\")",
+        '!pip install "hf_transfer" "transformers" "accelerate"',
         "```",
         "```sh",
         f'T=("x" "{_OTHER_GHP}")',
         "```",
     ]
-    assert _finding_lines(tmp_path, "SKILL.md", lines) == [2, 4, 7, 10]
+    assert _finding_lines(tmp_path, "SKILL.md", lines) == [6]
 
 
 @pytest.mark.parametrize(
@@ -1043,11 +1039,12 @@ def test_a_long_continued_span_is_deduplicated_in_linear_time(
     searched = 0
     original = literals._read_from_line
 
-    def counted(other: str, literal: str, lo: int, hi: int) -> bool:
+    def counted(crossing: list[tuple[str, int, int]], reached: list[int], literal: str) -> bool:
         nonlocal calls, searched
         calls += 1
-        searched += min(len(other), hi + len(literal)) - max(0, lo - len(literal))
-        return original(other, literal, lo, hi)
+        for (other, lo, hi), at in zip(crossing, reached, strict=True):
+            searched += min(len(other), hi + len(literal)) - max(0, lo - len(literal), at)
+        return original(crossing, reached, literal)
 
     monkeypatch.setattr(literals, "_read_from_line", counted)
     # One backslash-joined word that every line extends, and on each line its own token.
@@ -1154,3 +1151,122 @@ def test_a_token_split_inside_a_value_is_still_recovered(
     tmp_path: Path, name: str, line: str
 ) -> None:
     assert _finding_lines(tmp_path, name, [line]) == [1]
+
+
+def _counted_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, values: list[str]) -> int:
+    from nexus_symbiote import literal_credentials as literals
+
+    calls = 0
+    original = literals._complete_candidate
+
+    def counted(candidate: str) -> bool:
+        nonlocal calls
+        calls += 1
+        return original(candidate)
+
+    monkeypatch.setattr(literals, "_complete_candidate", counted)
+    lines = [f'X{index} = "{value}"' for index, value in enumerate(values)]
+    (tmp_path / "app.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    server = _server("app.py")
+    assert apply_literal_credential_findings(AIBOM(components=[server]), tmp_path) == 0
+    return calls
+
+
+def test_prefixes_stacked_after_an_equals_sign_in_a_value_do_not_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each "SKz" after "=" is a prefix whose first word already holds "=", which no shape
+    # after it can, so it is not extended over the "_" words that follow.
+    values = ["9" + "=SKz" * 40 + " _" * 100] * 20
+    assert _counted_checks(tmp_path, monkeypatch, values) <= 5 * 20 * 101
+
+
+def test_a_prefix_followed_by_one_character_words_stops_at_the_piece_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote.literal_credentials import _MAX_PIECES
+
+    # Without the cap each prefix rechecks a growing candidate at every one of 127 words.
+    values = ["sk-" + " _" * 127] * 20
+    assert _counted_checks(tmp_path, monkeypatch, values) <= 20 * (_MAX_PIECES + 2)
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        'const FENCE = "```";',
+        "const FENCE = '```';",
+        "// Strip the ``` fence from the model reply.",
+        "const FENCE_RE = /^```(\\w+)?$/gm;",
+        'if (reply.startsWith("```json")) reply = reply.slice(7);',
+        "/**\n * Wrap names in a ` so Markdown keeps them.\n */",
+    ],
+)
+def test_a_backtick_outside_a_template_literal_keeps_a_leading_plus_join(
+    tmp_path: Path, before: str
+) -> None:
+    lines = [*before.split("\n"), f'const key = "{_GHP[:20]}"', f'  + "{_GHP[20:]}";']
+    assert _finding_lines(tmp_path, "client.ts", lines) == [len(lines) - 1]
+
+
+def test_tokens_on_one_long_continued_line_are_deduplicated_in_linear_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote import literal_credentials as literals
+
+    searched = 0
+    original = literals._read_from_line
+
+    def counted(crossing: list[tuple[str, int, int]], reached: list[int], literal: str) -> bool:
+        nonlocal searched
+        before = list(reached)
+        found = original(crossing, reached, literal)
+        for (other, lo, hi), was, now in zip(crossing, before, reached, strict=True):
+            start = max(0, lo - len(literal), was)
+            if now != was:
+                searched += now - 1 - start + len(literal)
+                break
+            searched += max(0, min(len(other), hi + len(literal)) - start)
+        return found
+
+    monkeypatch.setattr(literals, "_read_from_line", counted)
+    tokens = 2_000
+    long_line = "".join(
+        "-ghp_" + hashlib.sha256(str(index).encode()).hexdigest()[:36] for index in range(tokens)
+    )
+    text = "sk-" + hashlib.sha256(b"head").hexdigest()[:24] + "\\\n" + long_line + "\nend\n"
+    (tmp_path / "notes.md").write_text(text, encoding="utf-8")
+    skill = PromptComponent(bom_ref="skill:notes", name="notes", source_path="notes.md")
+    assert apply_literal_credential_findings(AIBOM(components=[skill]), tmp_path) == 1
+    # Each token's search starts after the one before it, not at the start of the line.
+    assert searched <= 4 * len(text)
+
+
+@pytest.mark.parametrize(
+    "mention",
+    ['# Use the b" prefix for bytes.', 'Raw strings start with r" in Python.', 'plan B" is next.'],
+)
+def test_a_prefix_letter_before_one_quote_opens_no_multiline_value(
+    tmp_path: Path, mention: str
+) -> None:
+    # Only a triple quote spans lines after a string prefix; a mention in prose or a
+    # comment must not flip the quote state for the value that follows.
+    lines = [mention, "", f'NOTE = """Token {_GHP[:20]}', f'{_GHP[20:]} rotates."""']
+    assert _finding_lines(tmp_path, "tool.py", lines) == [3]
+
+
+def test_a_whole_jwt_glued_by_a_join_to_the_word_before_is_reported_whole(
+    tmp_path: Path,
+) -> None:
+    # The span glues the header to "Bearer" and reads only payload.signature; with no
+    # match running in from the line before, the line's whole token is reported too.
+    (tmp_path / "README.md").write_text(f"Authorization: Bearer\\\n{_JWT}\n", encoding="utf-8")
+    server = _server("README.md")
+    apply_literal_credential_findings(AIBOM(components=[server]), tmp_path)
+    assert len(server.risks) == 2
+    assert {risk.detail.split(":")[1] for risk in server.risks} == {"2"}
+
+
+def test_a_form_feed_between_adjacent_python_literals_joins_them(tmp_path: Path) -> None:
+    lines = [f'API_KEY = "{_GHP[:20]}"\f"{_GHP[20:]}"']
+    assert _finding_lines(tmp_path, "settings.py", lines) == [1]
