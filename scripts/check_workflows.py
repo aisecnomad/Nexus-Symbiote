@@ -61,8 +61,8 @@ ACTION_FLOORS = {
     "actions/upload-artifact": (7, 0, 2),
     "actions/download-artifact": (8, 0, 2),
     "actions/attest-build-provenance": (4, 2, 2),
-    "github/codeql-action": (4, 39, 3),
-    "ossf/scorecard-action": (2, 5, 0),
+    "github/codeql-action": (4, 39, 4),
+    "ossf/scorecard-action": (2, 6, 0),
     "pypa/gh-action-pypi-publish": (1, 14, 3),
 }
 CI_JOBS = frozenset(
