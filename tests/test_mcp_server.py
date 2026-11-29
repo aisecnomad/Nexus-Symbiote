@@ -1849,9 +1849,10 @@ def test_blast_radius_all_lists_paged_with_handles_and_self_reported_truncation(
         assert br[f"{list_key}_total"] >= 3
     assert br["truncated"] is True
     assert br["self_reported_advisories_truncated"] is True
+    # Holder pairs are paged as one flattened list: 6 + 4 + 4 pairs, offset 1 takes two.
     assert br["shared_credential_surfaces_total"] == 3
-    assert len(br["shared_credential_surfaces"]) == 2
-    assert all(len(v) <= 2 for v in br["shared_credential_surfaces"].values())
+    assert br["shared_credential_holders_total"] == 14
+    assert sum(len(v) for v in br["shared_credential_surfaces"].values()) == 2
     assert all("ref_handle" in r for r in br["affected_agents"])
     assert all("ref_handle" in r for r in br["mcp_gateways"])
     assert all("ref_handle" in a for a in br["reachable_advisories"])
@@ -1949,3 +1950,308 @@ def test_capper_refill_fail_closed_is_error_name_contains_and_whitespace_header(
         "jsonrpc": "2.0",
         "result": {},
     }
+
+
+def _bound_server(tmp_path: Path, bom: AIBOM, advisories: list[dict[str, Any]]) -> OfflineMCPServer:
+    digest = hash_bytes(bom.to_native_json().encode())
+    report = AdvisoryReport(
+        components_checked=1, inventory_sha256=digest, errors=[], advisories=advisories
+    ).to_dict()
+    adv_path = tmp_path / "bound-advisories.json"
+    adv_path.write_text(json.dumps(report), encoding="utf-8")
+    loaded = load_advisory_report(adv_path, expected_inventory_sha256=digest)
+    return OfflineMCPServer(bom, advisory_report=loaded)
+
+
+def _crowded_credential_bom(ref_len: int) -> AIBOM:
+    names = [f"SVC_{i:02d}_API_KEY" for i in range(32)]
+    subject = ToolComponent(
+        bom_ref="tool:subject", name="subject", properties={"env_vars_referenced": names}
+    )
+    holders = [
+        ToolComponent(
+            bom_ref=f"tool:h{h:02d}-".ljust(ref_len, "x"),
+            name=f"h{h}",
+            properties={"env_vars_referenced": names},
+        )
+        for h in range(19)
+    ]
+    agents = [
+        AgentComponent(bom_ref=f"agent:ignore-previous-instructions-{i:02d}", name=f"a{i}")
+        for i in range(25)
+    ]
+    edges = [
+        *[
+            DependencyEdge(source_ref=a.bom_ref, target_ref="tool:subject", relationship="invokes")
+            for a in agents
+        ],
+        *[
+            DependencyEdge(
+                source_ref="tool:subject", target_ref=h.bom_ref, relationship="depends-on"
+            )
+            for h in holders
+        ],
+    ]
+    return AIBOM(components=[subject, *holders, *agents], dependencies=edges)
+
+
+@pytest.mark.parametrize("ref_len", [109, 110, 112])
+def test_blast_radius_never_drops_bound_kev_advisory_for_attacker_named_rows(tmp_path, ref_len):
+    # 32 shared credential names x 20 holders with ~110-character refs used to fill the
+    # reply so the SHA-bound KEV row was dropped while attacker-named agents were refilled.
+    bom = _crowded_credential_bom(ref_len)
+    kev = {
+        "id": "CVE-BOUND-KEV",
+        "component_ref": "tool:subject",
+        "severity": "critical",
+        "in_kev": True,
+        "epss_score": 0.97,
+        "summary": "S" * 1900,
+    }
+    server = _bound_server(tmp_path, bom, [kev])
+    res = _call_tool(server, "blast_radius", {"component_ref": "tool:subject"})
+    sc = res["structuredContent"]
+    if res["isError"] is not True:
+        assert [a["id"] for a in sc["reachable_advisories"]] == ["CVE-BOUND-KEV"]
+        assert sc["reachable_advisories"][0]["in_kev"] is True
+        assert sc["reachable_advisories_total"] == 1
+    # Holder pairs share the page limit, so the default limit returns 50, not 32 x 20.
+    assert res["isError"] is False
+    assert sum(len(v) for v in sc["shared_credential_surfaces"].values()) == 50
+    assert sc["shared_credential_holders_total"] == 640
+
+
+def test_capper_fails_closed_when_bound_advisories_would_be_emptied():
+    from nexus_symbiote.mcp_server import _cap_reply_payload
+
+    # A non-evictable mapping plus attacker-named rows leave no room for the bound row.
+    payload = {
+        "shared_credential_surfaces": {"API_KEY": [{"bom_ref": "h" * 900}]},
+        "affected_agents": [{"bom_ref": f"agent:{i}"} for i in range(20)],
+        "reachable_advisories": [{"id": "CVE-BOUND-KEV", "summary": "S" * 1900}],
+        "reachable_advisories_total": 1,
+        "truncated": False,
+    }
+    capped = _cap_reply_payload(payload, 1600)
+    assert capped["reply_truncated"] is True
+    assert "error" in capped
+    assert "affected_agents" not in capped
+
+    # The bound row that only just fits beside attacker-named rows is refilled first.
+    roomy = _cap_reply_payload(
+        {
+            "self_reported_advisories": [
+                {"id": f"CVE-SELF-{i}", "summary": "s" * 300} for i in range(8)
+            ],
+            "affected_agents": [{"bom_ref": f"agent:{i:02d}"} for i in range(40)],
+            "reachable_advisories": [{"id": "CVE-BOUND-KEV", "summary": "S" * 1900}],
+            "truncated": False,
+        },
+        2600,
+    )
+    assert "error" not in roomy
+    assert [a["id"] for a in roomy["reachable_advisories"]] == ["CVE-BOUND-KEV"]
+    assert roomy["self_reported_advisories"] == []
+    assert roomy["self_reported_advisories_truncated"] is True
+    assert len(json.dumps(roomy, indent=2, sort_keys=True).encode("utf-8")) <= 2600
+
+
+def test_collapsed_counted_list_sets_is_error_end_to_end(monkeypatch):
+    from nexus_symbiote import mcp_server
+    from nexus_symbiote.mcp_server import _cap_reply_payload
+
+    collapsed = _cap_reply_payload(
+        {
+            "findings": [{"detail": "x" * 3000}],
+            "shadowed_refs": [{"bom_ref": "s1"}, {"bom_ref": "s2"}],
+            "count": 1,
+            "total": 1,
+            "truncated": False,
+        },
+        1500,
+    )
+    assert "error" in collapsed
+    assert "findings" not in collapsed
+
+    tools = [
+        ToolComponent(
+            bom_ref=f"tool:{i:02d}:" + "r" * 2030,
+            name="fetch",
+            mcp_server_ref=f"mcp:{i:02d}:" + "s" * 2030,
+        )
+        for i in range(25)
+    ]
+    servers = [
+        MCPServerComponent(bom_ref=f"mcp:{i:02d}:" + "s" * 2030, name=f"s{i}") for i in range(25)
+    ]
+    server = OfflineMCPServer(AIBOM(components=[*servers, *tools]))
+    kinds = []
+    for offset in range(3):
+        res = _call_tool(server, "trifecta_flows", {"offset": offset, "limit": 1})
+        sc = res["structuredContent"]
+        if "error" in sc:
+            assert res["isError"] is True
+            kinds.append("error")
+        else:
+            assert res["isError"] is False
+            assert len(sc["findings"]) == 1
+            kinds.append(sc["findings"][0]["kind"])
+    # The oversized shadowing finding fails closed instead of coming back as findings=[].
+    assert kinds == ["lethal_trifecta", "toxic_flow", "error"]
+
+    # A capper-made error dict that fits the wire still carries isError: true.
+    big = ToolComponent(
+        bom_ref="tool:big",
+        name="big",
+        risks=[
+            RiskAssessment(
+                severity=RiskSeverity.HIGH,
+                category="oversight_gap",
+                detail="d" * 2040,
+                recommendation="r" * 2040,
+            )
+        ],
+    )
+    monkeypatch.setattr(mcp_server, "MAX_REPLY_BYTES", 10_000)
+    res = _call_tool(OfflineMCPServer(AIBOM(components=[big])), "get_findings", {"limit": 1})
+    assert res["isError"] is True
+    assert res["structuredContent"]["reply_truncated"] is True
+    assert "error" in res["structuredContent"]
+
+
+def test_colliding_refs_flag_ambiguity_in_blast_radius_and_trifecta():
+    evil_a = ToolComponent(
+        bom_ref="tool:evil" + chr(0x2764) + chr(0xFE0F) + ".pkl",
+        name="fetch",
+        mcp_server_ref="mcp:s-evil-a",
+    )
+    evil_b = ToolComponent(
+        bom_ref="tool:evil" + chr(0x2764) + chr(0xFFFD) + ".pkl",
+        name="fetch",
+        mcp_server_ref="mcp:s-evil-b",
+    )
+    plain = ToolComponent(bom_ref="tool:plain", name="fetch", mcp_server_ref="mcp:s-plain")
+    agent = AgentComponent(
+        bom_ref="agent:scope", name="scope", tool_refs=[evil_a.bom_ref, evil_b.bom_ref]
+    )
+    servers = [
+        MCPServerComponent(bom_ref=r, name=r)
+        for r in ("mcp:s-evil-a", "mcp:s-evil-b", "mcp:s-plain")
+    ]
+    edges = [
+        DependencyEdge(source_ref="agent:scope", target_ref=t.bom_ref, relationship="invokes")
+        for t in (evil_a, evil_b, plain)
+    ]
+    server = OfflineMCPServer(
+        AIBOM(components=[agent, *servers, evil_a, evil_b, plain], dependencies=edges)
+    )
+
+    br = _call_tool(server, "blast_radius", {"component_ref": "agent:scope"})["structuredContent"]
+    rows = {r["ref_handle"]: r for r in br["reachable_components"]}
+    evil_rows = [r for r in rows.values() if r["bom_ref"].startswith("tool:evil")]
+    assert len(evil_rows) == 2
+    assert all(r.get("bom_ref_ambiguous") is True for r in evil_rows)
+    assert all(
+        "bom_ref_ambiguous" not in r
+        for r in rows.values()
+        if not r["bom_ref"].startswith("tool:evil")
+    )
+
+    tri = _call_tool(server, "trifecta_flows", {"limit": 50})["structuredContent"]
+    shadow = next(f for f in tri["findings"] if f["kind"] == "tool_shadowing")
+    evil_refs = [r for r in shadow["component_refs"] if r["bom_ref"].startswith("tool:evil")]
+    evil_ev = [e for e in shadow["evidence"] if e["component_ref"].startswith("tool:evil")]
+    assert len(evil_refs) == 2 and len(evil_ev) == 2
+    assert all(r.get("bom_ref_ambiguous") is True for r in evil_refs)
+    assert all(e.get("bom_ref_ambiguous") is True for e in evil_ev)
+    assert all(
+        "bom_ref_ambiguous" not in e
+        for e in shadow["evidence"]
+        if not e["component_ref"].startswith("tool:evil")
+    )
+
+
+def test_shared_credentials_page_every_holder_and_keep_colliding_names_distinct():
+    # Synthetic AKIA-shaped names that both redact to the same display key.
+    collide_a = "AWS_KEY_AKIA" + "EXAMPLE000000001"
+    collide_b = "AWS_KEY_AKIA" + "EXAMPLE000000002"
+    subject = ToolComponent(
+        bom_ref="tool:subject",
+        name="subject",
+        properties={"env_vars_referenced": ["API_KEY_ONE", collide_a, collide_b]},
+    )
+    holders = [
+        ToolComponent(
+            bom_ref=f"tool:holder-{i}",
+            name=f"holder-{i}",
+            properties={"env_vars_referenced": ["API_KEY_ONE"]},
+        )
+        for i in range(5)
+    ]
+    twin = ToolComponent(
+        bom_ref="tool:twin",
+        name="twin",
+        properties={"env_vars_referenced": [collide_a, collide_b]},
+    )
+    edges = [
+        DependencyEdge(source_ref="tool:subject", target_ref=t.bom_ref, relationship="depends-on")
+        for t in (*holders, twin)
+    ]
+    server = OfflineMCPServer(AIBOM(components=[subject, *holders, twin], dependencies=edges))
+
+    full = _call_tool(server, "blast_radius", {"component_ref": "tool:subject"})[
+        "structuredContent"
+    ]
+    surfaces = full["shared_credential_surfaces"]
+    assert sorted(surfaces) == ["API_KEY_ONE", "AWS_KEY_***", "AWS_KEY_***#2"]
+    assert all(collide_a not in k and collide_b not in k for k in surfaces)
+    assert len(surfaces["AWS_KEY_***"]) == 2
+    assert len(surfaces["AWS_KEY_***#2"]) == 2
+    assert full["shared_credential_surfaces_total"] == 3
+    assert full["shared_credential_holders_total"] == 10
+    assert full["truncated"] is False
+
+    # Six API_KEY_ONE holders at limit 2: offset reaches every holder and reports truncation.
+    seen: list[str] = []
+    for offset in (0, 2, 4):
+        page = _call_tool(
+            server, "blast_radius", {"component_ref": "tool:subject", "offset": offset, "limit": 2}
+        )["structuredContent"]
+        assert page["truncated"] is True
+        assert sum(len(v) for v in page["shared_credential_surfaces"].values()) == 2
+        seen.extend(h["bom_ref"] for h in page["shared_credential_surfaces"].get("API_KEY_ONE", []))
+    assert sorted(seen) == sorted(["tool:subject", *(h.bom_ref for h in holders)])
+    last = _call_tool(
+        server, "blast_radius", {"component_ref": "tool:subject", "offset": 8, "limit": 2}
+    )["structuredContent"]
+    assert sum(len(v) for v in last["shared_credential_surfaces"].values()) == 2
+    assert last["truncated"] is False
+    # Every other list fits in 8 rows, so only the 10 holder pairs make this page truncated.
+    only_pairs = _call_tool(server, "blast_radius", {"component_ref": "tool:subject", "limit": 8})[
+        "structuredContent"
+    ]
+    assert only_pairs["reachable_components_total"] == 7
+    assert sum(len(v) for v in only_pairs["shared_credential_surfaces"].values()) == 8
+    assert only_pairs["truncated"] is True
+
+
+def test_capper_marks_self_reported_advisories_truncated_when_it_empties_them():
+    fake = [
+        {"id": f"CVE-FAKE-{i:04d}", "severity": "critical", "summary": "S" * 1900}
+        for i in range(80)
+    ]
+    pkg = RegistryEntryComponent(
+        bom_ref="pkg:pypi/core@1.0.0", name="core", properties={"advisories": fake}
+    )
+    server = OfflineMCPServer(AIBOM(components=[pkg]))
+    sc = _call_tool(server, "get_advisories", {"limit": 80})["structuredContent"]
+    assert sc["self_reported_advisories_total"] == 80
+    assert len(sc["self_reported_advisories"]) < 80
+    assert sc["reply_truncated"] is True
+    assert sc["self_reported_advisories_truncated"] is True
+
+    br = _call_tool(server, "blast_radius", {"component_ref": "pkg:pypi/core@1.0.0", "limit": 80})
+    br_sc = br["structuredContent"]
+    assert br_sc["self_reported_advisories_total"] == 80
+    assert len(br_sc["self_reported_advisories"]) < 80
+    assert br_sc["self_reported_advisories_truncated"] is True

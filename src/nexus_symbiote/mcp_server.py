@@ -852,16 +852,19 @@ class OfflineMCPServer:
                 truncated = truncated or (offset + len(sliced) < len(all_items))
         raw_shared = raw.get("shared_credential_surfaces")
         if isinstance(raw_shared, Mapping):
-            items_all = list(raw_shared.items())
-            page_pairs = items_all[offset : offset + limit]
+            # Page the flattened (name, holder) pairs so offset reaches every holder.
+            pairs = [(k, h) for k, v in raw_shared.items() if isinstance(v, list) for h in v]
+            page_pairs = pairs[offset : offset + limit]
+            grouped: dict[str, list[Any]] = {}
+            for k, h in page_pairs:
+                grouped.setdefault(k, []).append(self._ref_entry(h))
             shared_page: dict[str, Any] = {}
-            for k, v in page_pairs:
-                holders = [self._ref_entry(h) for h in v[:limit]] if isinstance(v, list) else []
+            for k, holders in grouped.items():
                 _put_clean_key(shared_page, k, holders)
-                truncated = truncated or (isinstance(v, list) and len(v) > limit)
             cleaned["shared_credential_surfaces"] = shared_page
-            cleaned["shared_credential_surfaces_total"] = len(items_all)
-            truncated = truncated or (offset + len(page_pairs) < len(items_all))
+            cleaned["shared_credential_surfaces_total"] = len(raw_shared)
+            cleaned["shared_credential_holders_total"] = len(pairs)
+            truncated = truncated or (offset + len(page_pairs) < len(pairs))
         adv_page = [self._advisory_dict(e) for e in adv_entries[offset : offset + limit]]
         cleaned["ref_handle"] = self._ref_to_handle[component_ref]
         cleaned["offset"], cleaned["limit"] = offset, limit
@@ -1086,6 +1089,8 @@ _LIST_PAYLOAD_KEYS = (
 
 
 _COUNTED_LIST_KEYS = frozenset({"components", "findings", "advisories", "non_present_elements"})
+# An emptied SHA-bound advisory list fails closed too, rather than ceding room to attacker rows.
+_MUST_SHOW_KEYS = _COUNTED_LIST_KEYS | {"reachable_advisories"}
 
 
 def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any]:
@@ -1135,7 +1140,7 @@ def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any
                 hi = mid - 1
         _set_items(key, items[:lo], len(items))
 
-    if any(k in _COUNTED_LIST_KEYS and not trimmed[k] for k, _ in emptied) or not any(
+    if any(k in _MUST_SHOW_KEYS and not trimmed[k] for k, _ in emptied) or not any(
         isinstance(trimmed.get(k), list) and trimmed[k] for k in _LIST_PAYLOAD_KEYS
     ):
         return {
