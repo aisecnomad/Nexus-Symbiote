@@ -935,3 +935,15 @@ def test_a_prefix_hidden_after_an_equals_sign_does_not_rescan_the_run(
     # Each hidden prefix tries only its own word, in the span and on its line. It used to
     # append every later word up to the candidate bound, about 50 checks each.
     assert calls <= 5 * words
+
+
+def test_a_split_doppler_token_keeps_its_config_dot(tmp_path: Path) -> None:
+    body = "Qm7xT2vL9pR4kZ8wN3cJ6hY1bF5gD0sA2eU7iO4tWq"
+    # dp.st.<config>.<token> has three dots, one more than its "dp.st." prefix.
+    lines = [
+        f"Token: dp.st. prd.{body}",
+        f"Token: dp.st.pr d.{body}",
+        f"DOPPLER_TOKEN=dp.st. prd.{body}",
+        f"Token: dp.st.prd. {body}",
+    ]
+    assert _finding_lines(tmp_path, "notes.md", lines) == [1, 2, 3, 4]

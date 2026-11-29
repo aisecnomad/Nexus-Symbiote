@@ -82,6 +82,9 @@ _SPLIT_PREFIX = re.compile(
     r"|ATATT3|AGE-SECRET-KEY-1|eyJ"
     r")"
 )
+# Split prefixes whose shape has one dot after them: SendGrid's second segment, and the
+# config name a Doppler service token may put before its secret (dp.st.<config>.<token>).
+_ONE_MORE_DOT = frozenset({"SG.", "dp.st."})
 _BINDING_PROFILE = "vendor-token"
 
 
@@ -144,7 +147,7 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
     # them. A word that adds either can never complete the candidate, and stopping there
     # keeps a prefix hidden after "=" or "." inside each word from rescanning the run.
     head = prefix.group()
-    max_dots = head.count(".") + (2 if head == "eyJ" else 1 if head == "SG." else 0)
+    max_dots = head.count(".") + (2 if head == "eyJ" else 1 if head in _ONE_MORE_DOT else 0)
     allows_equals = head == "ATATT3"
     while end < limit and visible[end].isspace() and not _complete_candidate(candidate):
         next_start = end + 1
