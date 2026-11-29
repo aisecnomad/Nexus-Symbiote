@@ -70,6 +70,9 @@ def _python_adjacent(quote: str) -> str:
 # (its joins across lines come from tokenize), a shell only where the quotes touch. A
 # shell has no triple quote, so a run of quotes there is empty words joined in pairs.
 _ADJACENT_QUOTES = re.compile(f"{_python_adjacent(chr(34))}|{_python_adjacent(chr(39))}")
+# An empty Python literal standing alone ("", '', """""" or '''''') adds nothing to the
+# literals it joins, so it is removed first; the delimiters around it then meet directly.
+_EMPTY_LITERALS = re.compile(r"(?<![\\\"'])(?:\"{6}|\"{2}|'{6}|'{2})(?![\"'])")
 _TOUCHING_QUOTES = re.compile(r"""(?<!\\)(['"])\1""")
 # A string prefix (f, r, b, u, t, rb, ...) or a one-letter option (-H, -d) glued to a quote
 # at a word start: the quote still opens a value.
@@ -111,9 +114,6 @@ _REVERSED_ASSIGNMENT = re.compile(
 # The id of an access key (AWS_ACCESS_KEY_ID, AccessKeyId, aws-access-key-id).
 _ACCESS_KEY = re.compile(r"access[_-]?key\Z", re.IGNORECASE)
 _QUOTE_OR_ESCAPE = re.compile(r"[\"'\\]")
-# In JavaScript a backtick opens a template literal, a string like any other, and a
-# comment (// or /*) holds no value.
-_QUOTE_OR_ESCAPE_JS = re.compile(r"[\"'`\\]|/[/*]")
 # A prefix a space may interrupt. The match itself still has to satisfy the shape table.
 _SPLIT_PREFIX = re.compile(
     r"(?<![\w-])(?:"
@@ -233,34 +233,20 @@ class _QuoteState:
     quote is one delimiter: a single quote inside it is text.
     """
 
-    __slots__ = ("_at", "_marks", "_quote", "_text")
+    __slots__ = ("_at", "_quote", "_text")
 
-    def __init__(self, text: str, *, template: bool = False, inside: str = "") -> None:
+    def __init__(self, text: str) -> None:
         self._text = text
         self._at = 0
-        # A window can start inside a JS template literal or block comment that an earlier
-        # line opened: "`" or "*". A comment holds no value up to its "*/".
-        self._quote = "`" if inside == "`" else ""
-        if inside == "*":
-            close = text.find("*/")
-            self._at = len(text) if close < 0 else close + 2
-        self._marks = _QUOTE_OR_ESCAPE_JS if template else _QUOTE_OR_ESCAPE
+        self._quote = ""
 
     def inside(self, index: int) -> bool:
         text = self._text
-        while (found := self._marks.search(text, self._at, index)) is not None:
+        while (found := _QUOTE_OR_ESCAPE.search(text, self._at, index)) is not None:
             at = found.start()
             char = text[at]
             if char == "\\":
                 self._at = at + 2
-                continue
-            if char == "/":
-                if not self._quote:
-                    # A line comment runs to the end of its line, a block comment to "*/".
-                    close = text.find("\n" if text[at + 1] == "/" else "*/", at + 2)
-                    self._at = len(text) if close < 0 else close + (text[at + 1] == "*") * 2
-                else:
-                    self._at = at + 1
                 continue
             width = 1
             if not self._quote:
@@ -273,6 +259,28 @@ class _QuoteState:
             self._at = at + width
         self._at = max(self._at, index)
         return bool(self._quote)
+
+
+class _JsQuoted:
+    """Whether a position of a JS span lies in the text of a string or template literal,
+    asked in increasing order. The span is read once, at the first question."""
+
+    __slots__ = ("_at", "_state", "_text", "_texts")
+
+    def __init__(self, text: str, state: _JsState) -> None:
+        self._text = text
+        self._state = state
+        self._texts: list[tuple[int, int]] | None = None
+        self._at = 0
+
+    def inside(self, index: int) -> bool:
+        texts = self._texts
+        if texts is None:
+            texts = self._texts = []
+            _scan_js(self._text, self._state, texts)
+        while self._at < len(texts) and texts[self._at][1] <= index:
+            self._at += 1
+        return self._at < len(texts) and texts[self._at][0] <= index
 
 
 def _complete_candidate(candidate: str) -> bool:
@@ -342,7 +350,7 @@ def _split_candidate(
 
 
 def _spans(
-    visible: str, *, template: bool = False, inside: str = "", docker: bool = False
+    visible: str, *, js_state: _JsState | None = None, docker: bool = False
 ) -> Iterator[tuple[int, int, str]]:
     """Start, end and normalized text of each direct match, then of each shape recovered
     across whitespace inside a quoted value or one assigned to a credential name."""
@@ -352,7 +360,9 @@ def _spans(
     # Both iterators advance in source order. Keep just the next covered span.
     covered = _direct_matches(visible)
     current = next(covered, None)
-    quoted = _QuoteState(visible, template=template, inside=inside)
+    quoted: _QuoteState | _JsQuoted = (
+        _QuoteState(visible) if js_state is None else _JsQuoted(visible, js_state)
+    )
     for prefix in _SPLIT_PREFIX.finditer(visible):
         while current is not None and current.end() <= prefix.start():
             current = next(covered, None)
@@ -465,7 +475,8 @@ def _normalized_window(
         start += len(part) + 1
         boundaries.append(start)
 
-    for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, adjacent):
+    empties = _EMPTY_LITERALS if adjacent is _ADJACENT_QUOTES else None
+    for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, empties, adjacent):
         if pattern is None:
             continue
         if boundaries:
@@ -505,7 +516,7 @@ def _shifted(boundaries: list[int], matches: Iterator[re.Match[str]]) -> list[in
     return shifted
 
 
-_PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[ru]?)(?P<quote>"{3}|'{3}|"|')""")
+_PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[rbuft]{0,2})(?P<quote>"{3}|'{3}|"|')""")
 
 
 # Python 3.12 splits an f-string into start, middle and end tokens, and 3.14 a t-string.
@@ -521,16 +532,25 @@ _STRING_ENDS = frozenset(
 
 def _python_literal_joins(
     text: str,
-) -> tuple[dict[int, tuple[int, int]], frozenset[int], int]:
-    """Columns bounding the syntax between two plain Python string literals, the lines
-    after which one literal continues, and how many lines the tokenizer read without
-    error. Within those lines it, not a count of quotes, says where a string spans lines:
-    a quote inside a triple-quoted string does not end it."""
-    joins: dict[int, tuple[int, int]] = {}
+) -> tuple[dict[int, list[tuple[int, int | None]]], frozenset[int], frozenset[int], int]:
+    """Where Python joins string literals, from its own tokenizer.
+
+    Returns the columns to cut from each line (0-based), from the closing delimiter of
+    one literal to the opening delimiter of the next one it joins (to the end of the
+    line, ``None``, when the next literal starts on the following line); the lines that
+    such a join continues onto the next; the lines after which one literal continues;
+    and how many lines the tokenizer read without error. Within those lines the tokens,
+    not a count of quotes, say where a string starts, ends and joins: a quote inside a
+    triple-quoted string is text, and an empty literal joins like any other.
+    """
+    cuts: dict[int, list[tuple[int, int | None]]] = {}
+    joined: set[int] = set()
     continued: set[int] = set()
     if '"' not in text and "'" not in text:
-        return joins, frozenset(), 0
-    previous: tokenize.TokenInfo | None = None
+        return cuts, frozenset(), frozenset(), 0
+    # The literal that ended last, while nothing but line breaks or "+" followed it:
+    # its end line, end column and the length of its closing delimiter.
+    previous: tuple[int, int, int] | None = None
     opened: list[int] = []
     read = 0
     try:
@@ -540,123 +560,205 @@ def _python_literal_joins(
                 read = len(text) + 1
                 break
             read = token.start[0] - 1
-            if token.type == tokenize.STRING and token.start[0] < token.end[0]:
-                continued.update(range(token.start[0], token.end[0]))
-            elif token.type in _STRING_STARTS:
-                opened.append(token.start[0])
-            elif token.type in _STRING_ENDS and opened:
-                continued.update(range(opened.pop(), token.end[0]))
+            if token.type == tokenize.ERRORTOKEN:
+                # Python 3.11 reports an unterminated string here and reads on; past it the
+                # tokens no longer say where strings are, as 3.12 and later raise instead.
+                break
             if token.type == tokenize.NL or (token.type == tokenize.OP and token.string == "+"):
                 continue
-            if (
-                token.type == tokenize.STRING
-                and previous is not None
-                and previous.type == tokenize.STRING
-                and token.start[0] == previous.end[0] + 1
-                and (left := _PYTHON_LITERAL_OPEN.match(previous.string))
-                and (right := _PYTHON_LITERAL_OPEN.match(token.string))
-            ):
-                joins[previous.end[0]] = (
-                    previous.end[1] - len(left["quote"]),
-                    token.start[1] + right.end(),
-                )
-            previous = token
+            opening = closing = 0
+            if token.type == tokenize.STRING:
+                if token.start[0] < token.end[0]:
+                    continued.update(range(token.start[0], token.end[0]))
+                delimiter = _PYTHON_LITERAL_OPEN.match(token.string)
+                if delimiter is not None:
+                    opening, closing = delimiter.end(), len(delimiter["quote"])
+            elif token.type in _STRING_STARTS:
+                opened.append(token.start[0])
+                opening = len(token.string)
+            elif token.type in _STRING_ENDS:
+                if opened:
+                    continued.update(range(opened.pop(), token.end[0]))
+                closing = len(token.string)
+            if opening and previous is not None:
+                line, column, length = previous
+                left, right = column - length, token.start[1] + opening
+                if token.start[0] == line:
+                    cuts.setdefault(line - 1, []).append((left, right))
+                elif token.start[0] == line + 1:
+                    cuts.setdefault(line - 1, []).append((left, None))
+                    cuts.setdefault(line, []).append((0, right))
+                    joined.add(line - 1)
+            previous = (token.end[0], token.end[1], closing) if closing else None
     except (tokenize.TokenError, SyntaxError):
         # Keep what was proven before a later incomplete statement.
         pass
-    return joins, frozenset(continued), read
+    return cuts, frozenset(joined), frozenset(continued), read
 
 
-# Code a backtick can sit in without opening a template literal: a comment, a quoted
-# string, or a regular expression where an expression starts (after an operator other
-# than ++ or --, an arrow or a keyword). Each alternative ends at its own close or the end
-# of the line, so a line is read once. "</" and "/>" are JSX, never a regular expression.
+# A JS line starts in code (""), in a template literal's text ("`"), in a block comment
+# ("*") or in a string a backslash continued ("'" or '"'). _Braces holds, innermost first,
+# each ${...} expression still open and the depth of braces open within it. It is a linked
+# list, so a line's state is kept without copying the expressions around it.
+_Braces = tuple[int, "_Braces"] | None
+_JsState = tuple[str, _Braces]
+_JS_START: _JsState = ("", None)
+# A "/" starts a regular expression, not a division, where an expression starts: after an
+# operator other than ++ or --, an arrow, or a keyword that is not a property name
+# (obj.in / 2). After "}" it divides, as in JSX ({a} / {b}). "</" and "/>" are JSX.
+_JS_REGEX_START = (
+    r"(?:\A|(?<=[\n(,=:\[!&|?{;~^%*])|(?<==>)|(?<=(?<!\+)\+)|(?<=(?<!-)-)"
+    + "".join(
+        rf"|(?<=(?<![\w$.]){keyword})"
+        for keyword in (
+            "return",
+            "typeof",
+            "instanceof",
+            "in",
+            "of",
+            "new",
+            "delete",
+            "void",
+            "throw",
+            "case",
+            "yield",
+            "await",
+        )
+    )
+    + r")[ \t]*/(?![/*>])"
+)
+# A token of code: the start of a comment, a backtick, a whole string or a whole regular
+# expression. A string ends at a line break no backslash escapes, closed or not, and its
+# closing quote is captured; a regular expression ends at its line's end at the latest.
 _JS_CODE = re.compile(
-    r"""//|/\*|`|'(?:[^'\\]|\\.?)*+'?|"(?:[^"\\]|\\.?)*+"?"""
-    r"""|(?:\A|(?<=[(,=:\[!&|?{};~^%*])|(?<==>)|(?<=(?<!\+)\+)|(?<=(?<!-)-)"""
-    r"""|(?<=\breturn)|(?<=\btypeof)|(?<=\binstanceof)|(?<=\bin)|(?<=\bof)|(?<=\bnew)"""
-    r"""|(?<=\bdelete)|(?<=\bvoid)|(?<=\bthrow)|(?<=\bcase)|(?<=\byield)|(?<=\bawait))"""
-    r"""[ \t]*/(?![/*>])"""
-    r"""(?:[^/\\\[]|\\.?|\[(?:[^\]\\]|\\.?)*+\]?)*+/?"""
+    r"""//|/\*|`"""
+    r"""|'(?:[^'\\\n]|\\[\s\S]?)*+(?P<single>')?|"(?:[^"\\\n]|\\[\s\S]?)*+(?P<double>")?"""
+    r"|" + _JS_REGEX_START + r"(?:[^/\\\[\n]|\\.?|\[(?:[^\]\\\n]|\\.?)*+\]?)*+/?"
 )
 # Inside a ${...} expression its braces are tokens too.
 _JS_EXPRESSION = re.compile(r"[{}]|" + _JS_CODE.pattern)
+# The rest of a string a backslash continued onto this line.
+_JS_STRING_REST = {
+    "'": re.compile(r"(?:[^'\\\n]|\\[\s\S]?)*+(')?"),
+    '"': re.compile(r'(?:[^"\\\n]|\\[\s\S]?)*+(")?'),
+}
 # Template text runs to its closing backtick or to a "${" that opens an expression.
-_TEMPLATE_END = re.compile(r"(?:[^`\\$]|\\.?|\$(?!\{))*+(?:`|\$\{)")
+_TEMPLATE_END = re.compile(r"(?:[^`\\$]|\\[\s\S]?|\$(?!\{))*+(?:`|\$\{)")
 
 
-def _template_lines(original: list[str]) -> list[str]:
-    """The state each line starts in: "`" inside a JS template literal's text, "*" inside
-    a block comment, "" in code. A backtick in a comment, string or regular expression
-    opens nothing, and a template nested in a ``${...}`` expression returns to its outer one."""
-    starts: list[str] = []
-    state = ""
-    # One brace depth per open ${...} expression: its "}" at depth 0 resumes the template.
-    braces: list[int] = []
-    for line in original:
-        starts.append(state)
-        pos = 0
-        while True:
-            if state == "`":
-                end = _TEMPLATE_END.match(line, pos)
-                if end is None:
+def _scan_js(text: str, state: _JsState, texts: list[tuple[int, int]] | None = None) -> _JsState:
+    """The state at the end of ``text``, read from ``state``. ``texts`` collects where the
+    text of each string and template literal lies, the only places a JS value is quoted.
+
+    A backtick in a comment, string or regular expression opens nothing, and a template
+    nested in a ``${...}`` expression returns to its outer one.
+    """
+    mode, braces = state
+    pos, end = 0, len(text)
+    while pos < end:
+        if mode == "`":
+            found = _TEMPLATE_END.match(text, pos)
+            if found is None:
+                if texts is not None:
+                    texts.append((pos, end))
+                break
+            stop = found.end()
+            opens = text[stop - 1] == "{"
+            if texts is not None:
+                texts.append((pos, stop - 1 - opens))
+            if opens:
+                braces = (0, braces)
+            mode, pos = "", stop
+        elif mode == "*":
+            close = text.find("*/", pos)
+            if close < 0:
+                break
+            mode, pos = "", close + 2
+        elif mode:
+            rest = _JS_STRING_REST[mode].match(text, pos)
+            assert rest is not None  # Every pattern part is optional.
+            stop = rest.end()
+            closed = rest.group(1) is not None
+            if texts is not None:
+                texts.append((pos, stop - closed))
+            if not closed and stop == end:
+                break
+            mode, pos = "", stop
+        else:
+            token = (_JS_CODE if braces is None else _JS_EXPRESSION).search(text, pos)
+            if token is None:
+                break
+            start, stop = token.span()
+            char = text[start]
+            if char in "'\"":
+                closed = token.group("single" if char == "'" else "double") is not None
+                if texts is not None:
+                    texts.append((start + 1, stop - closed))
+                if not closed and stop == end:
+                    # A backslash before the line break continues the string.
+                    mode = char
                     break
-                if end.group().endswith("${"):
-                    braces.append(0)
-                state, pos = "", end.end()
-            elif state == "*":
-                close = line.find("*/", pos)
+            elif char == "`":
+                mode = "`"
+            elif char == "{" and braces is not None:
+                braces = (braces[0] + 1, braces[1])
+            elif char == "}" and braces is not None:
+                if braces[0]:
+                    braces = (braces[0] - 1, braces[1])
+                else:
+                    braces, mode = braces[1], "`"
+            elif text.startswith("//", start):
+                close = text.find("\n", stop)
                 if close < 0:
                     break
-                state, pos = "", close + 2
-            else:
-                token = (_JS_EXPRESSION if braces else _JS_CODE).search(line, pos)
-                if token is None or token.group() == "//":
-                    break
-                if token.group() == "`":
-                    state = "`"
-                elif token.group() == "/*":
-                    state = "*"
-                elif token.group() == "{" and braces:
-                    braces[-1] += 1
-                elif token.group() == "}" and braces:
-                    if braces[-1]:
-                        braces[-1] -= 1
-                    else:
-                        braces.pop()
-                        state = "`"
-                pos = token.end()
-    return starts
+                stop = close
+            elif text.startswith("/*", start):
+                mode = "*"
+            pos = stop
+    return mode, braces
+
+
+def _js_line_states(original: list[str]) -> list[_JsState]:
+    """The state each line starts in (see ``_scan_js``)."""
+    states: list[_JsState] = []
+    state = _JS_START
+    for line in original:
+        states.append(state)
+        state = _scan_js(line + "\n", state)
+    return states
 
 
 def _literal_windows(
     text: str,
     *,
     python_source: bool = False,
-    leading_plus: bool = False,
+    javascript: bool = False,
     adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES,
-) -> Iterator[tuple[int, str, list[int], str]]:
+) -> Iterator[tuple[int, str, list[int], _JsState | None]]:
     """First line, normalized text and continuation offsets of each continued span, and
-    the JS state its first line starts in (see ``_template_lines``).
+    in JavaScript the state its first line starts in (see ``_scan_js``).
 
     Hidden characters are removed and whitespace is kept, so a token in prose stays a
     separate word. A space or mark inside the token body is joined afterwards.
-    ``leading_plus`` also continues a span at a line that starts with ``+``, as JavaScript
-    breaks a concatenation before its operator.
+    In JavaScript a span also continues at a line that starts with ``+``, as a
+    concatenation is broken before its operator.
     """
     original = [line.removesuffix("\n") for line in io.StringIO(text, newline=None)]
-    joins, continued, tokenized = (
-        _python_literal_joins(text) if python_source else ({}, frozenset(), 0)
+    cuts, joined, continued, tokenized = (
+        _python_literal_joins(text) if python_source else ({}, frozenset(), frozenset(), 0)
     )
-    lines = original.copy() if joins else original
-    # A middle line can participate in both joins. Remove its closing syntax
-    # before its opening syntax, so both columns still refer to the source.
-    for boundary, (left, right) in reversed(joins.items()):
-        lines[boundary - 1] = lines[boundary - 1][:left] + "\\"
-        lines[boundary] = lines[boundary][right:]
-    # Whether each line starts inside a template literal: a "+" there is text, such as a
-    # diff hunk, not a concatenation broken before its operator.
-    states = _template_lines(original) if leading_plus else [""] * len(original)
+    lines = original.copy() if cuts else original
+    # Cut each line right to left, so every column still refers to the source; a line a
+    # join continues ends in a backslash, which the window then joins like any other.
+    for at, spans in cuts.items():
+        line = lines[at]
+        for left, right in sorted(spans, key=lambda span: span[0], reverse=True):
+            line = line[:left] + ("" if right is None else line[right:])
+        lines[at] = line + "\\" if at in joined else line
+    # A "+" at the start of a line that starts inside a template literal is text, such as
+    # a diff hunk, not a concatenation broken before its operator. Commented-out code
+    # still joins: a token in it is as exposed as one in code.
+    states = _js_line_states(original) if javascript else None
 
     def quote_open_after(at: int, open_before: bool) -> bool:
         # The tokenizer's string extents replace the count of quotes where it read the file.
@@ -667,20 +769,22 @@ def _literal_windows(
         first = index
         quote_open = quote_open_after(index, False)
         while index + 1 < len(lines) and (
-            index + 1 in joins
+            index in joined
             or index + 1 in continued
             or original[index].rstrip().endswith(("\\", "+"))
             or quote_open
             or (
-                leading_plus
-                and states[index + 1] != "`"
+                states is not None
+                and states[index + 1][0] != "`"
                 and original[index + 1].lstrip().startswith("+")
             )
         ):
             index += 1
             quote_open = quote_open_after(index, quote_open)
-        normalized, boundaries = _normalized_window(lines[first : index + 1], adjacent)
-        yield first + 1, normalized, boundaries, states[first]
+        # Where the tokenizer read the file it already joined Python's literals.
+        window_joins = None if first < tokenized else adjacent
+        normalized, boundaries = _normalized_window(lines[first : index + 1], window_joins)
+        yield first + 1, normalized, boundaries, None if states is None else states[first]
         index += 1
 
 
@@ -717,10 +821,10 @@ def _locations(text: str, suffix: str, *, docker: bool = False) -> Iterator[tupl
     for first_line, normalized, boundaries, js_state in _literal_windows(
         text,
         python_source=python_source,
-        leading_plus=suffix in _JS_SUFFIXES,
+        javascript=suffix in _JS_SUFFIXES,
         adjacent=adjacent,
     ):
-        quoted = _spans(normalized, template=suffix in _JS_SUFFIXES, inside=js_state, docker=docker)
+        quoted = _spans(normalized, js_state=js_state, docker=docker)
         for start, end, literal in quoted:
             line_no = first_line + bisect_right(boundaries, start)
             starts.setdefault(line_no, []).append(literal)
