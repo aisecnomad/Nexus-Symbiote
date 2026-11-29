@@ -516,7 +516,7 @@ def test_an_oversized_continuation_that_completes_a_token_is_incomplete(tmp_path
 @pytest.mark.parametrize(
     "word", ["hf_transfer", "sk-learn", "xai-sdk", "pypi-simple", "SKIP_TESTS=1"]
 )
-def test_an_ordinary_word_at_the_cut_is_not_a_token_whatever_follows_it(
+def test_a_word_at_the_cut_that_what_follows_cannot_complete_is_not_a_token(
     tmp_path: Path, word: str, following: str
 ) -> None:
     lines = _cut_guide(word, following, 'End of guide."')
@@ -559,6 +559,41 @@ def test_a_token_split_by_a_backslash_at_the_cut_is_incomplete(
     failures, risks = _failures_and_risks(tmp_path, "guide.sh", lines)
     assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
     assert _TOKEN[:20] not in failures[0] and _TOKEN[20:] not in failures[0]
+
+
+@pytest.mark.parametrize("split", [1, 2, 3, 4, 12, 30])
+@pytest.mark.parametrize("lead", ["", "user_"])
+def test_a_token_split_across_adjacent_literals_at_the_cut_is_incomplete(
+    tmp_path: Path, split: int, lead: str
+) -> None:
+    # No whole vendor prefix has to sit on the window's side of an explicit join.
+    token = "ghp_" + ("A1b2" * 9)
+    parts = [f'    "part {number} "' for number in range(7)]
+    lines = ["KEY = (", *parts, f'    "{lead}{token[:split]}"', f'    "{token[split:]}"', ")"]
+    failures, risks = _failures_and_risks(tmp_path, "settings.py", lines)
+    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+    assert token[split:] not in failures[0]
+
+
+@pytest.mark.parametrize("padding", [" " * 600, "\t" * 600, " " * 300 + "\t" * 300])
+def test_padding_before_the_next_literal_cannot_hide_a_split_token(
+    tmp_path: Path, padding: str
+) -> None:
+    token = "ghp_" + ("A1b2" * 9)
+    lines = _cut_guide(f'{token[:20]}" +', f'{padding}"{token[20:]}"')
+    failures, risks = _failures_and_risks(tmp_path, "guide.js", lines)
+    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+
+
+@pytest.mark.parametrize("hidden", ["\u200b" * 600, "\u200b" * 6000, "\ufe0f" * 600])
+def test_hidden_characters_before_the_second_half_cannot_hide_a_split_token(
+    tmp_path: Path, hidden: str
+) -> None:
+    token = "ghp_" + ("A1b2" * 9)
+    parts = [f'    "part {number} "' for number in range(7)]
+    lines = ["KEY = (", *parts, f'    "{token[:2]}"', f'    "{hidden}{token[2:]}"', ")"]
+    failures, risks = _failures_and_risks(tmp_path, "settings.py", lines)
+    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
 
 
 def test_hidden_characters_cannot_exhaust_the_preview_after_a_cut(tmp_path: Path) -> None:
