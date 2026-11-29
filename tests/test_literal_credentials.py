@@ -814,3 +814,18 @@ def test_a_token_split_where_windows_used_to_end_is_found_whole(
 def test_a_long_run_of_short_joined_pieces_is_collected(tmp_path: Path, lines: list[str]) -> None:
     name = "javascript.js" if lines[0].startswith("const") else "table.py"
     assert _failures_and_risks(tmp_path, name, lines) == ([], 0)
+
+
+def test_an_operator_key_that_cannot_bind_is_a_failure_and_hides_no_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NEXUS_SYMBIOTE_SOURCE_BINDING_KEY", "short")
+    (tmp_path / "AGENTS.md").write_text(f"Use {_TOKEN} for the demo.\n", encoding="utf-8")
+    server = _server("AGENTS.md")
+    failures: list[str] = []
+    added = apply_literal_credential_findings(
+        AIBOM(components=[server]), tmp_path, failures=failures
+    )
+    assert added == 1 and "value unbound" in server.risks[0].detail
+    assert len(failures) == 1 and "NEXUS_SYMBIOTE_SOURCE_BINDING_KEY" in failures[0]
+    assert "short" not in failures[0]

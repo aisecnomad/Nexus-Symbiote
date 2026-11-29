@@ -177,14 +177,21 @@ def _literals(visible: str) -> Iterator[tuple[int, str]]:
             yield prefix.start(), normalize_credential(candidate)
 
 
-def _commitment(rel_path: str, line_no: int, literal: str) -> str:
-    """A keyed binding when the operator key is set, otherwise location-only."""
+def _commitment(rel_path: str, line_no: int, literal: str, failures: list[str]) -> str:
+    """A keyed binding when the operator key is set, otherwise location-only.
+
+    An operator key that cannot bind is a collection failure, as in the other collectors.
+    The finding is still reported, unbound, so the misconfiguration hides nothing.
+    """
     try:
         binding = value_binding(
             _BINDING_PROFILE,
             {"path": rel_path, "line": line_no, "token": literal},
         )
-    except BindingError:
+    except BindingError as exc:
+        # The message names the setting and the problem, never the key.
+        if str(exc) not in failures:
+            failures.append(str(exc))
         return "value unbound"
     if not binding:
         return "value unbound"
@@ -446,7 +453,7 @@ def apply_literal_credential_findings(
                         category="credential_exposure",
                         detail=(
                             f"{neutralize(rel_path)}:{line_no}: a vendor token shape is "
-                            f"committed ({_commitment(rel_path, line_no, literal)})."
+                            f"committed ({_commitment(rel_path, line_no, literal, own_failures)})."
                         ),
                         recommendation=(
                             "Remove the literal, rotate the credential, and pass it by an "
