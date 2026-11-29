@@ -405,22 +405,106 @@ def test_a_prefix_glossary_in_a_long_value_is_not_a_token(tmp_path: Path) -> Non
     assert _failures_and_risks(tmp_path, "guide.py", lines) == ([], 0)
 
 
-def test_a_span_over_the_bounds_is_read_in_parts_that_overlap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from nexus_symbiote import literal_credentials as literals
+def test_a_span_over_65536_lines_is_read_whole(tmp_path: Path) -> None:
+    # Only the per-file read limit bounds a span, so no part boundary can split a token.
+    # This one is split over 34 lines; the span's last line is its 65,537th.
+    token = "ghp_" + ("A1b2" * 9)
+    pieces = [token[:7], *token[7:]]
+    lines = [
+        "const blob =",
+        *['  "w " +'] * 65_503,
+        *[f'  "{piece}" +' for piece in pieces[:-1]],
+        f'  "{pieces[-1]}";',
+    ]
+    assert len(lines) == 65_538
+    assert _failures_and_risks(tmp_path, "c.js", lines) == ([], 1)
 
-    monkeypatch.setattr(literals, "_JOIN_LINES", 4)
-    monkeypatch.setattr(literals, "_JOIN_OVERLAP", 2)
-    lines = ['description = "Guide', "one", "two", "ghp_", ("A1b2" * 9) + '"']
-    parts = list(literals._literal_windows("\n".join(lines)))
-    # The first part stops at four lines; the next re-reads its last two from line 3.
-    assert [(part[0], part[3]) for part in parts] == [(1, 3), (3, None)]
-    # The token split across the part boundary is read whole, once, at its first line.
-    assert _failures_and_risks(tmp_path, "guide.py", lines)[1] == 1
-    server = _server("guide.py")
-    apply_literal_credential_findings(AIBOM(components=[server]), tmp_path)
-    assert [risk.detail.split(": ")[0] for risk in server.risks] == ["guide.py:4"]
+
+def _finding_lines(tmp_path: Path, name: str, lines: list[str]) -> list[int]:
+    (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    server = _server(name)
+    failures: list[str] = []
+    apply_literal_credential_findings(AIBOM(components=[server]), tmp_path, failures=failures)
+    assert not failures
+    return sorted(int(risk.detail.split(":")[1]) for risk in server.risks)
+
+
+_FIRST_GHP = "ghp_" + ("A1b2" * 9)
+_OTHER_GHP = "ghp_" + ("B3c4" * 9)
+
+
+@pytest.mark.parametrize("gap", [0, 3, 200])
+def test_a_stray_quote_does_not_glue_later_tokens_to_their_neighbours(
+    tmp_path: Path, gap: int
+) -> None:
+    # One double quote inside single quotes leaves a quote open to the end of the file.
+    lines = [
+        "#!/bin/sh",
+        'tag=$(curl -fsS "$API/releases/latest" | jq .tag_name | tr -d \'"\')',
+        *["echo step"] * gap,
+        "TOKENS=(",
+        '  "primary"',
+        f'  "{_FIRST_GHP}"',
+        f'  "{_OTHER_GHP}"',
+        ")",
+    ]
+    assert _finding_lines(tmp_path, "release.sh", lines) == [gap + 5, gap + 6]
+
+
+def test_a_stray_quote_in_prose_does_not_hide_a_later_token(tmp_path: Path) -> None:
+    lines = [
+        "# Display",
+        'Use a 5" screen.',
+        *["Text."] * 40,
+        "```sh",
+        f'T=("x" "{_FIRST_GHP}")',
+        "```",
+    ]
+    assert _finding_lines(tmp_path, "SKILL.md", lines) == [44]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'add_secret "GITHUB_TOKEN" "{_FIRST_GHP}"',
+        f'printf "%s %s\\n" "Bearer" "{_FIRST_GHP}"',
+        f'T=("{_FIRST_GHP}" "{_OTHER_GHP}")',
+    ],
+)
+def test_a_token_after_another_quoted_word_is_found(tmp_path: Path, line: str) -> None:
+    expected = [1, 1] if _OTHER_GHP in line else [1]
+    assert _finding_lines(tmp_path, "s.sh", [line]) == expected
+
+
+def test_a_python_list_missing_a_comma_reports_both_tokens(tmp_path: Path) -> None:
+    lines = ["T = [", f'    "{_FIRST_GHP}"', f'    "{_OTHER_GHP}",', "]"]
+    assert _finding_lines(tmp_path, "t.py", lines) == [2, 3]
+
+
+@pytest.mark.parametrize("name", ["a.js", "a.ts"])
+def test_a_concatenation_broken_before_its_plus_is_joined(tmp_path: Path, name: str) -> None:
+    lines = [f'const k = "{_FIRST_GHP[:12]}"', f'  + "{_FIRST_GHP[12:]}";']
+    assert _finding_lines(tmp_path, name, lines) == [1]
+
+
+def test_quoted_pieces_on_separate_lines_of_a_string_are_not_joined(tmp_path: Path) -> None:
+    # No language joins two quoted words across a line break inside a string, so the two
+    # pieces in this docstring are text, as a stray quote's lines are.
+    token = "ghp_" + ("A1b2" * 9)
+    lines = ['DOC = """', *["text"] * 7, "'gh'", f"'{token[2:]}'", '"""']
+    assert _failures_and_risks(tmp_path, "d.py", lines) == ([], 0)
+
+
+def test_a_combining_mark_after_a_join_keeps_the_token_on_its_line(tmp_path: Path) -> None:
+    # NFKC composes the mark with the "e" before the join, which shortens the span.
+    lines = [
+        'const s = "cafe" +',
+        '  "' + chr(0x301) + ' is open " +',
+        f'  "{_TOKEN[:8]}" +',
+        f'  "{_TOKEN[8:]}";',
+    ]
+    assert _finding_lines(tmp_path, "a.js", lines) == [3]
 
 
 @pytest.mark.parametrize(
@@ -775,7 +859,6 @@ _JWT = "eyJ" + ("A1b2" * 150) + "." + "eyJ" + ("C3d4" * 15) + "." + ("E5f6" * 11
             ["const t =", *['  "word " +'] * 7, '  "sk-proj-\x0b" +', f'  "{("A1b2" * 12)}";'],
             9,
         ),
-        ("d.py", ['DOC = """', *["text"] * 7, "'gh'", f"'{_GHP[2:]}'", '"""'], 9),
         ("deploy.sh", ["curl \\", *["  -H x \\"] * 6, f"  -H {_JWT[:8]}\\", _JWT[8:]], 8),
         (
             "e.py",

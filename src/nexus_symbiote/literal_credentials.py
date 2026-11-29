@@ -15,7 +15,7 @@ import io
 import re
 import tokenize
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -34,17 +34,18 @@ from nexus_symbiote.utils.terminal import neutralize
 
 MAX_LITERALS = 32
 # A continued span (explicit joins, implicitly joined literals, an open quote) is read
-# whole, so a token split across its lines is matched as one. The bounds match the
-# default per-file read limit; a longer span, only possible with raised limits, is read
-# in parts, and each part re-reads the last lines of the one before, up to _JOIN_OVERLAP
-# lines and a quarter of _JOIN_CHARS, so a token across the boundary is read whole.
-_JOIN_LINES = 65_536
-_JOIN_CHARS = 4 * 1024 * 1024
-_JOIN_OVERLAP = 32
+# whole, so a token split across its lines is matched as one. Only the per-file read
+# limit bounds a span: every step over it is linear.
 _CANDIDATE_CHARS = 256
+# NFKC composes a combining mark at the start of a line with the characters before it.
+_NFKC_CONTEXT = 32
+_JS_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
 _BACKSLASH_JOIN = re.compile(r"\\\n")
 _PLUS_JOIN = re.compile(r"""(?s)(['"])\s*\+\s*\1""")
-_ADJACENT_QUOTES = re.compile(r"""(?s)(['"])\s*\1""")
+# Adjacent quoted words join as the language joins them: Python across blanks on a line
+# (its joins across lines come from tokenize), a shell only where the quotes touch.
+_ADJACENT_QUOTES = re.compile(r"""(['"])[ \t]*\1""")
+_TOUCHING_QUOTES = re.compile(r"""(['"])\1""")
 _CONFIG_SUFFIXES = frozenset({".json", ".jsonc", ".yaml", ".yml", ".toml"})
 _TEXT_SUFFIXES = frozenset(
     {
@@ -158,8 +159,14 @@ def _split_candidate(visible: str, prefix: re.Match[str]) -> tuple[str, int]:
 
 def _literals(visible: str) -> Iterator[tuple[int, str]]:
     """Yield direct matches first, then recover shapes split by whitespace."""
+    for start, _, literal in _spans(visible):
+        yield start, literal
+
+
+def _spans(visible: str) -> Iterator[tuple[int, int, str]]:
+    """Start, end and normalized text of each match ``_literals`` yields."""
     for match in _direct_matches(visible):
-        yield match.start(), normalize_credential(match.group())
+        yield match.start(), match.end(), normalize_credential(match.group())
 
     # Both iterators advance in source order. Keep just the next covered span.
     covered = _direct_matches(visible)
@@ -169,16 +176,19 @@ def _literals(visible: str) -> Iterator[tuple[int, str]]:
             current = next(covered, None)
         if current is not None and current.start() <= prefix.start():
             continue
-        candidate, _ = _split_candidate(visible, prefix)
+        candidate, end = _split_candidate(visible, prefix)
         if _complete_candidate(candidate):
-            yield prefix.start(), normalize_credential(candidate)
+            yield prefix.start(), end, normalize_credential(candidate)
 
 
-def _commitment(rel_path: str, line_no: int, literal: str, failures: list[str]) -> str:
+def _commitment(
+    rel_path: str, line_no: int, literal: str, failures: list[str], *, where: str = ""
+) -> str:
     """A keyed binding when the operator key is set, otherwise location-only.
 
     An operator key that cannot bind is a collection failure, as in the other collectors.
-    The finding is still reported, unbound, so the misconfiguration hides nothing.
+    The finding is still reported, unbound, so the misconfiguration hides nothing. A
+    file name that is not UTF-8 cannot be bound either, so ``where`` names the file.
     """
     try:
         binding = value_binding(
@@ -187,8 +197,9 @@ def _commitment(rel_path: str, line_no: int, literal: str, failures: list[str]) 
         )
     except BindingError as exc:
         # The message names the setting and the problem, never the key.
-        if str(exc) not in failures:
-            failures.append(str(exc))
+        failure = f"{where}: {exc}" if where else str(exc)
+        if failure not in failures:
+            failures.append(failure)
         return "value unbound"
     if not binding:
         return "value unbound"
@@ -211,21 +222,37 @@ def _eligible(path: str) -> bool:
     return suffix in _TEXT_SUFFIXES
 
 
-def _quotes_open(line: str) -> bool:
-    """Whether an unescaped double quote is still open at the end of ``line``."""
+def _quote_open_after(line: str, open_before: bool) -> bool:
+    """Whether a double-quoted value is open at the end of ``line``.
+
+    An odd number of unescaped double quotes closes an open value. It opens one only if
+    its last quote, or the first of a run of them, starts a word, as an assigned value or
+    an argument does: a quote inside another word or quote (``5"``, ``'"'``) is text, and
+    reading it as a value would join unrelated lines to the end of the file.
+    """
     count = 0
+    last = -1
     escaped = False
-    for char in line:
+    for index, char in enumerate(line):
         if escaped:
             escaped = False
         elif char == "\\":
             escaped = True
         elif char == '"':
             count += 1
-    return count % 2 == 1
+            last = index
+    if count % 2 == 0:
+        return open_before
+    if open_before:
+        return False
+    while last > 0 and line[last - 1] == '"':
+        last -= 1
+    return last == 0 or line[last - 1].isspace() or line[last - 1] in "=:([{,"
 
 
-def _normalized_window(parts: list[str]) -> tuple[str, list[int]]:
+def _normalized_window(
+    parts: list[str], adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES
+) -> tuple[str, list[int]]:
     """Keep the start of each continuation line through join removal and normalization."""
     text = "\n".join(parts)
     boundaries: list[int] = []
@@ -234,7 +261,9 @@ def _normalized_window(parts: list[str]) -> tuple[str, list[int]]:
         start += len(part) + 1
         boundaries.append(start)
 
-    for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, _ADJACENT_QUOTES):
+    for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, adjacent):
+        if pattern is None:
+            continue
         if boundaries:
             boundaries = _shifted(boundaries, pattern.finditer(text))
         text = pattern.sub("", text)
@@ -243,11 +272,12 @@ def _normalized_window(parts: list[str]) -> tuple[str, list[int]]:
         # ASCII is its own visible form, so the offsets stand.
         return text, boundaries
     # NFKC and dropped format characters change lengths. Measure line by line, so the
-    # work stays linear in the span.
+    # work stays linear in the span, each line after a few characters of the one before.
     offsets: list[int] = []
     total = previous = 0
     for boundary in boundaries:
-        total += len(_visible(text[previous:boundary]))
+        context = max(0, previous - _NFKC_CONTEXT)
+        total += len(_visible(text[context:boundary])) - len(_visible(text[context:previous]))
         offsets.append(total)
         previous = boundary
     return _visible(text), offsets
@@ -307,14 +337,18 @@ def _python_literal_joins(text: str) -> dict[int, tuple[int, int]]:
 
 
 def _literal_windows(
-    text: str, *, python_source: bool = False
-) -> Iterator[tuple[int, str, list[int], int | None]]:
+    text: str,
+    *,
+    python_source: bool = False,
+    leading_plus: bool = False,
+    adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES,
+) -> Iterator[tuple[int, str, list[int]]]:
     """First line, normalized text and continuation offsets of each continued span.
 
-    The fourth value is the first line the next part of a capped span reads again, or
-    None: a match that starts there is left to that part, which reads it whole. Hidden
-    characters are removed and whitespace is kept, so a token in prose stays a separate
-    word. A space or mark inside the token body is joined afterwards.
+    Hidden characters are removed and whitespace is kept, so a token in prose stays a
+    separate word. A space or mark inside the token body is joined afterwards.
+    ``leading_plus`` also continues a span at a line that starts with ``+``, as JavaScript
+    breaks a concatenation before its operator.
     """
     original = [line.removesuffix("\n") for line in io.StringIO(text, newline=None)]
     joins = _python_literal_joins(text) if python_source else {}
@@ -325,43 +359,61 @@ def _literal_windows(
         lines[boundary - 1] = lines[boundary - 1][:left] + "\\"
         lines[boundary] = lines[boundary][right:]
     index = 0
-    # Whether a double quote is open before a part's first line: only after a cap.
-    carried = False
     while index < len(lines):
         first = index
-        chars = len(original[index])
-        # Whether a double quote is open at the end of each line of this part.
-        opened = [carried ^ _quotes_open(original[index])]
-        capped = False
+        quote_open = _quote_open_after(original[index], False)
         while index + 1 < len(lines) and (
-            index + 1 in joins or original[index].rstrip().endswith(("\\", "+")) or opened[-1]
+            index + 1 in joins
+            or original[index].rstrip().endswith(("\\", "+"))
+            or quote_open
+            or (leading_plus and original[index + 1].lstrip().startswith("+"))
         ):
-            next_chars = 1 + len(original[index + 1])
-            if index + 1 - first >= _JOIN_LINES or chars + next_chars > _JOIN_CHARS:
-                capped = True
-                break
             index += 1
-            chars += next_chars
-            opened.append(opened[-1] ^ _quotes_open(original[index]))
-        normalized, boundaries = _normalized_window(lines[first : index + 1])
-        if not capped:
-            yield first + 1, normalized, boundaries, None
-            index += 1
-            carried = False
-            continue
-        # The next part starts this many lines back, within both overlap bounds.
-        resume = index + 1
-        kept = 0
-        while (
-            resume - 1 > first
-            and index + 2 - resume <= _JOIN_OVERLAP
-            and kept + len(original[resume - 1]) + 1 <= _JOIN_CHARS // 4
-        ):
-            resume -= 1
-            kept += len(original[resume]) + 1
-        yield first + 1, normalized, boundaries, resume + 1 if resume <= index else None
-        carried = opened[resume - 1 - first]
-        index = resume
+            quote_open = _quote_open_after(original[index], quote_open)
+        normalized, boundaries = _normalized_window(lines[first : index + 1], adjacent)
+        yield first + 1, normalized, boundaries
+        index += 1
+
+
+def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
+    """Each vendor shape in ``text`` and its line: in every continued span, then on each
+    line as written, for a whole token a join glued to the word before it.
+
+    A stray quote or an adjacent quoted word joins separate words, and the glued token
+    then has no boundary. A match on its own line is a second token only if the spans did
+    not read it as part of a token: one that starts with it at that line, or one from an
+    earlier line that runs on into it.
+    """
+    starts: dict[int, list[str]] = {}
+    through: dict[int, list[str]] = {}
+    python_source = suffix in {".py", ".pyi"}
+    # Adjacent literals are a syntax error in JavaScript, so it never joins them.
+    adjacent = (
+        _ADJACENT_QUOTES if python_source else None if suffix in _JS_SUFFIXES else _TOUCHING_QUOTES
+    )
+    for first_line, normalized, boundaries in _literal_windows(
+        text,
+        python_source=python_source,
+        leading_plus=suffix in _JS_SUFFIXES,
+        adjacent=adjacent,
+    ):
+        for start, end, literal in _spans(normalized):
+            line_no = first_line + bisect_right(boundaries, start)
+            starts.setdefault(line_no, []).append(literal)
+            for later in range(line_no + 1, first_line + bisect_right(boundaries, end - 1) + 1):
+                through.setdefault(later, []).append(literal)
+            yield line_no, literal
+    for spelled in starts.values():
+        spelled.sort()
+    for line_no, line in enumerate(io.StringIO(text, newline=None), 1):
+        spelled = starts.get(line_no, [])
+        for _, literal in _literals(_visible(line.removesuffix("\n"))):
+            index = bisect_left(spelled, literal)
+            if index < len(spelled) and spelled[index].startswith(literal):
+                continue
+            if any(literal in other for other in through.get(line_no, ())):
+                continue
+            yield line_no, literal
 
 
 def _owner(components: list[Any]) -> Any:
@@ -413,26 +465,17 @@ def apply_literal_credential_findings(
             found: list[tuple[int, str]] = []
             seen: set[tuple[int, str]] = set()
             refused = False
-            for first_line, normalized, boundaries, reread in _literal_windows(
-                text, python_source=PurePosixPath(rel_path).suffix.lower() in {".py", ".pyi"}
-            ):
-                for offset, literal in _literals(normalized):
-                    location = (first_line + bisect_right(boundaries, offset), literal)
-                    if reread is not None and location[0] >= reread:
-                        # The next part reads this line again with what follows it.
-                        continue
-                    if location in seen or credential_suppressed(literal, rel_path=rel_path):
-                        continue
-                    seen.add(location)
-                    found.append(location)
-                    if len(found) > MAX_LITERALS:
-                        own_failures.append(
-                            f"{neutralize(rel_path)}: more than {MAX_LITERALS} vendor token "
-                            "shapes in one file; not collected"
-                        )
-                        refused = True
-                        break
-                if refused:
+            for location in _locations(text, PurePosixPath(rel_path).suffix.lower()):
+                if location in seen or credential_suppressed(location[1], rel_path=rel_path):
+                    continue
+                seen.add(location)
+                found.append(location)
+                if len(found) > MAX_LITERALS:
+                    own_failures.append(
+                        f"{neutralize(rel_path)}: more than {MAX_LITERALS} vendor token "
+                        "shapes in one file; not collected"
+                    )
+                    refused = True
                     break
             if refused or not found:
                 continue
@@ -450,7 +493,7 @@ def apply_literal_credential_findings(
                         category="credential_exposure",
                         detail=(
                             f"{neutralize(rel_path)}:{line_no}: a vendor token shape is "
-                            f"committed ({_commitment(rel_path, line_no, literal, own_failures)})."
+                            f"committed ({_commitment(rel_path, line_no, literal, own_failures, where=neutralize(rel_path))})."
                         ),
                         recommendation=(
                             "Remove the literal, rotate the credential, and pass it by an "
