@@ -24,6 +24,8 @@ from nexus_symbiote.scanners import source_python, source_references
 from nexus_symbiote.scanners.base import ScanResult
 from nexus_symbiote.scanners.source import SourceScanner, eligible
 from nexus_symbiote.scanners.source_references import (
+    MAX_EVIDENCE_LOCATIONS,
+    ROUTES,
     Declarations,
     environment_name,
     model_identifier,
@@ -3959,6 +3961,143 @@ def test_a_litellm_provider_that_names_the_route_or_none_still_reads_it(
     # LiteLLM strips a prefix that ``custom_llm_provider`` names, and reads it when unset.
     model = _litellm_trace_matches(tmp_path, call, traced)
     assert (model.name, model.provider) == expected
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_a_trace_naming_a_provider_by_its_routing_prefix_matches_the_scanned_model(
+    tmp_path: Path, route: str
+):
+    # LiteLLM's instrumentation names the provider as its route spells it, such as
+    # ``together_ai``; the collector records OpenTelemetry's name, ``together``.
+    result = scan(
+        tmp_path / "project",
+        {
+            "run.py": "import litellm\nfrom pydantic_ai import Agent\n"
+            f'litellm.completion(model="{route}/model-x", messages=[])\n'
+            f'Agent("{route}:model-x")\n'
+        },
+    )
+    [model] = [c for c in result.components if c.provider == ROUTES[route]]
+    inventory = tmp_path / "bom.json"
+    inventory.write_text(AIBOM(components=list(result.components)).to_native_json())
+    for reported, spelled in [(route, "model-x"), (route.upper(), "model-x")]:
+        attributes = {"gen_ai.request.model": spelled, "gen_ai.provider.name": reported}
+        trace = tmp_path / "trace.json"
+        trace.write_text(json.dumps(otlp_export(otlp_span(attributes))))
+        evidence = trace_evidence.collect(inventory, [trace])
+        [entry] = evidence["reconciliation"]["matched"]
+        assert (entry["inventory_ref"], entry["basis"]) == (model.bom_ref, "name-and-provider")
+        assert evidence["reconciliation"]["undeclared"] == []
+        assert evidence["gate"]["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("reported", "status"),
+    [("together_ai", "matched"), ("together-ai", "undeclared"), ("acme", "undeclared")],
+)
+def test_only_a_routing_prefix_or_a_known_spelling_names_the_scanned_provider(
+    tmp_path: Path, reported: str, status: str
+):
+    result = scan(
+        tmp_path / "project",
+        {"run.py": 'import litellm\nlitellm.completion(model="together_ai/model-x")\n'},
+    )
+    inventory = tmp_path / "bom.json"
+    inventory.write_text(AIBOM(components=list(result.components)).to_native_json())
+    attributes = {"gen_ai.request.model": "model-x", "gen_ai.provider.name": reported}
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps(otlp_export(otlp_span(attributes))))
+    evidence = trace_evidence.collect(inventory, [trace])
+    assert [len(evidence["reconciliation"][s]) for s in ("matched", "undeclared")] == [
+        status == "matched",
+        status == "undeclared",
+    ]
+    assert evidence["gate"]["passed"] is (status == "matched")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "from langchain.chat_models import init_chat_model\n"
+            'init_chat_model("openai:gpt-4.1", model_provider=None)\n',
+            ("gpt-4.1", "openai"),
+        ),
+        (
+            "from langchain.chat_models import init_chat_model\n"
+            'init_chat_model("openai:gpt-4.1", model_provider="")\n',
+            ("gpt-4.1", "openai"),
+        ),
+        (
+            "from langchain.embeddings import init_embeddings\n"
+            'init_embeddings("openai:text-embedding-3-small", provider=None)\n',
+            ("text-embedding-3-small", "openai"),
+        ),
+        (
+            "from langchain.chat_models import init_chat_model\n"
+            'init_chat_model("openai:gpt-4.1", model_provider="openai")\n',
+            ("openai:gpt-4.1", None),
+        ),
+        (
+            "import litellm\n"
+            'litellm.completion(model=" azure/prod-chat ", custom_llm_provider="azure")\n',
+            ("prod-chat", "azure.ai.openai"),
+        ),
+    ],
+    ids=["model-provider-none", "model-provider-empty", "provider-none", "named", "spaced"],
+)
+def test_a_provider_keyword_written_as_nothing_leaves_the_route_read(
+    tmp_path: Path, source: str, expected: tuple[str, str | None]
+):
+    # LangChain infers the provider from the prefix when ``model_provider`` is None or
+    # empty, as LiteLLM does for ``custom_llm_provider``; the keyword names a route only
+    # when it is written as text.
+    result = scan(tmp_path, {"run.py": source})
+    assert [(c.name, c.provider) for c in result.components] == [expected]
+    assert list(result.surfaces_excluded) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'import dspy\ndspy.Embedder("openai/text-embedding-3-small")\n',
+        'from crewai import LLM\nLLM("openai/text-embedding-3-small")\n',
+        'from smolagents import LiteLLMModel\nLiteLLMModel("openai/text-embedding-3-small")\n',
+        "from pydantic_ai.models import infer_model\n"
+        'infer_model("openai:text-embedding-3-small")\n',
+    ],
+    ids=["dspy-embedder", "crewai-llm", "smolagents-litellm", "pydantic-ai-infer-model"],
+)
+def test_a_positional_model_given_to_a_router_constructor_is_read(tmp_path: Path, source: str):
+    result = scan(tmp_path, {"run.py": source})
+    assert [(c.name, c.provider) for c in result.components] == [
+        ("text-embedding-3-small", "openai")
+    ]
+    assert list(result.surfaces_excluded) == []
+
+
+def test_a_model_written_more_ways_than_are_kept_lists_the_first_and_says_so(tmp_path: Path):
+    def calls(count: int) -> str:
+        return "import litellm\n" + "".join(
+            f'litellm.completion(model="huggingface/p{index:02d}/meta-llama/Llama-3-8B")\n'
+            for index in range(count)
+        )
+
+    kept = scan(tmp_path / "kept", {"run.py": calls(MAX_EVIDENCE_LOCATIONS)})
+    [model] = kept.components
+    assert len(model.properties["requested_aliases"]) == MAX_EVIDENCE_LOCATIONS
+    assert "requested_aliases_unlisted" not in model.properties
+    assert list(kept.scan_failures) == []
+    cut = scan(tmp_path / "cut", {"run.py": calls(MAX_EVIDENCE_LOCATIONS + 4)})
+    [model] = cut.components
+    assert model.properties["requested_aliases"] == [
+        f"huggingface/p{index:02d}/meta-llama/Llama-3-8B" for index in range(MAX_EVIDENCE_LOCATIONS)
+    ]
+    assert model.properties["requested_aliases_unlisted"] is True
+    assert list(cut.scan_failures) == [
+        "source: meta-llama/Llama-3-8B is written more than 16 ways; the rest were not "
+        "recorded as its requested aliases"
+    ]
 
 
 def test_a_litellm_provider_reads_its_route_on_each_text_the_model_can_hold(tmp_path: Path):

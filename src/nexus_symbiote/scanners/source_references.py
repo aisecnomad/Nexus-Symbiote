@@ -161,6 +161,7 @@ class _Model:
     locations: set[tuple[str, int]] = field(default_factory=set)
     kinds: set[str] = field(default_factory=set)
     aliases: set[str] = field(default_factory=set)
+    aliases_unlisted: bool = False
     environment: set[str] = field(default_factory=set)
     environment_unlisted: bool = False
     methods: set[str] = field(default_factory=set)
@@ -252,8 +253,17 @@ class Declarations:
         kind = model_kind(name, embedding=embedding)
         if kind:
             record.kinds.add(kind)
-        if written != name:
+        if written != name and written not in record.aliases:
             record.aliases.add(written)
+            if len(record.aliases) > MAX_EVIDENCE_LOCATIONS:
+                # The first spellings in order are kept, as the first places are.
+                record.aliases = set(sorted(record.aliases)[:MAX_EVIDENCE_LOCATIONS])
+                if not record.aliases_unlisted:
+                    record.aliases_unlisted = True
+                    self.result.scan_failures.append(
+                        f"source: {name} is written more than {MAX_EVIDENCE_LOCATIONS} ways; "
+                        "the rest were not recorded as its requested aliases"
+                    )
         record.remote_code = record.remote_code or remote_code
         # Each name was checked where it was read; one is checked again once for a model.
         record.environment.update(
@@ -290,6 +300,8 @@ class Declarations:
                 properties["environment_variables"] = sorted(model.environment)
             if len(model.aliases) > 1:
                 properties["requested_aliases"] = sorted(model.aliases)
+            if model.aliases_unlisted:
+                properties["requested_aliases_unlisted"] = True
             if model.environment_unlisted:
                 properties["environment_variables_unlisted"] = True
             kind = "fine-tuned" if "fine-tuned" in model.kinds else min(model.kinds, default=None)

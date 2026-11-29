@@ -54,7 +54,11 @@ from nexus_symbiote.otlp import (
     file_name,
 )
 from nexus_symbiote.risk_classes import plain_authority
-from nexus_symbiote.scanners.source_references import split_route
+from nexus_symbiote.scanners.source_references import (
+    MAX_EVIDENCE_LOCATIONS,
+    ROUTES,
+    split_route,
+)
 
 FORMAT = "nexus-symbiote/trace-evidence/v1"
 ASSURANCE = "reported"
@@ -115,12 +119,14 @@ SARIF_HELP_URI = (
 )
 _LOCAL_TRANSPORTS = ("pipe", "unix")
 # Names that instrumentations and model routers give a provider, to the one OpenTelemetry's
-# gen_ai.provider.name gives it, so that each side's spelling finds the other.
+# gen_ai.provider.name gives it, so that each side's spelling finds the other: every routing
+# prefix the source collector reads, so the two tables cannot drift, and the legacy
+# ``gen_ai.system`` and hyphenated spellings.
 _PROVIDER_ALIASES = {
-    "aws-bedrock": "aws.bedrock", "az.ai.openai": "azure.ai.openai", "azure": "azure.ai.openai",
-    "azure-openai": "azure.ai.openai", "bedrock": "aws.bedrock", "gemini": "gcp.gemini",
-    "google-vertex-ai": "gcp.vertex_ai", "mistral": "mistral_ai", "vertex_ai": "gcp.vertex_ai",
-    "watsonx": "ibm.watsonx.ai", "xai": "x_ai",
+    **{prefix: provider for prefix, provider in ROUTES.items() if prefix != provider},
+    "aws-bedrock": "aws.bedrock", "az.ai.inference": "azure.ai.inference",
+    "az.ai.openai": "azure.ai.openai", "azure-openai": "azure.ai.openai",
+    "google-vertex-ai": "gcp.vertex_ai",
 }  # fmt: skip
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 _TRIM = " \t\r\n"
@@ -480,8 +486,9 @@ class _Inventory:
                     and provider is not None
                     and isinstance(aliases, list)
                 ):
-                    # A property only contributes alternative routes to this declared model.
-                    for route in aliases:
+                    # A property only contributes alternative routes to this declared model,
+                    # as many as the collector records.
+                    for route in islice(aliases, MAX_EVIDENCE_LOCATIONS):
                         if (
                             isinstance(route, str)
                             and len(route) <= MAX_IDENTIFIER_CHARS

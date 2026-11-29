@@ -101,12 +101,14 @@ EMBEDDING_KEYWORDS = frozenset({"embedding_model", "embed_model"})
 REPO_ID_CLASSES = frozenset({"HuggingFaceEndpoint", "HuggingFaceHub", "InferenceClient", "Llama"})
 # Calls whose model identifier is positional: (module prefix, symbol) to its index.
 POSITIONAL_MODELS: dict[tuple[str, str], int] = {
+    ("crewai", "LLM"): 0, ("dspy", "Embedder"): 0,
     ("dspy", "LM"): 0, ("google.generativeai", "GenerativeModel"): 0,
     ("huggingface_hub", "InferenceClient"): 0, ("langchain.chat_models", "init_chat_model"): 0,
     ("langchain.embeddings", "init_embeddings"): 0, ("litellm", "acompletion"): 0,
     ("litellm", "aembedding"): 0, ("litellm", "completion"): 0, ("litellm", "embedding"): 0,
     ("ollama", "chat"): 0, ("ollama", "embed"): 0, ("ollama", "generate"): 0,
-    ("pydantic_ai", "Agent"): 0, ("pydantic_ai", "AnthropicModel"): 0,
+    ("pydantic_ai", "Agent"): 0, ("pydantic_ai", "infer_model"): 0,
+    ("pydantic_ai", "AnthropicModel"): 0,
     ("pydantic_ai", "BedrockConverseModel"): 0, ("pydantic_ai", "GeminiModel"): 0,
     ("pydantic_ai", "GoogleModel"): 0, ("pydantic_ai", "GroqModel"): 0,
     ("pydantic_ai", "MistralModel"): 0, ("pydantic_ai", "OpenAIChatModel"): 0,
@@ -115,6 +117,7 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
     ("sentence_transformers", "SentenceTransformer"): 0, ("transformers", "from_pretrained"): 0,
     ("vertexai", "GenerativeModel"): 0, ("vertexai", "TextEmbeddingModel.from_pretrained"): 0,
     ("replicate", "run"): 0, ("diffusers", "from_pretrained"): 0, ("vllm", "LLM"): 0,
+    ("smolagents", "LiteLLMModel"): 0,
     ("peft", "PeftModel.from_pretrained"): 1, ("peft", "from_pretrained"): 0,
 }  # fmt: skip
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.
