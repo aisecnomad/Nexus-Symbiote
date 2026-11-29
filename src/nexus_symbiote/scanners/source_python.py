@@ -221,8 +221,8 @@ def _class_member(dotted: str) -> bool:
 
 
 def _model_call(function: ast.expr) -> bool:
-    """Whether a callee is a bare name, or is reached through names SDK calls use."""
-    if isinstance(function, ast.Name):
+    """Whether a callee is a bare name or unknown, or is reached through names SDK calls use."""
+    if isinstance(function, (ast.Name, ast.Starred)):
         return True
     while isinstance(function, ast.Attribute):
         if function.attr in MODEL_CALLS:
@@ -1144,10 +1144,10 @@ class PythonReader:
             _row(base, POSITIONAL_MODELS) if origin is not None and "(" not in origin else None
         )
         unread: list[ast.expr] = []
-        if position is not None and len(arguments) > position and "model" not in keywords:
+        if position is not None and "model" not in keywords:
             if any(isinstance(argument, ast.Starred) for argument in arguments[: position + 1]):
                 unread.append(arguments[0])
-            else:
+            elif len(arguments) > position:
                 found.append((arguments[position], embedding))
         if "id" in keywords and any(_under(base, root) for root in ("agno.models", "phi.model")):
             found.append((keywords["id"], False))
@@ -1176,15 +1176,17 @@ class PythonReader:
             self._steps -= len(pairs)
             flags += [value for key, value in pairs if key == "trust_remote_code"]
             opaque += [value for key, value in pairs if named_options and not isinstance(key, str)]
-            given += [(v, k in _KWARGS) for k, v in pairs if k and isinstance(v, _DICTS)]
+            nested = [(v, k in _KWARGS) for k, v in pairs if k in _KWARGS or isinstance(v, _DICTS)]
+            given += [item for item in nested if item[0] is not options]  # Its parts, not itself.
         remote = any(
             flag is not None and not (isinstance(flag, ast.Constant) and not flag.value)
             for flag in flags
         )
-        if opaque and found and not remote and origin is not None and _loads_weights(origin):
+        loads = not remote and origin is not None and _loads_weights(origin)
+        if opaque and found and loads:
             self._found.gap(module.path, call.lineno, _OPTIONS)
-        for expression, embeds in found:
-            self._model_references(module, expression, embedding=embeds, remote=remote)
+        for value, embeds in found:
+            self._model_references(module, value, embedding=embeds, remote=remote, weights=loads)
 
     def _pairs(self, module: Module, options: ast.expr | None) -> Sequence[tuple[object, ast.expr]]:
         """The keys and values of options given as a dict; what it cannot read has no key."""
@@ -1207,7 +1209,7 @@ class PythonReader:
         return self._sdk_options[name]
 
     def _model_references(
-        self, module: Module, expression: ast.expr, *, embedding: bool, remote: bool
+        self, module: Module, expression: ast.expr, *, embedding: bool, remote: bool, weights: bool
     ) -> None:
         """Record each identifier a model argument can hold, and account for what else
         it can hold."""
@@ -1228,6 +1230,8 @@ class PythonReader:
                 if kept > MAX_CANDIDATES:
                     self._cut = True
                     return
+                if weights and text.rstrip("/") in self._found.local:
+                    continue  # A weight loader reads a directory of weights.
                 ref = self._found.model(
                     text,
                     module.path,
@@ -1237,7 +1241,7 @@ class PythonReader:
                     remote_code=remote,
                     environment=variables,
                 )
-                if ref is None and not placeholder(text):
+                if ref is None and (remote or not placeholder(text)):
                     self._unread.add(point)
                 if ref is None:
                     self._set_by_environment(module, variables, point)
@@ -1289,7 +1293,7 @@ class PythonReader:
         return (
             origin is not None
             and origin.endswith("()")
-            and _sdk(origin)
+            and (_sdk(origin) and not _under(origin, "boto3"))
             and origin[:-2].rsplit(".", 1)[-1] not in TEXT_CALLS
             and ".types." not in origin
         )
