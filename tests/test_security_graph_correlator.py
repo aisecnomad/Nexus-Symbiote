@@ -1190,10 +1190,11 @@ def test_chain_list_bound_changes_only_what_is_listed(monkeypatch) -> None:
     assert capped.severity_counts == full.severity_counts
     for listed, complete in zip(capped.to_dict()["chains"], full.to_dict()["chains"], strict=True):
         for field in _CHAIN_LISTS:
-            assert listed[field] == complete[field][:64]
-            assert listed.pop(f"{field}_omitted") == len(complete.pop(field)) - 64
-            assert complete.pop(f"{field}_omitted") == 0
-            del listed[field]
+            shown, everything = listed.pop(field), complete.pop(field)
+            omitted, none_omitted = listed.pop(f"{field}_omitted"), complete.pop(f"{field}_omitted")
+            assert shown == everything[:64]
+            assert omitted == len(everything) - 64
+            assert none_omitted == 0
         assert listed == complete
 
 
