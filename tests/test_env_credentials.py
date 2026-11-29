@@ -883,3 +883,32 @@ def test_a_token_wrapped_inside_a_template_value_is_one_finding(tmp_path: Path, 
     details, failures = _details(tmp_path, {".env.example": f'TOKEN="{jwt[:cut]}\n{jwt[cut:]}"\n'})
     assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
     assert not failures
+
+
+def test_an_anthropic_key_is_named_as_one(tmp_path: Path) -> None:
+    token = "sk-ant-api03-" + ("Ab3d" * 23) + "AbcAA"
+    details, failures = _details(tmp_path, {".env": f"ANTHROPIC_API_KEY={token}\n"})
+    assert details == [".env:1: ANTHROPIC_API_KEY holds an anthropic credential."] and not failures
+
+
+@pytest.mark.parametrize(
+    "text", ["A=first\r\r\nPORT=1\n", "A=first \r\nPORT=1\r", "A=x\r\t\nPORT=1\n"]
+)
+def test_a_carriage_return_before_a_line_feed_keeps_key_names(tmp_path: Path, text: str) -> None:
+    # Every reader agrees on these keys; only text after a carriage return is in doubt.
+    details, failures = _details(tmp_path, {".env": text})
+    assert not failures
+    port = _line_of(text, "PORT")
+    assert [detail.split(" holds")[0] for detail in details] == [".env:1: A", f".env:{port}: PORT"]
+
+
+@pytest.mark.parametrize("line", ['KEY="ORDERS"#owner', "KEY=ORDERS" + chr(0xA0) + "# owner"])
+def test_python_dotenvs_reading_of_a_value_withholds_the_names_that_hold_it(
+    tmp_path: Path, line: str
+) -> None:
+    # python-dotenv gives KEY the value ORDERS here, so another file's ORDERS_HOST holds it.
+    details, failures = _details(
+        tmp_path, {"a/.env": f"{line}\n", "b/.env": "ORDERS_HOST=db.internal\n"}
+    )
+    assert not failures
+    assert "b/.env:1: a key name holds an unspecified credential." in details

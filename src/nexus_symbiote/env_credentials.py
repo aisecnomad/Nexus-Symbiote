@@ -56,6 +56,11 @@ _EXPORT = re.compile(r"export[ \t]+")
 # is not part of a token that follows it.
 _DOTENV_ESCAPE = re.compile(r"\\[abfnrtv]")
 _INTERPOLATION = re.compile(r"\$\{[^}]*\}")
+# python-dotenv ends an unquoted value at a "#" after any whitespace.
+_DOTENV_COMMENT = re.compile(r"\s+#.*")
+# A carriage return that more text follows before the line feed: loaders end the line
+# there and a shell does not. One before a line feed or at the end changes no key.
+_LONE_RETURN = re.compile(r"\r(?![ \t\r]*(?:\n|\Z))")
 _INTERPOLATION_DEFAULT = re.compile(r"\$\{[^}:]*:-([^}]*)\}")
 # A comment starts at "#" after a space or tab for a shell, and after any whitespace for
 # python-dotenv. Where only the loader sees one, the shell reads the rest as value text.
@@ -73,6 +78,7 @@ _PREFIXES = (
     ("xoxa-", "slack"),
     ("xoxp-", "slack"),
     ("xox", "slack"),
+    ("sk-ant-", "anthropic"),
     ("sk-proj-", "openai"),
     ("sk-", "openai"),
     ("hf_", "huggingface"),
@@ -112,8 +118,10 @@ def _candidates(text: str) -> Iterator[str]:
     and with python-dotenv's escapes decoded."""
     yield from _tokens(text)
     # Folding drops a format character, which then glues a token to the letter before it.
-    for _, literal in _literals(text):
-        yield literal
+    # ASCII text has nothing to fold, so that reading is the one above.
+    if not text.isascii():
+        for _, literal in _literals(text):
+            yield literal
     decoded = _DOTENV_ESCAPE.sub(" ", text)
     if decoded != text:
         yield from _tokens(decoded)
@@ -135,9 +143,9 @@ def _name_like(key: str) -> bool:
     )
 
 
-def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
-    """Key, value, the quote a value opens without closing on this line, and whether
-    loaders can disagree on where this value ends."""
+def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | None:
+    """Key, value, the quote a value opens without closing on this line, whether loaders
+    can disagree on where this value ends, and python-dotenv's reading when it differs."""
     body = line.strip()
     if not body or body.startswith("#"):
         return None
@@ -149,6 +157,7 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
     key = key.strip()
     value = value.strip()
     opened = None
+    loader = None
     unclear = _DOTENV_KEY.fullmatch(key) is None or _POSIX_NAME.fullmatch(key) is None
     if value.startswith(_QUOTES):
         quote = value[0]
@@ -168,7 +177,11 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
             )
             if clean:
                 value = value[1:end]
+            elif not value[end + 1 :].strip() or value[end + 1 :].lstrip().startswith("#"):
+                # python-dotenv takes the text after the quote for a comment.
+                loader = value[1:end]
     else:
+        loader = _DOTENV_COMMENT.sub("", value).rstrip()
         comment = _SHELL_COMMENT.search(value)
         if comment is not None:
             value = value[: comment.start()]
@@ -185,7 +198,7 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
     padding = bool(value) and not value.strip("=")
     if not _name_like(key) or TOKEN_SHAPE.search(key) or padding:
         key = _WITHHELD_KEY
-    return key, value, opened, unclear
+    return key, value, opened, unclear, loader
 
 
 def _ends_cleanly(tail: str) -> bool:
@@ -410,7 +423,7 @@ def apply_env_credential_findings(
                 continue
             # A shell keeps a lone carriage return inside the line; loaders end it there.
             # dash and bash delete NUL bytes before parsing, so one can hide "${" or "\".
-            unclear = "\r" in text.replace("\r\n", "") or "\x00" in text
+            unclear = _LONE_RETURN.search(text) is not None or "\x00" in text
             # A file _line_findings refuses adds no finding, so the list suppressed nothing.
             with staged_credential_usage() as collected:
                 findings = _line_findings(
@@ -505,7 +518,7 @@ def _line_findings(
                 failures.append(f"more than {MAX_LITERALS} env credentials; not collected")
                 return None
             continue
-        key, value, quote, unclear = parsed
+        key, value, quote, unclear, loader = parsed
         # Some loaders read a backtick value to its closing backtick and some do not
         # treat a backtick as a quote.
         spans_lines = spans_lines or unclear or quote == "`"
@@ -544,6 +557,8 @@ def _line_findings(
                 index += 1
                 value = "\n".join(parts)
         known.add(value)
+        if loader is not None and loader != value:
+            known.add(loader)
         if template:
             continue
         # A store is allowlisted by path only, so none of its values is hashed. It is

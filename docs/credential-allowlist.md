@@ -107,8 +107,8 @@ values whose end is in doubt:
 - a key a shell does not take for a name (letters, digits and `_`), such as
   `BAD KEY="...` or `x"=1`: python-dotenv refuses or binds it, while a shell may read
   a quote or a here-document on from that line;
-- a lone carriage return anywhere in the file, which loaders take for a line end and
-  a shell does not, or a NUL byte, which a shell deletes before it reads the file.
+- a carriage return with more text after it on its line, which loaders take for a line
+  end and a shell does not, or a NUL byte, which a shell deletes before it reads the file.
 
 When a file has one of them, or a line that is neither blank, a comment nor an
 assignment, every finding in that file shows `a key name`. From that point each
