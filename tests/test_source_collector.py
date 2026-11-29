@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from nexus_symbiote import limits
+from nexus_symbiote import limits, trace_evidence
 from nexus_symbiote.cli import main
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.collection import is_source_reference
@@ -32,7 +32,7 @@ from nexus_symbiote.scanners.source_references import (
 from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.validators.completeness import CompletenessValidator
 from nexus_symbiote.validators.integrity import IntegrityValidator
-from tests.support import load_script
+from tests.support import load_script, otlp_export, otlp_span
 
 PLANTED = "sk-proj-" + "Zq7" * 16
 UNREAD = "bound to a value the collector cannot read as a model; not inventoried"
@@ -3486,6 +3486,94 @@ def test_only_a_router_reads_a_route_and_only_by_its_own_prefixes(
 ):
     result = scan(tmp_path, {"run.py": source})
     assert [(c.name, c.provider) for c in result.components] == [expected]
+
+
+def _litellm_trace_matches(tmp_path: Path, call: str, traced: tuple[str, str]) -> ModelComponent:
+    imports = "import dspy\nimport litellm\nfrom smolagents import LiteLLMModel\n"
+    result = scan(tmp_path / "project", {"run.py": f"{imports}{call}\n"})
+    [model] = result.components
+    assert isinstance(model, ModelComponent)
+    inventory = tmp_path / "bom.json"
+    inventory.write_text(AIBOM(components=list(result.components)).to_native_json())
+    attributes = {"gen_ai.request.model": traced[0], "gen_ai.provider.name": traced[1]}
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps(otlp_export(otlp_span(attributes))))
+    evidence = trace_evidence.collect(inventory, [trace])
+    reconciliation = evidence["reconciliation"]
+    assert [entry["inventory_ref"] for entry in reconciliation["matched"]] == [model.bom_ref]
+    assert reconciliation["undeclared"] == []
+    assert evidence["gate"]["passed"] is True
+    return model
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'litellm.completion(model="openai/gpt-4o", custom_llm_provider="openrouter", messages=[])',
+        'litellm.completion(model="openai/gpt-4o", **{"custom_llm_provider": "openrouter"})',
+        'dspy.LM(model="openai/gpt-4o", custom_llm_provider="openrouter")',
+        'LiteLLMModel(model_id="openai/gpt-4o", custom_llm_provider="openrouter")',
+        'P = "openrouter"\nlitellm.completion(model="openai/gpt-4o", custom_llm_provider=P)',
+    ],
+    ids=["keyword", "spread-dict", "dspy", "smolagents", "unread-value"],
+)
+def test_a_litellm_provider_given_by_keyword_reads_no_route_and_its_trace_matches(
+    tmp_path: Path, call: str
+):
+    # LiteLLM sends ``openai/gpt-4o`` to OpenRouter, and its instrumentation reports that.
+    model = _litellm_trace_matches(tmp_path, call, ("openai/gpt-4o", "openrouter"))
+    assert (model.name, model.provider) == ("openai/gpt-4o", None)
+
+
+@pytest.mark.parametrize(
+    ("call", "expected", "traced"),
+    [
+        (
+            'litellm.completion(model="azure/prod-chat", custom_llm_provider="azure", messages=[])',
+            ("prod-chat", "azure.ai.openai"),
+            ("prod-chat", "azure"),
+        ),
+        (
+            'dspy.LM(model="openai/gpt-4o", custom_llm_provider="openai")',
+            ("gpt-4o", "openai"),
+            ("gpt-4o", "openai"),
+        ),
+        (
+            'litellm.completion(model="openai/gpt-4o", custom_llm_provider=None)',
+            ("gpt-4o", "openai"),
+            ("gpt-4o", "openai"),
+        ),
+        (
+            'litellm.completion(model="openai/gpt-4o", **{"custom_llm_provider": ""})',
+            ("gpt-4o", "openai"),
+            ("gpt-4o", "openai"),
+        ),
+    ],
+    ids=["names-the-route", "dspy-names-the-route", "none", "empty"],
+)
+def test_a_litellm_provider_that_names_the_route_or_none_still_reads_it(
+    tmp_path: Path, call: str, expected: tuple[str, str], traced: tuple[str, str]
+):
+    # LiteLLM strips a prefix that ``custom_llm_provider`` names, and reads it when unset.
+    model = _litellm_trace_matches(tmp_path, call, traced)
+    assert (model.name, model.provider) == expected
+
+
+def test_a_litellm_provider_reads_its_route_on_each_text_the_model_can_hold(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import os\nimport litellm\n\n"
+            'chosen = "azure/prod-chat" if os.environ.get("PROD") else "openai/gpt-4o"\n'
+            'litellm.completion(model=chosen, custom_llm_provider="azure")\n'
+        },
+    )
+    # LiteLLM sends ``openai/gpt-4o`` as written to Azure, which names no route of its own.
+    assert sorted((c.name, c.provider) for c in result.components) == [
+        ("openai/gpt-4o", None),
+        ("prod-chat", "azure.ai.openai"),
+    ]
+    assert list(result.surfaces_excluded) == []
 
 
 def test_a_bedrock_api_selector_names_no_model_and_a_route_before_no_name_is_a_gap(

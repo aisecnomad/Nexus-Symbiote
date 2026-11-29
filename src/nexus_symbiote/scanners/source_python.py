@@ -1161,8 +1161,13 @@ class PythonReader:
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
             return
         self._unread.update((value.lineno, value.col_offset) for value in unread)
-        # A call that names its provider by keyword reads no route off the identifier.
-        provided = keywords.keys() & {"model_provider", "provider"}
+        chosen = keywords.get("custom_llm_provider", ast.Constant(None))
+        only = _constant(chosen) or None
+        # A call that names its provider by keyword reads no route off the identifier, but
+        # LiteLLM reads the one its ``custom_llm_provider`` names, and any when it is unset.
+        provided = keywords.keys() & {"model_provider", "provider"} or not (
+            isinstance(chosen, ast.Constant) and isinstance(only, str | None)
+        )
         routes = "" if origin is None or provided else _row(base, ROUTERS) or ""
         flags, opaque = [keywords.get("trust_remote_code")], list(spread)
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
@@ -1181,7 +1186,7 @@ class PythonReader:
             self._found.gap(module.path, call.lineno, _OPTIONS)
         for expression, embeds in found:
             self._model_references(
-                module, expression, embedding=embeds, routes=routes, remote=remote
+                module, expression, embedding=embeds, routes=routes, remote=remote, only=only
             )
 
     def _pairs(self, module: Module, options: ast.expr | None) -> Sequence[tuple[object, ast.expr]]:
@@ -1200,10 +1205,17 @@ class PythonReader:
         return [] if options is None or isinstance(options, ast.Constant) else [(None, options)]
 
     def _model_references(
-        self, module: Module, expression: ast.expr, *, embedding: bool, routes: str, remote: bool
+        self,
+        module: Module,
+        expression: ast.expr,
+        *,
+        embedding: bool,
+        routes: str,
+        remote: bool,
+        only: object,
     ) -> None:
         """Record each identifier a model argument can hold, and account for what else
-        it can hold."""
+        it can hold; a route other than ``only``, when it is given, is not read."""
         point = (expression.lineno, expression.col_offset)
         values = self._follow(module, expression)
         if not values:
@@ -1227,7 +1239,7 @@ class PythonReader:
                     point[0],
                     method=METHOD,
                     embedding=embedding,
-                    routes=routes,
+                    routes=routes if only is None or text.partition("/")[0] == only else "",
                     remote_code=remote,
                     environment=variables,
                 )

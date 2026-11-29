@@ -66,7 +66,12 @@ when it is written more than one way. A provider is named as OpenTelemetry's
 `azure.ai.openai`), and LiteLLM's `bedrock/converse/` and `bedrock/invoke/`, which choose
 an API, are no part of the name. A prefix is read as written, in lower case as routers
 spell them, so `Groq/` is an owner on a model hub, and a call that names its provider by
-keyword (`model_provider=`, `provider=`) reads no route. Elsewhere an identifier is kept
+keyword (`model_provider=`, `provider=`) reads no route. LiteLLM's `custom_llm_provider=`
+is read as LiteLLM reads it: one that names the identifier's own route, or is `None` or
+empty, leaves that route read, so `azure/prod-chat` given `custom_llm_provider="azure"`
+is `prod-chat` at `azure.ai.openai`, and any other, or one not written as text, reads no
+route and records none, as LiteLLM sends `openai/gpt-4o` given
+`custom_llm_provider="openrouter"` to OpenRouter. Elsewhere an identifier is kept
 as written: Replicate's `owner/name`, a weights library's `owner/name`, and the names a
 model class or an OpenAI-compatible gateway is given. A route before what is no
 identifier, such as `openai/x`, is a coverage gap. A name routed to two providers is two
