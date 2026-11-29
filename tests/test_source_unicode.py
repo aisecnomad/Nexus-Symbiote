@@ -19,7 +19,12 @@ from nexus_symbiote.core.models import (
     RiskAssessment,
     SkillPackageComponent,
 )
-from nexus_symbiote.source_unicode import MAX_FINDINGS, apply_source_unicode_findings
+from nexus_symbiote.source_unicode import (
+    MAX_FINDINGS,
+    _ast_python_identifiers,
+    _identifier_findings,
+    apply_source_unicode_findings,
+)
 
 _HOMOGLYPH = "def s\u0435nd_email():\n    return None\n"
 _BIDI = 'name = "fetch\u202e_url"\n'
@@ -277,13 +282,23 @@ def test_ordinary_persian_and_hindi_joiners_pass_while_non_contextual_joiners_fa
     assert res.exit_code == 0, res.output
     check_res = runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)])
     assert check_res.exit_code == 0, check_res.output
+    # Kill the mutant that disables _without_ordinary_joiners: assert zero risks directly.
+    assert [r for comp in AIBOM.load(target).components for r in comp.risks] == []
     risk_res = runner.invoke(
         main, ["risk", "--no-project-policy", "--project", str(project), str(target)]
     )
     assert risk_res.exit_code == 0, risk_res.output
 
-    # Non-contextual joiners (Latin joiner, mark-only run, Indic without virama) still trigger HIGH.
-    for bad in ("a\u200cb", "x\u061c\u200c\u061cy", "\u0915\u200d\u0915"):
+    # Non-contextual joiners, symbol+ZWJ (box drawing, Braille, emoji+box), and virama+ZWJ+Latin trigger HIGH.
+    for bad in (
+        "a\u200cb",
+        "x\u061c\u200c\u061cy",
+        "\u0915\u200d\u0915",
+        "\u2500\u200d\u2500" * 8,
+        "\u2801\u200d\u2803",
+        "\U0001f468\u200d\u2500",
+        "\u0d4d\u200da",
+    ):
         (tmp_path / "bad.py").write_text(f'msg = "{bad}"\n', encoding="utf-8")
         srv = _server("bad.py")
         assert apply_source_unicode_findings(AIBOM(components=[srv]), tmp_path) >= 1
@@ -291,6 +306,15 @@ def test_ordinary_persian_and_hindi_joiners_pass_while_non_contextual_joiners_fa
             r.category == "invisible_characters" and r.severity == RiskSeverity.HIGH
             for r in srv.risks
         )
+
+    # Malayalam chillu (virama + ZWJ before punctuation) and Bengali ra+ya-phala stay silent.
+    (tmp_path / "chillu.py").write_text(
+        'text = "\u0d05\u0d35\u0d28\u0d4d\u200d."\nben = "\u09b0\u200d\u09cd\u09af"\n',
+        encoding="utf-8",
+    )
+    chillu_srv = _server("chillu.py")
+    assert apply_source_unicode_findings(AIBOM(components=[chillu_srv]), tmp_path) == 0
+    assert chillu_srv.risks == []
 
 
 def test_pep263_python_encoding_succeeds_and_non_utf8_records_exclusion(tmp_path: Path) -> None:
@@ -361,9 +385,37 @@ def test_exclude_paths_credential_shaped_source_and_unsafe_paths(
         == 0
     )
 
-    # Direct credential-named code (`secrets.py`, `api_key.py`) must not be read yet records a gap.
-    cred = tmp_path / "secrets.py"
+    # Regular credential-named MCP server sources are scanned cleanly (ASCII passes scan --check; U+202E is CRITICAL).
+    cred_proj = tmp_path / "cred_srv"
+    cred_proj.mkdir()
+    (cred_proj / "credentials.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\nserver = FastMCP("creds")\n',
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    assert (
+        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(cred_proj)]).exit_code
+        == 0
+    )
+    (cred_proj / "credentials.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\n# \u202e\nserver = FastMCP("creds")\n',
+        encoding="utf-8",
+    )
+    cred_srv = _server("credentials.py", "mcp:creds")
+    cred_excl: list[str] = []
+    assert (
+        apply_source_unicode_findings(AIBOM(components=[cred_srv]), cred_proj, exclusions=cred_excl)
+        == 1
+    )
+    assert cred_excl == []
+    assert cred_srv.risks[0].category == "bidi_override"
+    assert cred_srv.risks[0].severity == RiskSeverity.CRITICAL
+
+    # Symlinked credential target (`alias.py -> secrets/key.py`) must never be read and records a gap.
+    (tmp_path / "secrets").mkdir()
+    cred = tmp_path / "secrets" / "key.py"
     cred.write_text("# \u202e\nTOKEN = 'secret'\n", encoding="utf-8")
+    (tmp_path / "alias.py").symlink_to("secrets/key.py")
     cred_inode = (cred.stat().st_dev, cred.stat().st_ino)
     orig_read = os.read
 
@@ -377,7 +429,7 @@ def test_exclude_paths_credential_shaped_source_and_unsafe_paths(
     added = apply_source_unicode_findings(
         AIBOM(
             components=[
-                _server("secrets.py", "mcp:sec"),
+                _server("alias.py", "mcp:sec"),
                 _server("../escape.py", "mcp:rel"),
                 _server("/abs.py", "mcp:abs"),
             ]
@@ -386,9 +438,15 @@ def test_exclude_paths_credential_shaped_source_and_unsafe_paths(
         exclusions=exclusions,
     )
     assert added == 0
-    assert any("secrets.py: its name says it holds credentials" in msg for msg in exclusions)
+    assert any("alias.py: a symlink leads to secrets/key.py" in msg for msg in exclusions)
     assert any("../escape.py" in msg for msg in exclusions)
     assert any("/abs.py" in msg for msg in exclusions)
+    assert (
+        apply_source_unicode_findings(
+            AIBOM(components=[_server("https://example.com/tool.py", "mcp:url")]), tmp_path
+        )
+        == 0
+    )
 
 
 def test_cli_surfaces_source_unicode_failures_exclusions_and_ts_has_error(tmp_path: Path) -> None:
@@ -498,3 +556,130 @@ def test_source_paths_and_existing_skill_bidi_deduplication(tmp_path: Path) -> N
     assert added == 2
     assert len(skill.risks) == 1
     assert {r.category for r in mcp.risks} == {"identifier_characters", "bidi_override"}
+
+
+def test_ast_fallback_linear_on_name_dense_line_and_parity_with_tokenize(
+    tmp_path: Path,
+) -> None:
+    from tests.support import scaling_ratio
+
+    # Name-dense single line: O(N) cached line encoding, no per-ast.Name re-encode.
+    def run_dense(scale: int) -> None:
+        raw = ("x = [s\u0435nd, " + ", ".join(["a"] * (16_000 * scale)) + "]\n").encode("utf-8")
+        failures: list[str] = []
+        id_lines, sci_lines, compat = _identifier_findings(
+            raw.decode("utf-8"), raw, "dense.py", len(raw), failures
+        )
+        assert not failures and not sci_lines and not compat
+        assert id_lines == {1: {"Cyrillic", "Latin"}}
+
+    assert scaling_ratio(run_dense, factor=4) < 8.0
+
+    # Full AST vs tokenize parity across constructs, NFKC compatibility, f-strings, and comments.
+    snippet = "\n".join(
+        [
+            "from \uff4d\uff4f\uff44.\uff53\uff55\uff42 import \uff46\uff4f\uff4f as \uff42\uff41\uff52",
+            "import s\u0435c as \uff41\uff4c",
+            "async def \uff41\uff46\uff4e(\uff41\uff52\uff47=1):",
+            "    class \uff43\uff4c\uff53:",
+            "        pass",
+            "    global \uff47\uff4c",
+            "    def inner():",
+            "        nonlocal \uff4e\uff4c",
+            "        obj.\uff41\uff54\uff54\uff52 = call(\uff4b\uff57=1)",
+            "    x = f'{s\u0435nd}' + 'non_ident \u0435'",
+            "    try:",
+            "        pass",
+            "    except Exception as \uff45\uff58\uff43:",
+            "        pass",
+            "    match obj:",
+            "        case P(\uff4b\uff57_p=v):",
+            "            pass",
+            "        case {'k': 1, **\uff52\uff45\uff53\uff54} as \uff4d\uff41\uff53:",
+            "            pass",
+            "    return obj  # comment \uff46\uff4f\uff4f",
+        ]
+    )
+    long_snippet = snippet + "\n# " + ("a" * 5000) + "\n"
+    f1: list[str] = []
+    f2: list[str] = []
+    res_tok = _identifier_findings(snippet, snippet.encode("utf-8"), "p.py", 1024, f1)
+    res_ast = _identifier_findings(long_snippet, long_snippet.encode("utf-8"), "p.py", 8192, f2)
+    assert f1 == [] and f2 == []
+    assert res_tok == res_ast
+    assert 16 in res_ast[2]  # P(ｋｗ_p=v) line detected on both
+    assert 18 in res_ast[2]  # MatchMapping/MatchAs line detected on both
+    assert 20 not in res_ast[2]  # comment-only compat never flagged
+    # Direct check of _ast_python_identifiers yields ImportFrom.module & MatchClass.kwd_attrs.
+    ast_items = {ident for _, ident in _ast_python_identifiers(snippet.encode("utf-8"))}
+    assert {
+        "\uff4d\uff4f\uff44",
+        "\uff4b\uff57_p",
+        "\uff52\uff45\uff53\uff54",
+        "\uff4d\uff41\uff53",
+    }.issubset(ast_items)
+
+
+def test_tool_definition_dedup_scientific_grouping_and_completeness_tamper(tmp_path: Path) -> None:
+    # 12-tool Hebrew RLM FastMCP server: no duplicate 13th directional_marks, gate exits 0.
+    tools_src = "\n".join(
+        f'@server.tool()\ndef tool_{i}(q: str) -> str:\n    """Hebrew doc \u200f"""\n    return q\n'
+        for i in range(12)
+    )
+    hebrew_proj = tmp_path / "hebrew_srv"
+    hebrew_proj.mkdir()
+    (hebrew_proj / "server.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\nserver = FastMCP("heb")\n' + tools_src,
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    assert (
+        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(hebrew_proj)]).exit_code
+        == 0
+    )
+
+    # 33 lines of non-lookalike scientific Greek/Latin identifiers group into 1 finding and pass gate.
+    sci_proj = tmp_path / "sci_srv"
+    sci_proj.mkdir()
+    sci_vars = "\n".join(f"\u0394t_{i} = {i}\n\u03c3x_{i} = {i}" for i in range(20))
+    (sci_proj / "server.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\nserver = FastMCP("sci")\n' + sci_vars + "\n",
+        encoding="utf-8",
+    )
+    assert (
+        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(sci_proj)]).exit_code
+        == 0
+    )
+    sci_srv = _server("server.py", "mcp:sci")
+    sci_failures: list[str] = []
+    assert (
+        apply_source_unicode_findings(AIBOM(components=[sci_srv]), sci_proj, failures=sci_failures)
+        == 1
+    )
+    assert sci_failures == []
+    assert "(x40)" in sci_srv.risks[0].detail
+
+    # Completeness tamper check: deleting source_unicode exclusion from stored BOM still fails risk --project.
+    excl_proj = tmp_path / "tamper_proj"
+    (excl_proj / ".claude/skills/demo/scripts").mkdir(parents=True)
+    (excl_proj / ".claude/skills/demo/SKILL.md").write_text("# Demo\n", encoding="utf-8")
+    (excl_proj / ".claude/skills/demo/scripts/helper.sh").write_bytes(b"#!/bin/sh\necho \xff\xfe\n")
+    tamper_bom = tmp_path / "tamper.json"
+    assert (
+        runner.invoke(
+            main,
+            ["scan", "--report-only", "--no-project-policy", str(excl_proj), "-o", str(tamper_bom)],
+        ).exit_code
+        == 0
+    )
+    raw_doc = json.loads(tamper_bom.read_text(encoding="utf-8"))
+    raw_doc["metadata"]["completeness"]["surfaces_excluded"] = [
+        e for e in raw_doc["metadata"]["completeness"]["surfaces_excluded"] if "helper.sh" not in e
+    ]
+    tamper_bom.write_text(json.dumps(raw_doc), encoding="utf-8")
+    risk_tamper = runner.invoke(
+        main, ["risk", "--no-project-policy", "--project", str(excl_proj), str(tamper_bom)]
+    )
+    assert risk_tamper.exit_code == 1
+    assert "helper.sh: source characters were not read" in risk_tamper.output
+    assert "Project reconciliation failed." in risk_tamper.output
