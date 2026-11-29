@@ -323,6 +323,8 @@ class PythonReader:
         self._lookups: dict[_Scoped, tuple[_Scoped, list[_Value]] | None] = {}
         self._reads: dict[int, tuple[str, ast.expr | None] | None] = {}
         self._spelled: dict[int, _Spelling] = {}
+        # Whether every call a name is given to as options is an SDK's, by name.
+        self._sdk_options: dict[str, bool] = {}
         self._pending: set[int] = set()
         self._unread: set[tuple[int, int]] = set()
         self._given: set[tuple[int, int]] = set()
@@ -349,7 +351,7 @@ class PythonReader:
         if self._cut or self._steps <= 0:
             self._found.gap(path, 1, _CUT)
         tables = (self._origins, self._named, self._scoped, self._lookups, self._reads)
-        for table in (*tables, self._spelled):
+        for table in (*tables, self._spelled, self._sdk_options):
             table.clear()
 
     @staticmethod
@@ -1163,9 +1165,15 @@ class PythonReader:
         flags, opaque = [keywords.get("trust_remote_code")], list(spread)
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
         for options, named_options in given:
-            pairs = (
-                self._pairs(module, options) if named_options or isinstance(options, _DICTS) else []
-            )
+            if not (named_options or isinstance(options, _DICTS)):
+                continue
+            if self._steps <= 0:
+                # Options not walked may let the model run its own code: a gap, not safe.
+                self._cut = True
+                opaque.append(options)
+                break
+            pairs = self._pairs(module, options)
+            self._steps -= len(pairs)
             flags += [value for key, value in pairs if key == "trust_remote_code"]
             opaque += [value for key, value in pairs if named_options and not isinstance(key, str)]
             given += [(v, k in _KWARGS) for k, v in pairs if k and isinstance(v, _DICTS)]
@@ -1181,9 +1189,7 @@ class PythonReader:
     def _pairs(self, module: Module, options: ast.expr | None) -> Sequence[tuple[object, ast.expr]]:
         """The keys and values of options given as a dict; what it cannot read has no key."""
         # A dict given as options to a call that is not an SDK's may be changed there.
-        if isinstance(options, ast.Name) and all(
-            _sdk(self.origin(module, call.func)) for call in module.options.get(options.id, ())
-        ):
+        if isinstance(options, ast.Name) and self._only_sdk_options(module, options.id):
             given = self._spread(module, options)
             if given is not None:
                 return list(given.items())
@@ -1192,6 +1198,13 @@ class PythonReader:
         if isinstance(options, ast.Call) and self.origin(module, options.func) == "builtins.dict":
             return [(k.arg, k.value) for k in options.keywords] + [(None, a) for a in options.args]
         return [] if options is None or isinstance(options, ast.Constant) else [(None, options)]
+
+    def _only_sdk_options(self, module: Module, name: str) -> bool:
+        """Whether each call ``name`` is given to as options is an SDK's: once for each file."""
+        if name not in self._sdk_options:
+            calls = module.options.get(name, ())
+            self._sdk_options[name] = all(_sdk(self.origin(module, call.func)) for call in calls)
+        return self._sdk_options[name]
 
     def _model_references(
         self, module: Module, expression: ast.expr, *, embedding: bool, remote: bool

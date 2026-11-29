@@ -2492,6 +2492,113 @@ def test_a_spread_is_charged_for_every_entry_it_walks(
     assert f"run.py:1: {CUT}" in result.surfaces_excluded
 
 
+def test_whether_shared_options_reach_only_sdk_calls_is_worked_out_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Asked again at each of 1,000 calls, the callees of every call given the dict are a
+    # million origins, far past the allowance; asked once, they are one for each call.
+    asked: list[int] = []
+    origin = source_python.PythonReader.origin
+
+    def counted(self, module, node, depth=0):  # type: ignore[no-untyped-def]
+        asked.append(1)
+        return origin(self, module, node, depth)
+
+    monkeypatch.setattr(source_python.PythonReader, "origin", counted)
+    calls = "SentenceTransformer('someorg/custom-7b', model_kwargs=OPTIONS)\n" * 1000
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from sentence_transformers import SentenceTransformer\n"
+            f"OPTIONS = {{'trust_remote_code': True}}\n{calls}"
+        },
+    )
+    assert models(result)["someorg/custom-7b"].trust_remote_code is True
+    assert not result.surfaces_excluded
+    assert len(asked) < 1000 * 8
+
+
+def test_options_nested_in_a_shared_dict_are_charged_at_every_call_that_walks_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    read: list[int] = []
+    constant = source_python._constant
+
+    def counted(node):  # type: ignore[no-untyped-def]
+        read.append(1)
+        return constant(node)
+
+    monkeypatch.setattr(source_python, "_constant", counted)
+    monkeypatch.setattr(
+        source_python.PythonReader, "_allowance", staticmethod(lambda module: 100_000)
+    )
+    inner = ", ".join(f'"k{index}": 1' for index in range(1000))
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f"from openai import OpenAI\nk = {{'x': {{{inner}}}}}\n"
+            + "OpenAI(**k)\n" * 1000
+        },
+    )
+    # Walked uncharged at each call, the nested dict is a million entries and no gap;
+    # charged, the entries read are at most the allowance and one walk more.
+    assert f"run.py:1: {CUT}" in result.surfaces_excluded
+    assert len(read) < 100_000 + 2 * 1000
+
+
+def test_options_past_the_allowance_are_a_gap_not_read_as_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(source_python.PythonReader, "_allowance", staticmethod(lambda module: 300))
+    entries = ", ".join(f'"k{index}": 1' for index in range(400))
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from sentence_transformers import SentenceTransformer\n"
+            f"OPTIONS = {{'a': {{{entries}}}, 'b': {{'trust_remote_code': True}}}}\n"
+            "SentenceTransformer('someorg/custom-7b', **OPTIONS)\n"
+        },
+    )
+    # Walking ``a`` spends the allowance, so ``b`` is not read: whether the model may run
+    # its own code is a gap at the call, as is the model the allowance no longer reads.
+    assert models(result) == {}
+    assert list(result.surfaces_excluded) == [
+        f"run.py:3: {REMOTE}",
+        unread("run.py", 3),
+        f"run.py:1: {CUT}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("handed", "remote", "gaps"),
+    [
+        ("", True, []),
+        ("allow(model_kwargs=OPTIONS)\n", None, ["run.py:4", "run.py:5"]),
+    ],
+    ids=["only-to-sdk-calls", "also-to-a-project-callee"],
+)
+def test_options_shared_by_many_calls_are_judged_by_every_callee_they_reach(
+    tmp_path: Path, handed: str, remote: bool | None, gaps: list[str]
+):
+    result = scan(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/hf.py": "def allow(model_kwargs):\n    model_kwargs.update(device='cpu')\n",
+            "run.py": "from sentence_transformers import SentenceTransformer\n"
+            "from app.hf import allow\nOPTIONS = {'config': {'trust_remote_code': True}}\n"
+            "SentenceTransformer('someorg/first-7b', model_kwargs=OPTIONS)\n"
+            "SentenceTransformer('someorg/second-7b', model_kwargs=OPTIONS)\n"
+            f"{handed}",
+        },
+    )
+    found = models(result)
+    assert found["someorg/first-7b"].trust_remote_code is remote
+    assert found["someorg/second-7b"].trust_remote_code is remote
+    # A callee the dict is given to anywhere in the file may change it for every call.
+    assert list(result.surfaces_excluded) == [f"{where}: {REMOTE}" for where in gaps]
+
+
 def test_a_default_that_names_no_model_leaves_it_to_the_environment(tmp_path: Path):
     result = scan(
         tmp_path,
