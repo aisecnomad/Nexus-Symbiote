@@ -1695,6 +1695,91 @@ def test_a_control_character_does_not_stop_the_python_tokenizer(tmp_path: Path, 
     assert _finding_lines(tmp_path, "agent.py", lines) == [3]
 
 
+# sk-video is scikit-video's PyPI name; pypi-attestations and torch2trt are real packages.
+@pytest.mark.parametrize(
+    ("name", "lines"),
+    [
+        (
+            "setup.py",
+            [
+                "def f():",
+                "    '''Install:",
+                "",
+                "        pip install sk-video nvidia-cudnn-cu12",
+                "    '''",
+            ],
+        ),
+        (
+            "setup.py",
+            [
+                "def f():",
+                '    """Run "make" or:',
+                "",
+                "        pip install sk-video nvidia-cudnn-cu12",
+                '    """',
+            ],
+        ),
+        (
+            "prompts.py",
+            [
+                "P = '''Use: uv add pypi-attestations torch2trt langchain_openai pydantic_core",
+                "'''",
+            ],
+        ),
+        (
+            "agent.py",
+            ["X = (", '    "Packages: "', '    "sk-video "', '    "nvidia-cudnn-cu12 "', ")"],
+        ),
+        (
+            "tools.py",
+            [
+                "def f():",
+                '    """Extras:',
+                "        sk-video",
+                "        nvidia-cudnn-cu12",
+                '    """',
+            ],
+        ),
+        (
+            "agent.ts",
+            ["const p = `Install with: pip install sk-video nvidia-cudnn-cu12", "then test.`;"],
+        ),
+        ("notify.py", ["def f():", "    '''The xoxb-bot node_01 account posts here.'''"]),
+    ],
+)
+def test_a_package_or_role_name_in_a_string_is_not_a_split_token(
+    tmp_path: Path, name: str, lines: list[str]
+) -> None:
+    # A prefix glued to a lower-case word names a package or a role, so the words after it
+    # in a prompt or an install line are more names, not the rest of a token.
+    assert _finding_lines(tmp_path, name, lines) == []
+
+
+_LOWER_GHP = "ghp_" + "abcd" + "X1y2Z3w4" * 4  # a body whose first four characters are lower case
+_SK_BODY = "K4J02gL9Om5gJ1Kd9nF8BX5DL7xt3Yl3fK4HF5UC"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'GITHUB_TOKEN = "{_LOWER_GHP[:8]} {_LOWER_GHP[8:]}"',  # assigned: read whole
+        f"token: {_LOWER_GHP[:8]} {_LOWER_GHP[8:]}",
+        f'MSG = "sk-pro j-{_SK_BODY}"',  # split inside the vendor's own prefix
+        f'MSG = "sk-proj -{_SK_BODY}"',
+    ],
+)
+def test_a_split_token_assigned_or_split_inside_its_prefix_is_still_found(
+    tmp_path: Path, line: str
+) -> None:
+    assert _finding_lines(tmp_path, "app.py", [line]) == [1]
+
+
+def test_an_arrow_in_inline_code_opens_no_value(tmp_path: Path) -> None:
+    # Only a hash key ends in "=>" before a quoted value; a backtick before it is Markdown.
+    lines = ['Ruby hashes use `=>"` before a string value.', "Install sk-Video nvidia-cudnn-cu12."]
+    assert _finding_lines(tmp_path, "README.md", lines) == []
+
+
 @pytest.mark.parametrize(
     "line",
     ["// Use ` to mark ASIA 2021 2022 2023 2024", "/* Use ` to mark ASIA 2021 2022 2023 2024 */"],

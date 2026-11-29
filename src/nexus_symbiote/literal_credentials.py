@@ -224,6 +224,14 @@ def _ends_assigned_value(visible: str, start: int, end: int, *, docker: bool = F
     return _assigned_to_credential(visible, opening, docker=docker, quoted=True, closing=True)
 
 
+def _hash_rocket(text: str, index: int) -> bool:
+    """Whether ``=>`` before ``index`` ends a hash key (token=>, "token"=>, x[0]=>): a
+    quote after ``=>`` that follows other punctuation, such as inline code `=>"`, is text."""
+    if text[max(0, index - 2) : index] != "=>":
+        return False
+    return index < 3 or text[index - 3].isalnum() or text[index - 3] in "_'\")]} \t"
+
+
 def _opens_value(text: str, index: int) -> bool:
     """Whether the quote at ``index`` starts a word, or follows a string prefix or a
     one-letter option that does (``f"``, ``-H"``): a quote inside a word (``don't``,
@@ -231,7 +239,7 @@ def _opens_value(text: str, index: int) -> bool:
     if index == 0 or text[index - 1].isspace() or text[index - 1] in "=:([{,":
         return True
     # A hash rocket maps a key to the value after it (token=>"...").
-    if text[max(0, index - 2) : index] == "=>":
+    if _hash_rocket(text, index):
         return True
     return _GLUED_OPENER.search(text, max(0, index - 3), index) is not None
 
@@ -301,6 +309,31 @@ def _alphabetic_word(word: str) -> bool:
     return word.replace("-", "").isalpha()
 
 
+def _ordinary_body(word: str) -> bool:
+    """A lower-case word of three or more letters: a random body starts that way about
+    once in 13 (26/62 cubed), a package or role name after a vendor prefix nearly always."""
+    letters = word.replace("-", "")
+    return len(letters) >= 3 and letters.isascii() and letters.isalpha() and letters.islower()
+
+
+# An Authorization scheme right before a value names it a credential (Bearer <value>).
+_AFTER_SCHEME = re.compile(
+    r"(?<![\w-])(?i:bearer|token|basic|bot|apikey|api-key|ssws|splunk|geniekey|digest|jwt|oauth)"
+    r"[ \t]+\Z"
+)
+
+
+def _value_assigned(visible: str, start: int, *, docker: bool = False) -> bool:
+    """Whether the value starting at ``start``, or the quoted value it opens, is assigned
+    to a credential name or follows an Authorization scheme."""
+    if _AFTER_SCHEME.search(visible, max(0, start - 16), start):
+        return True
+    opening = start
+    while opening and visible[opening - 1] in "\"'`":
+        opening -= 1
+    return _assigned_to_credential(visible, opening, docker=docker, quoted=opening < start)
+
+
 def _split_candidate(
     visible: str, prefix: re.Match[str], *, docker: bool = False
 ) -> tuple[str, int]:
@@ -318,6 +351,15 @@ def _split_candidate(
     if ("=" in candidate and not allows_equals) or candidate.count(".") > max_dots:
         # The first word already holds what no shape after this prefix can.
         return candidate, end
+    # A prefix glued to a lower-case word names a package or a role (sk-video,
+    # pypi-attestations, xoxb-bot), not the start of a random body: the words after it in
+    # a prompt or an install line are more names. A value assigned to a credential name is
+    # still read whole, and so is a split inside the vendor's own prefix (sk-pro j-...).
+    named = (
+        word is not None
+        and _ordinary_body(word.group())
+        and not _value_assigned(visible, prefix.start(), docker=docker)
+    )
     pieces = 1
     crossed = False
     while (
@@ -353,6 +395,11 @@ def _split_candidate(
             # An ordinary word is insufficient evidence outside a complete assigned value.
             # Explicit backslash and string joins were already resolved by the caller.
             break
+        if named:
+            longer = _SPLIT_PREFIX.match(candidate + word.group())
+            if longer is None or longer.end() <= len(candidate):
+                break
+            named = False
         candidate += word.group()
         end = word.end()
         pieces += 1
@@ -463,7 +510,7 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
         last -= 1
     if last == 0 or line[last - 1].isspace() or line[last - 1] in "=:([{,":
         return True
-    if line[max(0, last - 2) : last] == "=>":
+    if _hash_rocket(line, last):
         return True
     # After a string prefix only a triple quote, or a raw string (r", R"() that ends the
     # line, spans lines, as in Python, Rust and C++; a one-letter option may.
