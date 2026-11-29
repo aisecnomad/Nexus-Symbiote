@@ -2643,3 +2643,46 @@ def test_a_flag_nested_in_named_or_keyless_options_is_read(tmp_path: Path, optio
         f"SentenceTransformer('x/y', model_kwargs={options})\n"
     )
     assert models(scan(tmp_path, {"app.py": source}))["x/y"].trust_remote_code is True
+
+
+class _EndlessWalkError(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'model=os.getenv("M", "gpt-4o")',
+        "model_kwargs=load()",
+        "model_kwargs={'cache': load(), **load()}",
+        "model_kwargs=dict(load(), trust_remote_code=False)",
+        "config=load()",
+    ],
+)
+def test_the_options_walk_expands_each_value_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argument: str
+) -> None:
+    # A value the walk cannot read comes back from ``_pairs`` as itself; queueing it again
+    # never ends and grows memory until the process is killed.
+    expanded: list[int] = []
+    original = source_python.PythonReader._pairs
+
+    def counted(self, module, options):  # type: ignore[no-untyped-def]
+        expanded.append(id(options))
+        if len(expanded) > 50:
+            raise _EndlessWalkError
+        return original(self, module, options)
+
+    monkeypatch.setattr(source_python.PythonReader, "_pairs", counted)
+    scan(
+        tmp_path,
+        {
+            "run.py": (
+                "import os\nfrom openai import OpenAI\nfrom transformers import pipeline\n"
+                "def load():\n    return {}\n"
+                f"OpenAI().chat.completions.create({argument}, messages=[])\n"
+                f"pipeline('text-generation', 'org/m', {argument})\n"
+            )
+        },
+    )
+    assert len(expanded) <= 50 and len(set(expanded)) == len(expanded), expanded
