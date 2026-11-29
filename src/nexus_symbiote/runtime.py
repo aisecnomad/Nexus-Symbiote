@@ -1613,15 +1613,30 @@ def _validate_rings(
 
 
 _JOINERS = "\u200c\u200d"
+# Marks a joiner's base letter may carry; Unicode's stream-safe limit for one combining sequence.
+_MAX_JOINER_MARKS = 30
+
+
+def _joiner_base(text: str, index: int) -> str:
+    """The character the joiner at ``index`` attaches to, behind at most 30 marks."""
+    import unicodedata
+
+    position = index - 1
+    while position >= 0 and unicodedata.category(text[position])[0] == "M":
+        if index - position > _MAX_JOINER_MARKS:
+            return ""
+        position -= 1
+    return text[position] if position >= 0 else ""
 
 
 def _without_ordinary_joiners(text: str) -> str:
     """Return ``text`` without ZWNJ/ZWJ joiners kept as ordinary letter/mark spelling.
 
     Uses ``neutral_text`` (RFC 5892 contextual rules for Arabic/Persian/Indic):
-    ordinary joiners following a letter or mark stay identical in ``neutral_text``
-    and are omitted so hidden-character counting ignores them; any joiner following
-    a symbol character is retained so ``definition_text_risks``'s emoji context
+    ordinary joiners following a letter, or a mark on a letter, stay identical in
+    ``neutral_text`` and are omitted so hidden-character counting ignores them; a
+    joiner following a symbol, or a mark on a symbol such as an emoji's U+FE0F
+    presentation selector, is retained so ``definition_text_risks``'s emoji context
     decides (allowing pictograph ZWJ sequences while denying box/Braille joiners),
     and virama+ZWJ followed by a different-script letter stays flagged.
     """
@@ -1636,7 +1651,7 @@ def _without_ordinary_joiners(text: str) -> str:
     for index, (char, neutral) in enumerate(zip(text, kept, strict=True)):
         if char in _JOINERS and neutral == char and index > 0:
             prev = text[index - 1]
-            if unicodedata.category(prev)[0] in "LM":
+            if unicodedata.category(_joiner_base(text, index))[:1] == "L":
                 if char == "\u200d" and unicodedata.combining(prev) == 9 and index + 1 < len(text):
                     nxt = text[index + 1]
                     if unicodedata.category(nxt)[0] == "L" and _script_word(nxt) != _script_word(

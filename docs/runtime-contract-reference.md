@@ -554,7 +554,7 @@ or written safely, and `runtime-contract-error` for any other failure.
 | `clock` | Returns the current time as an aware `datetime` (default: system UTC time) |
 | `on_decision` | Called with a `Decision` for every admitted or denied call |
 | `canonical_arguments` | Give `resolve_scope` and `execute` the RFC 8785 canonical form of the arguments that the approval binds instead of the caller's non-canonical form (default `True`) |
-| `reject_poisoned_descriptors` | Best-effort defense-in-depth screening of served tool descriptors for high/critical hidden characters and text-poisoning directives before execution, denying matches with `descriptor-poisoned` (including lexical/nesting limit exceeded; default `True`; pass `False` to opt out for guard/quoting tools) |
+| `reject_poisoned_descriptors` | Best-effort defense-in-depth screening of served tool descriptors for high/critical hidden characters and text-poisoning directives before execution, denying matches with `descriptor-poisoned` (including lexical/nesting limit exceeded; ZWNJ/ZWJ joiners whose base character behind any marks is a letter, as Persian ZWNJ and Indic ZWJ spell words, and RGI emoji ZWJ sequences are admitted, while a joiner after a symbol, an emoji presentation selector or a mark on a symbol is denied; default `True`; pass `False` to opt out for guard/quoting tools) |
 
 An approval quorum counts people, not keys: the signers' `approval_actors` must
 include at least `approval_threshold` distinct names, and the approval's `actor`

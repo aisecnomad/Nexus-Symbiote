@@ -1036,3 +1036,36 @@ def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warn
                 "inputSchema": {"type": "object", "properties": {"p": {schema_kw: val}}},
             }
         )
+
+
+def test_descriptor_gate_reads_a_joiner_by_its_base_character() -> None:
+    # A ZWJ behind an emoji's presentation selector, or behind a mark on a symbol, is a
+    # symbol-context joiner that the emoji rule must judge: a non-emoji follower is denied,
+    # as on the gate before joiner admission, while RGI emoji sequences and letter contexts
+    # (Persian ZWNJ, Devanagari ZWJ, Malayalam chillu at the end of a descriptor) stay admitted.
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    for bad_desc in (
+        "\U0001f600\ufe0f\u200d\u2500 results",
+        "\U0001f600\ufe0e\u200d\u2500 results",
+        "\u2764\ufe0f\u200d\u00b0",
+        "\u2500\u0301\u200d\u2500",
+        "\u0d15\u0d4d\u200da",
+        "\u0301\u200d\u0d4d",
+    ):
+        assert _descriptor_is_poisoned(
+            {"name": "t", "description": bad_desc, "inputSchema": {"type": "object"}}
+        ), ascii(bad_desc)
+    for ok_desc in (
+        "\u2764\ufe0f\u200d\U0001f525",
+        "\U0001f441\ufe0f\u200d\U0001f5e8\ufe0f",
+        "\U0001f3f3\ufe0f\u200d\U0001f308",
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467",
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+        "\u0915\u094d\u200d\u0937",
+        "\u0d05\u0d35\u0d28\u0d4d\u200d",
+        "\u0d28\u0d4d\u200d",
+    ):
+        assert not _descriptor_is_poisoned(
+            {"name": "t", "description": ok_desc, "inputSchema": {"type": "object"}}
+        ), ascii(ok_desc)

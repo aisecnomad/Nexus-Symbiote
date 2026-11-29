@@ -856,7 +856,9 @@ def test_keras_lzma_huge_dict_misflagged_marker_numpy_prefix_budget_and_decoy(
     ("module", "callable_name"),
     [
         ("cProfile", "run"),
+        ("cProfile", "runctx"),
         ("profile", "run"),
+        ("profile", "runctx"),
         ("pandas", "read_pickle"),
         ("pandas.io.pickle", "read_pickle"),
         ("torch", "load"),

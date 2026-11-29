@@ -537,3 +537,211 @@ def test_per_wrapper_grammar_getopt_clusters_subcommands_and_cross_env_scoping()
         "timeout", ["60", "node", "--inspect=0.0.0.0:9229", "./s.js", "node", "--no-inspect"]
     )
     assert mono_lch.context.get("debugger_enabled") == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("npx", ["-y", "cross-env@7.0.3", "NODE_TLS_REJECT_UNAUTHORIZED=0", "nodemon", "./s.js"]),
+        (
+            "npm",
+            [
+                "exec",
+                "--yes",
+                "--package=@acme/mcp-server@1.2.3",
+                "--",
+                "cross-env",
+                "NODE_TLS_REJECT_UNAUTHORIZED=0",
+                "mcp-server",
+            ],
+        ),
+        ("bunx", ["cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=0", "mcp-server"]),
+        ("npx", ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=0", "my-mcp-server"]),
+        ("pnpm", ["dlx", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=0", "mcp-server"]),
+        ("dotenv", ["-v", "NODE_TLS_REJECT_UNAUTHORIZED=0", "--", "node", "./s.js"]),
+        ("dotenv", ["-v", "NODE_TLS_REJECT_UNAUTHORIZED=0", "node", "./s.js"]),
+    ],
+)
+def test_a_child_only_tls_override_reaches_a_package_bin_child(
+    command: str, args: list[str]
+) -> None:
+    # A package bin (nodemon, mcp-server) runs on Node, so the cross-env or dotenv -v value
+    # disables its TLS verification; only a known non-Node interpreter ignores it.
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert launch.unknown is None, (command, args)
+    assert launch.child_node_tls_override == "0"
+    assert launch.child_non_node is False
+    assert node_tls_disabled(launch, None) is True, (command, args)
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "env"),
+    [
+        ("npx", ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=0", "python3", "s.py"], None),
+        ("npx", ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=0", "ruby", "s.rb"], None),
+        ("npx", ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=1", "python3", "s.py"], "0"),
+        ("yarn", ["cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=1", "python3", "s.py"], "0"),
+        (
+            "npx",
+            ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=0", "nice", "python3", "s.py"],
+            None,
+        ),
+        ("dotenv", ["-v", "NODE_TLS_REJECT_UNAUTHORIZED=0", "--", "python3", "s.py"], None),
+        ("dotenv", ["-v", "NODE_TLS_REJECT_UNAUTHORIZED=1", "--", "node", "./s.js"], "0"),
+        ("dotenv", ["NODE_TLS_REJECT_UNAUTHORIZED=0", "node", "./s.js"], None),
+    ],
+)
+def test_a_child_only_tls_override_on_a_non_node_child_is_no_node_tls_finding(
+    command: str, args: list[str], env: str | None
+) -> None:
+    # npm's and pnpm's registry fetches verify TLS whatever the variable says, python3 and ruby
+    # never read it, and dotenv-cli spawns a bare assignment word as the program.
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    server_env = None if env is None else {"NODE_TLS_REJECT_UNAUTHORIZED": env}
+    assert node_tls_disabled(launch, server_env) is False, (command, args, env)
+
+
+def test_an_inner_sudo_assignment_overrides_an_outer_cross_env_value() -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    inner_one = analyze(
+        "cross-env",
+        [
+            "NODE_TLS_REJECT_UNAUTHORIZED=0",
+            "sudo",
+            "NODE_TLS_REJECT_UNAUTHORIZED=1",
+            "node",
+            "s.js",
+        ],
+    )
+    assert node_tls_disabled(inner_one, None) is False
+    inner_zero = analyze(
+        "sudo",
+        [
+            "NODE_TLS_REJECT_UNAUTHORIZED=1",
+            "cross-env",
+            "NODE_TLS_REJECT_UNAUTHORIZED=0",
+            "node",
+            "s.js",
+        ],
+    )
+    assert node_tls_disabled(inner_zero, None) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("flock", ["--verbose", "/run/lock/mcp.lock", "node", "--inspect", "./s.js"]),
+        ("flock", ["--nonblock", "/run/lock/mcp.lock", "node", "--inspect", "./s.js"]),
+        ("flock", ["--timeout", "5", "/run/lock/mcp.lock", "node", "--inspect", "./s.js"]),
+        ("flock", ["--timeout=5", "/run/lock/mcp.lock", "node", "--inspect", "./s.js"]),
+        ("flock", ["/run/lock/mcp.lock", "--command", "node --inspect ./s.js"]),
+        ("flock", ["/run/lock/mcp.lock", "-c", "node --inspect ./s.js"]),
+        ("taskset", ["-c", "-a", "0-3", "node", "--inspect", "./s.js"]),
+        ("taskset", ["-a", "-c", "0-3", "node", "--inspect", "./s.js"]),
+        ("taskset", ["-ac", "0-3", "node", "--inspect", "./s.js"]),
+        ("taskset", ["-c", "0-3", "node", "--inspect", "./s.js"]),
+        ("taskset", ["--cpu-list", "0-3", "node", "--inspect", "./s.js"]),
+        ("taskset", ["0x1", "node", "--inspect", "./s.js"]),
+        ("dumb-init", ["-c", "node", "--inspect", "./s.js"]),
+        ("dumb-init", ["--single-child", "node", "--inspect", "./s.js"]),
+        ("dumb-init", ["-r", "15:2", "node", "--inspect", "./s.js"]),
+        ("xargs", ["-0r", "node", "--inspect", "./s.js"]),
+        ("xargs", ["-tr", "node", "--inspect", "./s.js"]),
+        ("xargs", ["-i", "node", "--inspect", "./s.js"]),
+        ("xargs", ["-I", "{}", "node", "--inspect", "./s.js"]),
+        ("watchexec", ["-o", "restart", "node", "--inspect", "./s.js"]),
+        ("watchexec", ["--on-busy-update", "restart", "node", "--inspect", "./s.js"]),
+        ("runuser", ["-l", "app", "-c", "node --inspect ./s.js"]),
+        ("runuser", ["-", "app", "-c", "node --inspect ./s.js"]),
+        ("runuser", ["-u", "app", "node", "--inspect", "./s.js"]),
+        ("runuser", ["--user=app", "node", "--inspect", "./s.js"]),
+        ("sudo", ["-B", "node", "--inspect", "./s.js"]),
+        ("sudo", ["--askpass", "node", "--inspect", "./s.js"]),
+        ("sudo", ["-a", "pam", "node", "--inspect", "./s.js"]),
+        ("tini", ["-s", "node", "--inspect", "./s.js"]),
+        ("arch", ["-arch", "x86_64", "node", "--inspect", "./s.js"]),
+    ],
+)
+def test_wrapper_grammars_keep_the_wrapped_node_program(command: str, args: list[str]) -> None:
+    # flock --verbose and taskset -c/-p/-a are flags (getopt +apchV), dumb-init -c is
+    # --single-child, xargs -r/-t/-i take no separate word, watchexec -o takes a mode, and
+    # runuser's su form names the user as its first operand.
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert launch.unknown is None, (command, args)
+    assert launch.context.get("debugger_enabled") == 1, (command, args)
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("setpriv", ["--ruid", "node", "python3", "s.py"]),
+        ("setpriv", ["--reuid", "node", "python3", "s.py"]),
+        ("sudo", ["-a", "node", "python3", "s.py"]),
+        ("sudo", ["--user", "node", "python3", "s.py"]),
+        ("sudo", ["--auth-type", "node", "python3", "s.py"]),
+        ("doas", ["-nu", "node", "python3", "s.py"]),
+        ("arch", ["-arch", "node", "python3", "s.py"]),
+        ("watchexec", ["-o", "node", "python3", "s.py"]),
+        ("runuser", ["-l", "node", "-c", "python3 s.py"]),
+        ("runuser", ["node", "python3", "s.py"]),
+        ("taskset", ["-c", "node", "python3", "s.py"]),
+    ],
+)
+def test_wrapper_option_values_and_user_operands_named_node_are_not_programs(
+    command: str, args: list[str]
+) -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert launch.unknown is None, (command, args)
+    assert "debugger_enabled" not in launch.context, (command, args)
+    assert launch.embedded_node_runtime is False, (command, args)
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+
+def test_risk_gate_follows_a_cross_env_override_to_the_child_it_reaches(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    cases = {
+        "bin-child": (
+            ["-y", "cross-env@7.0.3", "NODE_TLS_REJECT_UNAUTHORIZED=0", "nodemon", "./server.js"],
+            None,
+            1,
+        ),
+        "python-child": (
+            ["-y", "cross-env@7.0.3", "NODE_TLS_REJECT_UNAUTHORIZED=1", "python3", "server.py"],
+            {"NODE_TLS_REJECT_UNAUTHORIZED": "0"},
+            0,
+        ),
+    }
+    runner = CliRunner()
+    for name, (args, env, exit_code) in cases.items():
+        root = tmp_path / name
+        root.mkdir()
+        (root / "server.js").write_text("// benign\n", encoding="utf-8")
+        (root / "server.py").write_text("# benign\n", encoding="utf-8")
+        server: dict[str, object] = {"command": "npx", "args": args}
+        if env is not None:
+            server["env"] = env
+        (root / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {name: server}}), encoding="utf-8"
+        )
+        out = root / "aibom.json"
+        scanned = runner.invoke(main, ["scan", str(root), "--no-project-policy", "-o", str(out)])
+        assert scanned.exit_code == 0, scanned.output
+        gate = runner.invoke(
+            main, ["risk", str(out), "--fail-on-severity", "high", "--json-output"]
+        )
+        assert gate.exit_code == exit_code, (name, gate.output)
+        findings = [(f["category"], f["severity"]) for f in json.loads(gate.output)["findings"]]
+        assert (("launch_context", "high") in findings) is (exit_code == 1), (name, findings)

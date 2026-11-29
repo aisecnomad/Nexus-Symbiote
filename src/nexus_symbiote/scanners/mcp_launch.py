@@ -92,7 +92,9 @@ _COMMAND_WRAPPERS = _set(
     " time flock caffeinate arch setpriv runuser cross-env dotenv direnv unbuffer"
     " gosu su-exec chroot tini dumb-init xargs watchexec catatonit"
 )
-_ENV_WRAPPERS = frozenset({"cross-env", "env", "sudo", "dotenv"})
+# Wrappers whose bare NAME=value words set the child's environment. env is unwrapped by
+# _unwrap_env before any scan, and dotenv-cli spawns the assignment word as the program.
+_ENV_WRAPPERS = frozenset({"cross-env", "sudo"})
 # Per-wrapper option grammars: (short_value_letters, long_value_options, noarg_flags, positional_operands).
 # Any flag outside a wrapper's known table is treated conservatively as potentially taking a value
 # AND exposing the next word as a wrapped command (fail-closed for unknown flags).
@@ -111,12 +113,14 @@ _WRAPPER_GRAMMAR: dict[str, tuple[str, frozenset[str], frozenset[str], int]] = {
         0,
     ),
     "sudo": (
-        "CDghpRrTtUu",
+        "aCDghpRrTtUu",
         _set(
-            "--user --group --host --prompt --close-from --chdir --role --type --command-timeout --other-user --chroot"
+            "--auth-type --user --group --host --prompt --close-from --chdir --role --type"
+            " --command-timeout --other-user --chroot"
         ),
         _set(
-            "-A -b -E -e -H -i -K -k -l -n -P -S -s -V -v --preserve-env --non-interactive --reset-timestamp --set-home --background --login"
+            "-A -B -b -E -e -H -i -K -k -l -n -P -S -s -V -v --askpass --bell --preserve-env"
+            " --non-interactive --reset-timestamp --set-home --background --login"
         ),
         0,
     ),
@@ -132,7 +136,9 @@ _WRAPPER_GRAMMAR: dict[str, tuple[str, frozenset[str], frozenset[str], int]] = {
         ),
         0,
     ),
-    "taskset": ("cp", _set("--cpu-list --pid"), _set("-a --all-tasks"), 1),
+    # taskset's getopt string is +apchV: -c and -p are flags, and the mask or list is always
+    # the first operand (`taskset -c -a 0-3 node`).
+    "taskset": ("", frozenset(), _set("-a -c -p --all-tasks --cpu-list --pid"), 1),
     "setsid": ("", frozenset(), _set("-c -f -w --ctty --fork --wait"), 0),
     "time": (
         "fo",
@@ -145,27 +151,31 @@ _WRAPPER_GRAMMAR: dict[str, tuple[str, frozenset[str], frozenset[str], int]] = {
         _set("--wait --timeout --conflict-exit-code"),
         _set(
             "-e -x -s -u -n -o -F --exclusive --shared --unlock --nonblock --nb --no-fork --close"
+            " --verbose --fcntl"
         ),
         1,
     ),
     "caffeinate": ("tw", frozenset(), _set("-d -i -m -s -u"), 0),
-    "arch": ("de", frozenset(), _set("-32 -64 -c -h -x86_64 -arm64 -i386"), 0),
+    "arch": ("de", _set("-arch"), _set("-32 -64 -c -h -x86_64 -arm64 -i386"), 0),
     "setpriv": (
         "",
         _set(
-            "--reuid --regid --groups --inh-caps --ambient-caps --bounding-set --securebits --apparmor-profile --selinux-label"
+            "--reuid --ruid --euid --regid --rgid --egid --groups --inh-caps --ambient-caps"
+            " --bounding-set --securebits --pdeathsig --ptracer --apparmor-profile"
+            " --selinux-label --landlock-access --landlock-rule --seccomp-filter"
         ),
-        _set("--init-groups --clear-groups --no-new-privs --keep-groups"),
+        _set("--init-groups --clear-groups --no-new-privs --keep-groups --reset-env -d --dump"),
         0,
     ),
+    # runuser's su form names the user as the first operand; -u/--user names it instead.
     "runuser": (
         "ugGsw",
         _set("--user --group --supp-group --shell --whitelist-environment"),
         _set("-l -m -p --login --preserve-environment"),
-        0,
+        1,
     ),
     "cross-env": ("", frozenset(), frozenset(), 0),
-    "dotenv": ("ecvp", frozenset(), frozenset(), 0),
+    "dotenv": ("ecvp", frozenset(), _set("--override --debug --no-expand"), 0),
     "direnv": ("", frozenset(), frozenset(), 0),
     "unbuffer": ("", frozenset(), _set("-p"), 0),
     "gosu": ("", frozenset(), frozenset(), 1),
@@ -173,21 +183,24 @@ _WRAPPER_GRAMMAR: dict[str, tuple[str, frozenset[str], frozenset[str], int]] = {
     "chroot": ("", _set("--userspec --groups"), _set("--skip-chdir"), 1),
     "tini": ("pe", _set("--verbosity"), _set("-g -l -r -s -v -w"), 0),
     "catatonit": ("pe", _set("--verbosity"), _set("-g -l -r -s -v -w"), 0),
-    "dumb-init": ("cr", _set("--rewrite"), _set("-v --single-child"), 0),
+    "dumb-init": ("r", _set("--rewrite"), _set("-c -v -V --single-child --verbose --version"), 0),
+    # xargs -e, -i, -l, --eof, --replace and --max-lines take only an attached value.
     "xargs": (
-        "adEIiLnPrs",
+        "adEILnPs",
+        _set("--arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var"),
         _set(
-            "--arg-file --delimiter --eof --max-lines --max-args --max-procs --max-chars --process-slot-var"
-        ),
-        _set(
-            "-0 -o -p -r -t -x --null --open-tty --interactive --no-run-if-empty --verbose --exit"
+            "-0 -e -i -l -o -p -r -t -x --null --open-tty --interactive --no-run-if-empty"
+            " --verbose --exit --eof --replace --max-lines"
         ),
         0,
     ),
     "watchexec": (
-        "efwi",
-        _set("--exts --filter --watch --ignore --shell"),
-        _set("-c -n -N -o -p -r -v --clear --no-vcs-ignore --no-ignore --postpone --restart"),
+        "efwiodsEC",
+        _set(
+            "--exts --filter --watch --ignore --shell --on-busy-update --debounce --signal"
+            " --env --workdir"
+        ),
+        _set("-c -n -N -p -r -v --clear --no-vcs-ignore --no-ignore --postpone --restart"),
         0,
     ),
 }
@@ -352,9 +365,12 @@ class Launch:
     # Wrapper override for NODE_TLS_REJECT_UNAUTHORIZED: None = inherit server env,
     # "" = explicitly cleared/unset by env -i/-u, otherwise the last wrapper value.
     node_tls_override: str | None = None
-    # Child-only override (cross-env NODE_TLS_REJECT_UNAUTHORIZED=...) that applies to
-    # wrapped Node/Bun/ts-node children without overriding the package runner itself.
+    # Child-only override (cross-env NODE_TLS_REJECT_UNAUTHORIZED=..., dotenv -v ...) that
+    # applies to the wrapped child without overriding the package runner itself.
     child_node_tls_override: str | None = None
+    # That child is a known non-Node interpreter (python3, ruby, ...), so the override
+    # reaches no Node TLS client; a package bin or an unknown program runs on Node.
+    child_non_node: bool = False
     # A non-interpreter wrapper (e.g. nice, timeout, pnpm exec) starts Node/ts-node.
     embedded_node_runtime: bool = False
 
@@ -1718,9 +1734,7 @@ def _embedded_reason(
 def _parse_wrapper_option(word: str, wrapper: str | None) -> tuple[bool, bool, bool]:
     """Return ``(after_option, ambiguous_option, clears_operand)`` for a wrapper option."""
     if "=" in word:
-        flag = word.partition("=")[0]
-        clears = wrapper == "taskset" and flag in {"-c", "--cpu-list", "-p", "--pid"}
-        return False, False, clears
+        return False, False, wrapper == "runuser" and word.partition("=")[0] == "--user"
     if word[1:].isdigit():
         return False, False, False
     grammar = _WRAPPER_GRAMMAR.get(wrapper or "")
@@ -1731,12 +1745,12 @@ def _parse_wrapper_option(word: str, wrapper: str | None) -> tuple[bool, bool, b
     short_vals, long_vals, noarg, _ = grammar
     if word in noarg:
         return False, False, False
+    if word in long_vals:
+        # Also `arch -arch NAME`, a value option behind one dash.
+        return True, False, wrapper == "runuser" and word == "--user"
     if word.startswith("--"):
         if wrapper in {"flock", "runuser"} and word in {"--command", "--session-command"}:
             return True, True, True
-        if word in long_vals:
-            clears = wrapper == "taskset" and word in {"--cpu-list", "--pid"}
-            return True, False, clears
         return True, True, False
     # Getopt-style short option or cluster (e.g. `sudo -nu node`, `time -po log`, `flock -oE 3`).
     letters = word[1:]
@@ -1744,9 +1758,8 @@ def _parse_wrapper_option(word: str, wrapper: str | None) -> tuple[bool, bool, b
         if wrapper in {"flock", "runuser"} and ch == "c":
             return True, True, True
         if ch in short_vals:
-            clears = wrapper == "taskset" and ch in {"c", "p"}
             has_inline = pos < len(letters) - 1
-            return (not has_inline), False, clears
+            return (not has_inline), False, wrapper == "runuser" and ch == "u"
         if f"-{ch}" not in noarg:
             return True, True, False
     return False, False, False
@@ -1764,6 +1777,7 @@ def _scan_words(
     accept_runtime = launch is not None
     after_option = False
     ambiguous_option = False
+    option_word: str | None = None
     skip_operands = _WRAPPER_GRAMMAR[wrapper][3] if wrapper in _WRAPPER_GRAMMAR else 0
     for index in range(min(stop, len(words))):
         raw_word = words[index]
@@ -1775,6 +1789,7 @@ def _scan_words(
             continue
         if word.startswith("-"):
             after_option, ambiguous_option, clears_operand = _parse_wrapper_option(word, wrapper)
+            option_word = word if after_option else None
             if clears_operand:
                 skip_operands = 0
             _, equals, word = word.partition("=")
@@ -1823,6 +1838,11 @@ def _scan_words(
         if accept_runtime and not raw_word.startswith("-"):
             norm_word = normalize_command(word)
             if after_option:
+                if launch is not None and wrapper == "dotenv" and option_word == "-v":
+                    # dotenv-cli -v NAME=value sets the child's variable, not its own.
+                    key, _, val = word.partition("=")
+                    if key == "NODE_TLS_REJECT_UNAUTHORIZED":
+                        launch.child_node_tls_override = val
                 after_option = False
                 ambiguous_option = False
             elif skip_operands > 0:
@@ -1834,8 +1854,11 @@ def _scan_words(
                         if key == "NODE_TLS_REJECT_UNAUTHORIZED":
                             if wrapper == "cross-env":
                                 launch.child_node_tls_override = val
-                            elif wrapper in {"env", "sudo", "dotenv"}:
+                            elif wrapper == "sudo":
                                 launch.node_tls_override = val
+                                if launch.child_node_tls_override is not None:
+                                    # An inner sudo assignment is the last word the child hears.
+                                    launch.child_node_tls_override = val
                     wrapper = wrapper or "cross-env"
                 else:
                     # Non-env wrappers like `nice` treat `FOO=1` as a missing binary path.
@@ -1848,6 +1871,12 @@ def _scan_words(
                 skip_operands = 1
             elif word not in _WRAPPER_PREFIX_WORDS and _WRAPPER_DURATION.fullmatch(word) is None:
                 # Once the wrapped program or script begins, trailing arguments belong to it.
+                if launch is not None and launch.child_node_tls_override is not None:
+                    launch.child_non_node = _interpreter_family(norm_word) not in (
+                        None,
+                        "node",
+                        "ts-node",
+                    )
                 accept_runtime = False
     return None
 
@@ -2435,13 +2464,11 @@ def node_tls_disabled(launch: Launch, server_env: Mapping[str, object] | None = 
     # own registry requests, independently of a wrapped `cross-env` child override.
     if launch.family == "bun" and outer_val == "0":
         return True
-    child_node = launch.embedded_node_runtime or (
-        launch.executable is not None
-        and _interpreter_family(launch.executable) in {"node", "ts-node", "bun"}
-    )
-    if launch.child_node_tls_override is not None and not child_node:
-        # `cross-env NODE_TLS_REJECT_UNAUTHORIZED=... non_node` does not affect npm/yarn or python3.
-        return env_val == "0" if launch.family == "npm" or launch.family == "yarn" else False
+    if launch.child_node_tls_override is not None and launch.child_non_node:
+        # `cross-env NODE_TLS_REJECT_UNAUTHORIZED=... python3`: no Node TLS client receives the
+        # value, and npm's and pnpm's own registry fetches verify TLS (strict-ssl) whatever the
+        # variable says. A package bin or an unknown child runs on Node and is read below.
+        return False
     effective = (
         launch.child_node_tls_override if launch.child_node_tls_override is not None else outer_val
     )
