@@ -474,7 +474,7 @@ def _python_literal_joins(text: str) -> tuple[dict[int, tuple[int, int]], frozen
 # close or the end of the line, so a line is read once.
 _JS_CODE = re.compile(
     r"""//|/\*|`|'(?:[^'\\]|\\.?)*+'?|"(?:[^"\\]|\\.?)*+"?"""
-    r"""|(?:^|(?<=[(,=:\[!&|?{};>])|(?<=\breturn))[ \t]*/(?![/*])"""
+    r"""|(?:\A|(?<=[(,=:\[!&|?{};>])|(?<=\breturn))[ \t]*/(?![/*])"""
     r"""(?:[^/\\\[]|\\.?|\[(?:[^\]\\]|\\.?)*+\]?)*+/?"""
 )
 _TEMPLATE_END = re.compile(r"(?:[^`\\]|\\.?)*+`")
