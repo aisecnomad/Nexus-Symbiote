@@ -2867,3 +2867,546 @@ def test_global_string_coercion_preserves_sql_taint_unless_global_is_bound(
 ) -> None:
     tool = _ts(tmp_path, handler, header + ("\n" if header else ""))
     assert any("caller-supplied" in risk.detail for risk in tool.risks) is raw
+
+
+# ---- Review of b3079931: filled containers, operand calls and chained receivers -----------
+
+
+def _raw(found: ToolCapabilities | ToolComponent) -> bool:
+    return any("caller-supplied" in risk.detail for risk in found.risks)
+
+
+_WHERE = (
+    "import sqlite3\nconn = sqlite3.connect('app.db')\n"
+    "def tool(name):\n    conditions, params = [], []\n    if name:\n        STORE\n"
+    "    return conn.execute('SELECT * FROM users WHERE ' + ' AND '.join(conditions), params)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("store", "raw"),
+    [
+        ("conditions.append(f\"name = '{name}'\")", True),
+        ("conditions.insert(0, f\"name = '{name}'\")", True),
+        ("conditions.extend([name])", True),
+        ("conditions.appendleft(name)", True),
+        ("conditions.add(name)", True),
+        ('conditions[0] = "name = \'" + name + "\'"', True),
+        ("conditions.append('name = ?')\n        params.append(name)", False),
+        ("params.append(name)\n        conditions.append(f'name = ${len(params)}')", False),
+        ("conditions.append('name = ?')\n        del conditions[0]", False),
+    ],
+    ids=["append", "insert", "extend", "appendleft", "add", "item-store"]
+    + ["placeholder-and-bound-value-control", "placeholder-numbered-by-length", "del-item"],
+)
+def test_a_python_statement_built_from_a_filled_list_is_caller_supplied(
+    store: str, raw: bool
+) -> None:
+    assert _raw(_classify(_WHERE.replace("STORE", store))) is raw, store
+
+
+@pytest.mark.parametrize(
+    ("source", "raw"),
+    [
+        (
+            "def tool(cur, name):\n    filters = {}\n    filters['name'] = name\n"
+            "    cur.execute('SELECT * FROM t WHERE '"
+            " + ' AND '.join(f\"{k} = '{v}'\" for k, v in filters.items()))\n",
+            True,
+        ),
+        (
+            "def tool(cur, name):\n    filters = {}\n    filters.update(name=f\"'{name}'\")\n"
+            "    cur.execute('SELECT * FROM t WHERE name = ' + filters['name'])\n",
+            True,
+        ),
+        (
+            "def tool(cur, name):\n    filters = {}\n    filters.setdefault('name', name)\n"
+            "    cur.execute('SELECT * FROM t WHERE name = ' + filters['name'])\n",
+            True,
+        ),
+        (
+            "from types import SimpleNamespace\ndef tool(cur, name):\n    q = SimpleNamespace()\n"
+            "    q.where = f\"name = '{name}'\"\n    cur.execute('SELECT * FROM t WHERE ' + q.where)\n",
+            True,
+        ),
+        (
+            "class Q:\n    QUERY = 'SELECT * FROM t WHERE name = ?'\n    def tool(self, cur, name):\n"
+            "        self.name = name\n        cur.execute(self.QUERY, (name,))\n",
+            False,
+        ),
+        (
+            "def tool(cur, name):\n    parts = ['SELECT * FROM t WHERE']\n    def add():\n"
+            "        parts.append(f\"name = '{name}'\")\n    add()\n    cur.execute(' '.join(parts))\n",
+            True,
+        ),
+        (
+            "def tool(cur, table):\n    parts = ['DROP TABLE']\n    parts.append(table)\n"
+            "    cur.executescript(' '.join(parts))\n",
+            True,
+        ),
+        (
+            "from helpers import len\ndef tool(cur, name):\n    args, conds = [], []\n"
+            "    args.append(name)\n    conds.append(f'name = ${len(args)}')\n"
+            "    cur.execute(' AND '.join(conds), args)\n",
+            True,
+        ),
+        (
+            "def tool(cur, name):\n    args, conds = [], []\n    args.append(name)\n"
+            "    conds.append(f\"name = '{args[-1]}'\")\n    cur.execute(' AND '.join(conds))\n",
+            True,
+        ),
+        (
+            "def tool(cur, name):\n    parts = []\n    parts.append(f\"name = '{name}'\")\n"
+            "    parts = ['1 = 1']\n    cur.execute(' AND '.join(parts))\n",
+            False,
+        ),
+        (
+            "def tool(cur, name):\n    groups = {}\n"
+            "    groups.setdefault('w', []).append(f\"name = '{name}'\")\n"
+            "    cur.execute('SELECT * FROM t WHERE ' + ' AND '.join(groups['w']))\n",
+            True,
+        ),
+        (
+            "def tool(cur, name):\n    groups = {'w': []}\n"
+            "    groups.get('w').append(f\"name = '{name}'\")\n"
+            "    cur.execute('SELECT * FROM t WHERE ' + ' AND '.join(groups['w']))\n",
+            True,
+        ),
+        (
+            "TABLES = ['a', 'b']\ndef tool(cur, ident):\n    out = {t: [] for t in TABLES}\n"
+            "    for table in TABLES:\n"
+            "        rows = cur.execute(f'SELECT * FROM {table} WHERE id = ?', (ident,))\n"
+            "        out.get(table).append(rows.fetchall())\n    return out\n",
+            False,
+        ),
+        (
+            "async def tool(conn, name):\n    sql = 'SELECT * FROM t WHERE 1 = 1'\n    args = []\n"
+            "    args.append(name)\n    sql += ' AND name = $' + str(len(args))\n"
+            "    return await conn.fetch(sql, *args)\n",
+            False,
+        ),
+    ],
+    ids=["dict-item-store", "dict-update", "dict-setdefault", "attribute-store"]
+    + ["self-attribute-store-control"]
+    + ["closure-fills-the-outer-list", "destructive-with-a-caller-table"]
+    + ["shadowed-len-control", "item-text-control", "rebinding-empties-the-items"]
+    + ["store-into-a-set-default", "store-into-a-got-item", "store-of-rows-by-table-control"]
+    + ["placeholder-numbered-by-a-converted-length"],
+)
+def test_python_container_fills_reach_the_statement(source: str, raw: bool) -> None:
+    found = _classify_named(source, "tool")
+    assert _raw(found) is raw, source
+    if raw:
+        assert found.profile is SideEffectProfile.DESTRUCTIVE
+
+
+def test_a_store_into_a_module_attribute_does_not_make_it_local() -> None:
+    found = _classify(
+        "import os\ndef tool(cmd):\n    os.environ['MODE'] = 'x'\n    os.system(cmd)\n"
+    )
+    assert E.EXECUTE in found.capabilities
+    assert any("runs commands" in risk.detail for risk in found.risks)
+
+
+@pytest.mark.parametrize(
+    ("body", "raw"),
+    [
+        (
+            "const c = []; if (name) c.push(`name = '${name}'`); return db.query(SQL + c.join(AND));",
+            True,
+        ),
+        ("const c = []; c.unshift(`name = '${name}'`); return db.query(SQL + c.join(AND));", True),
+        (
+            "const c = []; c.splice(0, 0, `name = '${name}'`); return db.query(SQL + c.join(AND));",
+            True,
+        ),
+        (
+            "const c = []; c.push(`name = '${name}'`); return db.query(`${SQL}${c.join(AND)}`);",
+            True,
+        ),
+        (
+            "const m = new Map(); m.set('name', `name = '${name}'`);"
+            " return db.query(`${SQL}${[...m.values()].join(AND)}`);",
+            True,
+        ),
+        (
+            "const s = new Set(); s.add(name); return db.query(`${SQL}id IN (${[...s].join()})`);",
+            True,
+        ),
+        (
+            "const f = {}; Object.assign(f, { name: `name = '${name}'` });"
+            " return db.query(SQL + Object.values(f).join(AND));",
+            True,
+        ),
+        (
+            "const w = [], v = []; if (name) { v.push(name); w.push('name = ?'); }"
+            " return db.query(SQL + w.join(AND), v);",
+            False,
+        ),
+        (
+            "const w = [], v = []; if (name) { v.push(name); w.push(`name = $${v.length}`); }"
+            " return db.query(SQL + w.join(AND), v);",
+            False,
+        ),
+        (
+            "let sql = SQL + '1 = 1'; const v = []; if (name) { v.push(name);"
+            " sql += ` AND name = $${v.length}`; } return db.query(sql, v);",
+            False,
+        ),
+        ("const v = []; v.push(name); return db.query(`${SQL}name = $${v.length}`, v);", False),
+        ("const o = {}; Object.assign(o, args); return db.query(`${SQL}id = ${o.length}`);", True),
+        (
+            "let v = []; v.push(1); v = args.ids; return db.query(`${SQL}id = ${v.length}`, v);",
+            True,
+        ),
+        ("const c = []; c.push(`name = '${name}'`); return db.query([SQL, ...c].join(''));", True),
+        (
+            "const c = []; c.push('name = $1'); return db.query([SQL, ...c].join(''), [name]);",
+            False,
+        ),
+        (
+            "const c = new Array(1); c.fill(`name = '${name}'`);"
+            " return db.query(SQL + c.join(AND));",
+            True,
+        ),
+        (
+            "const ph = new Array(2).fill('?').join(', ');"
+            " return db.query(`${SQL}id IN (${ph})`, [name, name]);",
+            False,
+        ),
+    ],
+    ids=["push", "unshift", "splice", "push-joined-in-a-template", "map-set", "set-add"]
+    + ["object-assign", "placeholder-and-bound-value-control", "placeholder-numbered-by-length"]
+    + ["augmented-placeholder-numbered-by-length", "inline-length-of-filled-values"]
+    + ["length-of-an-assigned-object", "length-of-a-reassigned-container"]
+    + ["spread-into-the-statement", "spread-of-placeholders-control", "fill"]
+    + ["filled-placeholders-control"],
+)
+def test_a_typescript_statement_built_from_a_filled_array_is_caller_supplied(
+    tmp_path: Path, body: str, raw: bool
+) -> None:
+    header = "const SQL = 'SELECT * FROM users WHERE ';\nconst AND = ' AND ';\n"
+    tool = _ts(tmp_path, f"async (args) => {{ const {{ name }} = args; {body} }}", header)
+    assert _raw(tool) is raw, body
+
+
+_PG = (
+    'import { Pool } from "pg";\nconst pool = new Pool();\n'
+    "const TABLES = ['users', 'orders'];\nconst SQL = 'SELECT * FROM users WHERE ';\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("handler", "raw"),
+    [
+        (
+            "async ({ ids }) => { const results = new Map(); for (const table of TABLES) {"
+            " results.set(table, []); const rows = await pool.query("
+            "`SELECT * FROM ${table} WHERE id = ANY($1)`, [ids]);"
+            " results.get(table).push(...rows.rows); } return results; }",
+            False,
+        ),
+        (
+            "async ({ id }) => { const key = 'users'; const acc = {}; (acc[key] ??= []).push(id);"
+            " return pool.query(`SELECT * FROM ${key} WHERE id = $1`, [id]); }",
+            False,
+        ),
+        (
+            "async ({ name }) => { const m = new Map(); m.get(SQL).push(name);"
+            " return pool.query(SQL + 'id = 1'); }",
+            False,
+        ),
+        (
+            "async ({ name }) => { Object.assign({ text: SQL }, { values: [name] });"
+            " return pool.query(SQL + 'id = $1', [name]); }",
+            False,
+        ),
+        (
+            "async ({ name }) => { group(SQL).add(name); return pool.query(SQL + 'id = $1', [name]); }",
+            False,
+        ),
+        (
+            "async ({ status, owner }) => { const conditions = []; const params = [];"
+            " if (status) conditions.push(`status = $${params.push(status)}`);"
+            " if (owner) conditions.push(`owner = $${params.push(owner)}`);"
+            " return pool.query(`SELECT * FROM tasks WHERE ${conditions.join(' AND ')}`, params); }",
+            False,
+        ),
+        (
+            "async ({ name }) => { const where = [], values = []; const i = values.push(name);"
+            " where.push(`name = $${i}`); return pool.query(SQL + where.join(' AND '), values); }",
+            False,
+        ),
+        (
+            "async ({ name }) => { const m = new Map(); m.get('w').push(`name = '${name}'`);"
+            " return pool.query(SQL + [...m.values()].flat().join(' AND ')); }",
+            True,
+        ),
+        (
+            "async ({ name }) => { const acc = {}; (acc.w ??= []).push(`name = '${name}'`);"
+            " return pool.query(SQL + Object.values(acc).flat().join(' AND ')); }",
+            True,
+        ),
+        (
+            "async ({ status }) => { const params = []; const n = params.push(status);"
+            " return pool.query(`SELECT * FROM t WHERE s IN (${params.join()}) LIMIT ${n}`); }",
+            True,
+        ),
+        (
+            "async ({ status }) => { const c = [], p = [];"
+            " c.push(`s = '${status}' AND n = $${p.push(1)}`);"
+            " return pool.query(`SELECT * FROM t WHERE ${c.join(' AND ')}`, p); }",
+            True,
+        ),
+        (
+            "async ({ name }) => { const c = [], p = [];"
+            " p.push(`a${c.push(`name = '${name}'`)}`);"
+            " return pool.query(`SELECT * FROM t WHERE ${c.join(' AND ')}`, p); }",
+            True,
+        ),
+    ],
+    ids=["store-into-a-got-item", "store-into-an-assigned-item", "store-into-a-map-lookup"]
+    + ["assign-into-a-literal", "store-into-a-call-result"]
+    + ["placeholder-numbered-by-push", "placeholder-numbered-by-a-pushed-count"]
+    + ["store-through-a-lookup-binds-the-map", "store-through-an-assignment-binds-the-object"]
+    + ["count-of-a-filled-array", "value-beside-a-push-count", "store-inside-a-push-count"],
+)
+def test_a_typescript_store_binds_only_its_container(
+    tmp_path: Path, handler: str, raw: bool
+) -> None:
+    assert _raw(_ts(tmp_path, handler, _PG)) is raw, handler
+
+
+@pytest.mark.parametrize(
+    ("body", "raw"),
+    [
+        (
+            "const sql = new Builder('SELECT * FROM t').push(`WHERE a = '${q}'`).toString();"
+            " return pool.query(sql);",
+            True,
+        ),
+        (
+            "const b = new Builder('SELECT * FROM t');"
+            " const sql = b.push(`WHERE a = '${q}'`).toString(); return pool.query(sql);",
+            True,
+        ),
+        (
+            "const parts = []; const w = (parts.push(`a = '${q}'`), parts.join(' AND '));"
+            " return pool.query('SELECT * FROM t WHERE ' + w);",
+            True,
+        ),
+        (
+            "const parts = []; const w = (parts.unshift(`a = '${q}'`), parts.join(' AND '));"
+            " return pool.query('SELECT * FROM t WHERE ' + w);",
+            True,
+        ),
+        (
+            "const qb = new Sql('SELECT * FROM t'); const sql = qb.push(`WHERE a = '${q}'`);"
+            " return pool.query(sql);",
+            True,
+        ),
+        (
+            "let qb = []; qb = new Sql('SELECT * FROM t'); const sql = qb.push(`WHERE a = '${q}'`);"
+            " return pool.query(sql);",
+            True,
+        ),
+        (
+            "const qb = []; return [new Sql('SELECT * FROM t')].map((qb) => {"
+            " const sql = qb.push(`WHERE a = '${q}'`); return pool.query(sql); });",
+            True,
+        ),
+        (
+            "const qb = new Sql('SELECT * FROM t'); qb.push(q);"
+            " return pool.query(`SELECT * FROM t LIMIT ${qb.length}`);",
+            True,
+        ),
+        (
+            "const c = []; let n; const w = (n = c.push(`a = '${q}'`), c.join(' AND '));"
+            " return pool.query(SQL + w);",
+            True,
+        ),
+        (
+            "const c = []; const w = build(c.push(`a = '${q}'`), c); return pool.query(SQL + w);",
+            True,
+        ),
+        (
+            "class Array { push(s) { return s; } } const c = new Array();"
+            " const w = c.push(`a = '${q}'`); return pool.query(SQL + w);",
+            True,
+        ),
+        (
+            "const w = [], v = Array(); w.push(`a = $${v.push(q)}`);"
+            " return pool.query(SQL + w.join(' AND '), v);",
+            True,
+        ),
+        (
+            "const w: string[] = [], v = [] as string[];"
+            " w.push(`a = $${v.push(q)}`); return pool.query(SQL + w.join(' AND '), v);",
+            False,
+        ),
+        (
+            "const w = [], v = <unknown[]>[]; v.push(q);"
+            " w.push(`a = $${v.length}`); return pool.query(SQL + w.join(' AND '), v);",
+            False,
+        ),
+        (
+            "const w = [], v = []; w.push(`(a = $${v.push(q)} OR b = $${v.push(q)})`);"
+            " return pool.query(SQL + w.join(' AND '), v);",
+            False,
+        ),
+        (
+            "const qb = []; qb.push = (s) => s; const sql = qb.push(`WHERE a = '${q}'`);"
+            " return pool.query('SELECT * FROM t ' + sql);",
+            True,
+        ),
+        (
+            "const qb = []; qb['unshift'] = (s) => s; const sql = qb.unshift(`WHERE a = '${q}'`);"
+            " return pool.query('SELECT * FROM t ' + sql);",
+            True,
+        ),
+        (
+            "const w = [], v = []; v[0] = 'x'; w.push(`a = $${v.push(q)}`);"
+            " return pool.query(SQL + w.join(' AND '), v);",
+            False,
+        ),
+    ],
+    ids=["builder-push-of-a-construction", "builder-push-of-a-local"]
+    + ["push-discarded-in-a-sequence", "unshift-discarded-in-a-sequence"]
+    + ["push-of-a-builder", "push-of-a-rebound-array", "push-of-a-callback-parameter"]
+    + ["length-of-a-filled-builder", "count-assigned-in-a-sequence", "count-beside-its-array"]
+    + ["push-of-a-shadowed-array", "push-of-an-array-call", "count-of-an-asserted-array"]
+    + ["length-of-an-asserted-array", "two-counts-of-one-array", "overridden-push"]
+    + ["overridden-unshift-by-key", "item-store-into-the-array-control"],
+)
+def test_only_an_arrays_push_counts(tmp_path: Path, body: str, raw: bool) -> None:
+    assert _raw(_ts(tmp_path, f"async ({{ q }}) => {{ {body} }}", _PG)) is raw, body
+
+
+@pytest.mark.parametrize(
+    ("statement", "raw"),
+    [
+        ('"SELECT * FROM t WHERE d @> \'" + JSON.stringify(q) + "\'"', True),
+        ('"SELECT * FROM t WHERE a = \'" + norm(q) + "\'"', True),
+        ('"DELETE FROM t WHERE a = \'" + new String(q) + "\'"', True),
+        ("new String(q)", True),
+        ("new globalThis.String(q)", True),
+        ("['SELECT * FROM t WHERE a =', JSON.stringify(q)].join(' ')", True),
+        ("'SELECT * FROM t WHERE d > ' + now()", False),
+        ("\"SELECT * FROM t WHERE d = '\" + JSON.stringify('x') + \"'\"", False),
+        ("new String('SELECT 1')", False),
+        ("'SELECT * FROM t WHERE a = ' + (q.length > 9 ? norm(q) : '1')", True),
+        ("'SELECT * FROM t WHERE a = ' + (norm(q) ?? '1')", True),
+        ("'SELECT * FROM t WHERE a = ' + (q.length && norm(q))", True),
+        ("['SELECT * FROM t WHERE a =', q.length ? norm(q) : '1'].join(' ')", True),
+        ("'SELECT * FROM t ORDER BY ' + COLUMNS.get(q)", False),
+        ("'SELECT * FROM t ORDER BY ' + (COLUMNS.get(q) ?? 'id')", False),
+        ("'SELECT * FROM t ORDER BY ' + (q ? 'a' : 'b')", False),
+        ("'SELECT * FROM t WHERE a = ' + norm(q).trim()", True),
+        ("'SELECT * FROM t ORDER BY ' + COLUMNS[q].trim()", False),
+        ("'SELECT * FROM t ORDER BY ' + (q ? 'a' : 'b').trim()", False),
+        ("'SELECT * FROM t WHERE a = ' + String(norm(q))", True),
+        ("'SELECT * FROM t ORDER BY ' + String(COLUMNS.get(q))", False),
+    ],
+    ids=["stringified-operand", "helper-operand", "constructed-operand", "constructed-string"]
+    + ["constructed-global-string", "array-element", "call-without-a-parameter-control"]
+    + ["stringified-constant-control", "constructed-constant-control"]
+    + ["conditional-operand", "nullish-operand", "and-operand", "conditional-array-element"]
+    + ["lookup-key-control", "lookup-key-with-a-default-control", "chosen-text-control"]
+    + ["method-of-a-call-operand", "method-of-a-selected-item-control"]
+    + ["method-of-chosen-text-control", "string-of-a-call", "string-of-a-lookup-control"],
+)
+def test_a_typescript_call_over_a_parameter_in_a_built_statement_is_caller_supplied(
+    tmp_path: Path, statement: str, raw: bool
+) -> None:
+    assert _raw(_ts(tmp_path, f"(q) => db.query({statement})")) is raw, statement
+
+
+def test_a_locally_bound_string_constructor_proves_nothing(tmp_path: Path) -> None:
+    tool = _ts(
+        tmp_path,
+        "(q: string) => { function String(_: string) { return 'SELECT 1'; }"
+        " return db.query(new String(q)); }",
+    )
+    assert not _caps(tool) and not tool.risks
+
+
+@pytest.mark.parametrize(
+    ("expression", "raw"),
+    [
+        ('"SELECT * FROM t WHERE d = \'" + json.dumps(q) + "\'"', True),
+        ("'SELECT * FROM t WHERE a = ' + repr(q)", True),
+        ('"SELECT * FROM t WHERE a = \'" + norm(q) + "\'"', True),
+        ('textwrap.dedent(f"""\n        SELECT * FROM t WHERE a = \'{q}\'\n    """)', True),
+        ("dedent(f\"SELECT * FROM t WHERE a = '{q}'\")", True),
+        ("inspect.cleandoc(f\"SELECT * FROM t WHERE a = '{q}'\")", True),
+        ("'SELECT * FROM t WHERE d > ' + str(now())", False),
+        ("\"SELECT * FROM t WHERE d = '\" + json.dumps('x') + \"'\"", False),
+        ("'SELECT * FROM t WHERE a = ' + (json.dumps(q) if len(q) > 9 else '1')", True),
+        ("'SELECT * FROM t WHERE a = ' + (norm(q) or '1')", True),
+        ('"SELECT * FROM t WHERE a = \'" + json.dumps(q).replace("\'", "\'\'") + "\'"', True),
+        ("'SELECT * FROM t ORDER BY ' + ALLOWED.get(q, 'id')", False),
+        ("'SELECT * FROM t ORDER BY ' + ('a' if q else 'b')", False),
+        ("'SELECT * FROM t ORDER BY ' + ALLOWED[q].strip()", False),
+        ("'SELECT * FROM t ORDER BY ' + ('a' if q else 'b').upper()", False),
+        ("'SELECT * FROM t WHERE a = ' + str(norm(q))", True),
+        ("'SELECT * FROM t ORDER BY ' + str(ALLOWED.get(q))", False),
+    ],
+    ids=["dumped-operand", "repr-operand", "helper-operand", "dedent", "dedent-imported"]
+    + ["cleandoc", "call-without-a-parameter-control", "dumped-constant-control"]
+    + ["conditional-operand", "or-operand", "method-of-a-call-operand"]
+    + ["lookup-key-control", "chosen-text-control", "method-of-a-selected-item-control"]
+    + ["method-of-chosen-text-control", "str-of-a-call", "str-of-a-lookup-control"],
+)
+def test_a_python_call_over_a_parameter_in_a_built_statement_is_caller_supplied(
+    expression: str, raw: bool
+) -> None:
+    found = _classify(
+        "import inspect, json, textwrap\nfrom textwrap import dedent\n"
+        f"def run(conn, q):\n    return conn.execute({expression})\n"
+    )
+    assert _raw(found) is raw, expression
+
+
+def test_a_dedented_literal_is_read_as_its_statement() -> None:
+    found = _classify(
+        "import textwrap\ndef run(conn):\n    conn.execute(textwrap.dedent('DELETE FROM t'))\n"
+    )
+    assert found.profile is SideEffectProfile.DESTRUCTIVE and not _raw(found)
+
+
+@pytest.mark.parametrize(
+    ("source", "raw"),
+    [
+        (
+            "from mcp.server.fastmcp import Context\ndef tool(ctx: Context, q: str):\n"
+            "    ctx.request_context.lifespan_context.db.execute(q)\n",
+            True,
+        ),
+        (
+            "def tool(ctx, q):\n    return ctx.request_context.lifespan_context.pool.fetch(q)\n",
+            True,
+        ),
+        ("from .app import app\ndef tool(q):\n    app.state.db.execute(q)\n", True),
+        ("from .db import get_db\ndef tool(q):\n    get_db().execute(q)\n", True),
+        ("from .db import getConnection\ndef tool(q):\n    getConnection().execute(q)\n", True),
+        ("class Store:\n    def tool(self, q):\n        self.session.execute(q)\n", True),
+        ("from .db import engine\ndef tool(q):\n    engine.connect().execute(q)\n", True),
+        ("from .db import con\ndef tool(q):\n    con.execute(q)\n", True),
+        ("from .db import cnxn\ndef tool(q):\n    cnxn.execute(q)\n", True),
+        ("from .db import cnx\ndef tool(q):\n    cnx.execute(q)\n", True),
+        ("from .db import curs\ndef tool(q):\n    curs.execute(q)\n", True),
+        ("from .jobs import runner\ndef tool(q):\n    runner.execute(q)\n", False),
+        ("class Jobs:\n    def tool(self, q):\n        self.executor.execute(q)\n", False),
+        ("from .db import get_user\ndef tool(q):\n    get_user().execute(q)\n", False),
+    ],
+    ids=["lifespan-db", "lifespan-pool-fetch", "app-state-db", "getter", "camel-case-getter"]
+    + ["self-session", "connection-of-an-engine", "con", "cnxn", "cnx", "curs"]
+    + ["runner-control", "executor-control", "other-getter-control"],
+)
+def test_a_python_database_receiver_counts_at_the_head_or_as_the_method_receiver(
+    source: str, raw: bool
+) -> None:
+    found = _classify_named(source, "tool")
+    assert _raw(found) is raw, source
+    if raw:
+        assert found.profile is SideEffectProfile.DESTRUCTIVE
