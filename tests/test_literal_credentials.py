@@ -947,3 +947,148 @@ def test_a_split_doppler_token_keeps_its_config_dot(tmp_path: Path) -> None:
         f"Token: dp.st.prd. {body}",
     ]
     assert _finding_lines(tmp_path, "notes.md", lines) == [1, 2, 3, 4]
+
+
+def test_a_split_token_in_a_code_fence_joins_as_its_language_does(tmp_path: Path) -> None:
+    # Python and C join adjacent literals across blanks; a shell joins only touching quotes,
+    # so its array keeps two words, and the second one is the token.
+    lines = [
+        "```python",
+        f'API_KEY = "{_GHP[:20]}" \\',
+        f'    "{_GHP[20:]}"',
+        f'OTHER = "{_OTHER_GHP[:20]}" "{_OTHER_GHP[20:]}"',
+        "```",
+        "```c",
+        f'const char *key = "{_GHP[:20]}" "{_GHP[20:]}";',
+        "```",
+        "```sh",
+        f'T=("x" "{_OTHER_GHP}")',
+        "```",
+    ]
+    assert _finding_lines(tmp_path, "SKILL.md", lines) == [2, 4, 7, 10]
+
+
+@pytest.mark.parametrize(
+    ("name", "lines", "line"),
+    [
+        (
+            "call.sh",
+            [f'curl -sS -H"Authorization: Bearer {_GHP[:20]}', f'{_GHP[20:]}" https://x.test/'],
+            1,
+        ),
+        ("prompt.py", [f'PROMPT = f"""Call the API with {_GHP[:20]}', f'{_GHP[20:]} now."""'], 1),
+        # Read as text, the closing quotes of the f-string would open a value that the next
+        # string's opening quote then closes.
+        (
+            "tool.py",
+            [
+                'HELP = f"""',
+                "Usage: {prog} [options]",
+                '"""',
+                "",
+                f'NOTE = """Token {_GHP[:20]}',
+                f'{_GHP[20:]} rotates."""',
+            ],
+            5,
+        ),
+    ],
+)
+def test_a_quote_after_a_string_prefix_or_short_option_opens_a_value(
+    tmp_path: Path, name: str, lines: list[str], line: int
+) -> None:
+    assert _finding_lines(tmp_path, name, lines) == [line]
+
+
+def test_a_token_glued_to_a_placeholder_word_is_still_reported(tmp_path: Path) -> None:
+    # A Markdown hard break joins the next line, and the glued spelling reads as an example.
+    lines = ["## Access", "", f"Token: {_GHP}\\", "Example repository: octo/demo"]
+    assert _finding_lines(tmp_path, "README.md", lines) == [3]
+
+
+def test_two_tokens_missing_a_comma_are_two_findings(tmp_path: Path) -> None:
+    other = "eyJ" + ("Q7xK" * 20) + ".eyJ" + ("m9WJ" * 10) + "." + ("a1B2c3D4" * 5)
+    lines = ["TOKENS = [", f'    "{_JWT}"', f'    "{other}",', "]"]
+    # Python joins the pair, so the first match runs into the second token; its tail is
+    # the finding at line 3, and the line's own reading of that token is not a third.
+    assert _finding_lines(tmp_path, "tokens.py", lines) == [2, 3]
+
+
+def test_a_long_continued_span_is_deduplicated_in_linear_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote import literal_credentials as literals
+
+    calls = 0
+    searched = 0
+    original = literals._read_from_line
+
+    def counted(other: str, literal: str, lo: int, hi: int) -> bool:
+        nonlocal calls, searched
+        calls += 1
+        searched += min(len(other), hi + len(literal)) - max(0, lo - len(literal))
+        return original(other, literal, lo, hi)
+
+    monkeypatch.setattr(literals, "_read_from_line", counted)
+    # One backslash-joined word that every line extends, and on each line its own token.
+    lines = 2_000
+    body = [
+        "-ghp_" + hashlib.sha256(str(index).encode()).hexdigest()[:36] + "\\"
+        for index in range(lines)
+    ]
+    text = "\n".join(["sk-" + hashlib.sha256(b"head").hexdigest()[:24] + "\\", *body, "end"])
+    (tmp_path / "notes.md").write_text(text + "\n", encoding="utf-8")
+    skill = PromptComponent(bom_ref="skill:notes", name="notes", source_path="notes.md")
+    assert apply_literal_credential_findings(AIBOM(components=[skill]), tmp_path) == 1
+    # Each line's token is checked against that line's part of the span, not all of it,
+    # which made a 4 MiB span of this shape take about 46 s.
+    assert calls == lines
+    assert searched <= 4 * len(text)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("prompts.py", 'HELP = (\n    "Extras:\\n"\n    "sk-video nvidia-cudnn-cu12\\n"\n)\n'),
+        ("help.js", 'const help = "Extras:\\n" +\n  "sk-video nvidia-cudnn-cu12\\n";\n'),
+    ],
+)
+def test_a_line_on_its_own_recovers_whole_tokens_only(tmp_path: Path, name: str, text: str) -> None:
+    # The span reads "Extras:\nsk-video ..." with no word start before sk-video; on its own
+    # line the words would form "sk-videonvidia-cudnn-cu12", which is not a token.
+    assert _failures_and_risks(tmp_path, name, text.splitlines()) == ([], 0)
+
+
+def test_a_plus_inside_a_template_literal_is_not_a_concatenation(tmp_path: Path) -> None:
+    lines = [
+        "const patch = `",
+        "+++ b/setup.sh",
+        " PKGS=(",
+        '+  "hf_transfer"',
+        '+  "gpt2"',
+        '+  "llama3"',
+        '+  "qwen2"',
+        '+  "mistral7b"',
+        " )",
+        "`;",
+        f'const key = "{_GHP[:20]}"',
+        f'  + "{_GHP[20:]}";',
+    ]
+    # The diff lines stay apart; the concatenation after the template is still joined.
+    assert _finding_lines(tmp_path, "review.test.ts", lines) == [11]
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("tokens.py", f'TOKENS = "{_GHP}\\n{_OTHER_GHP}"'),
+        ("cfg.js", f'const header = "token:\\t{_OTHER_GHP}";'),
+        ("netrc.sh", f'printf "machine github.com\\npassword\\n{_OTHER_GHP}\\n" > ~/.netrc'),
+    ],
+)
+def test_a_token_after_a_whitespace_escape_is_found(tmp_path: Path, name: str, line: str) -> None:
+    (tmp_path / name).write_text(line + "\n", encoding="utf-8")
+    server = _server(name)
+    apply_literal_credential_findings(AIBOM(components=[server]), tmp_path)
+    # _OTHER_GHP follows an escape's letter, which is not part of the word after it.
+    bound = {risk.detail.split(":")[1] for risk in server.risks}
+    assert bound == {"1"} and len(server.risks) == (2 if _GHP in line else 1)

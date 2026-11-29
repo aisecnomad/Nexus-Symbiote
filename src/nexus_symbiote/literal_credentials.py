@@ -49,6 +49,20 @@ _PLUS_JOIN = re.compile(r"""(?s)(['"])\s*\+\s*\1""")
 # (its joins across lines come from tokenize), a shell only where the quotes touch.
 _ADJACENT_QUOTES = re.compile(r"""(['"])[ \t]*\1""")
 _TOUCHING_QUOTES = re.compile(r"""(['"])\1""")
+# A string prefix (f, r, b, u, t, rb, ...) or a one-letter option (-H, -d) glued to a quote
+# at a word start: the quote still opens a value.
+_GLUED_OPENER = re.compile(r"(?:^|[\s=:([{,])(?:[rRbBuUfFtT]{1,2}|-[A-Za-z])\Z")
+# An escape that stands for whitespace inside a string (\n, \t, \r): its letter is not part
+# of the word after it.
+_ESCAPED_SPACE = re.compile(r"\\[ntr]")
+_BACKTICK = re.compile(r"(?<!\\)`")
+# A Markdown code fence, and the fence languages that join adjacent string literals across
+# blanks as Python does. Prose and other fences keep the touching-quote rule.
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})\s*([\w+-]*)")
+_JOINING_FENCES = frozenset({"python", "py", "python3", "py3", "pycon", "ipython"}) | frozenset(
+    {"c", "h", "cpp", "c++", "cc", "cxx", "hpp", "objc", "objective-c", "ruby", "rb"}
+)
+_MARKDOWN_SUFFIXES = frozenset({".md", ".mdc", ".markdown"})
 _CONFIG_SUFFIXES = frozenset({".json", ".jsonc", ".yaml", ".yml", ".toml"})
 _TEXT_SUFFIXES = frozenset(
     {
@@ -243,8 +257,9 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
 
     An odd number of unescaped double quotes closes an open value. It opens one only if
     its last quote, or the first of a run of them, starts a word, as an assigned value or
-    an argument does: a quote inside another word or quote (``5"``, ``'"'``) is text, and
-    reading it as a value would join unrelated lines to the end of the file.
+    an argument does, or follows a string prefix or one-letter option that does
+    (``f"``, ``-H"``): a quote inside another word or quote (``5"``, ``'"'``) is text,
+    and reading it as a value would join unrelated lines to the end of the file.
     """
     count = 0
     last = -1
@@ -263,7 +278,9 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
         return False
     while last > 0 and line[last - 1] == '"':
         last -= 1
-    return last == 0 or line[last - 1].isspace() or line[last - 1] in "=:([{,"
+    if last == 0 or line[last - 1].isspace() or line[last - 1] in "=:([{,":
+        return True
+    return _GLUED_OPENER.search(line, 0, last) is not None
 
 
 def _normalized_window(
@@ -352,12 +369,30 @@ def _python_literal_joins(text: str) -> dict[int, tuple[int, int]]:
     return joins
 
 
+def _joining_fence_lines(original: list[str]) -> frozenset[int]:
+    """0-based lines inside a fenced code block in a language that joins adjacent literals."""
+    inside: set[int] = set()
+    fence: str | None = None
+    joining = False
+    for index, line in enumerate(original):
+        match = _FENCE.match(line)
+        if fence is None:
+            if match:
+                fence, joining = match[1], match[2].lower() in _JOINING_FENCES
+        elif match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2]:
+            fence = None
+        elif joining:
+            inside.add(index)
+    return frozenset(inside)
+
+
 def _literal_windows(
     text: str,
     *,
     python_source: bool = False,
     leading_plus: bool = False,
     adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES,
+    fences: bool = False,
 ) -> Iterator[tuple[int, str, list[int]]]:
     """First line, normalized text and continuation offsets of each continued span.
 
@@ -374,6 +409,15 @@ def _literal_windows(
     for boundary, (left, right) in reversed(joins.items()):
         lines[boundary - 1] = lines[boundary - 1][:left] + "\\"
         lines[boundary] = lines[boundary][right:]
+    fenced = _joining_fence_lines(original) if fences else frozenset()
+    # Whether each line starts inside a template literal: a "+" there is text, such as a
+    # diff hunk, not a concatenation broken before its operator.
+    in_template = [False] * len(original)
+    if leading_plus:
+        inside = False
+        for number, line in enumerate(original):
+            in_template[number] = inside
+            inside ^= len(_BACKTICK.findall(line)) % 2 == 1
     index = 0
     while index < len(lines):
         first = index
@@ -382,26 +426,39 @@ def _literal_windows(
             index + 1 in joins
             or original[index].rstrip().endswith(("\\", "+"))
             or quote_open
-            or (leading_plus and original[index + 1].lstrip().startswith("+"))
+            or (
+                leading_plus
+                and not in_template[index + 1]
+                and original[index + 1].lstrip().startswith("+")
+            )
         ):
             index += 1
             quote_open = _quote_open_after(original[index], quote_open)
-        normalized, boundaries = _normalized_window(lines[first : index + 1], adjacent)
+        rule = _ADJACENT_QUOTES if first in fenced else adjacent
+        normalized, boundaries = _normalized_window(lines[first : index + 1], rule)
         yield first + 1, normalized, boundaries
         index += 1
 
 
+def _read_from_line(other: str, literal: str, lo: int, hi: int) -> bool:
+    """Whether ``literal`` is in ``other[lo:hi]``, the part of a span match read from one
+    line, give or take its own length. Searching only that part keeps the per-line pass
+    linear when one match runs through every line of a long span."""
+    return other.find(literal, max(0, lo - len(literal)), hi + len(literal)) >= 0
+
+
 def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
     """Each vendor shape in ``text`` and its line: in every continued span, then on each
-    line as written, for a whole token a join glued to the word before it.
+    line as written, for a whole token that a join or a whitespace escape (``\\n``) glued
+    to the word before it.
 
     A stray quote or an adjacent quoted word joins separate words, and the glued token
     then has no boundary. A match on its own line is a second token only if the spans did
-    not read it as part of a token: one that starts with it at that line, or one from an
-    earlier line that runs on into it.
+    not read it as part of a token: one that starts with it at that line, one that starts
+    at that line and lies inside it, or one from an earlier line that runs on into it.
     """
     starts: dict[int, list[str]] = {}
-    through: dict[int, list[str]] = {}
+    through: dict[int, list[tuple[str, int, int]]] = {}
     python_source = suffix in {".py", ".pyi"}
     # Adjacent literals are a syntax error in JavaScript, so it never joins them.
     adjacent = (
@@ -412,22 +469,44 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
         python_source=python_source,
         leading_plus=suffix in _JS_SUFFIXES,
         adjacent=adjacent,
+        fences=suffix in _MARKDOWN_SUFFIXES,
     ):
         for start, end, literal in _spans(normalized):
+            if placeholder(literal):
+                continue
             line_no = first_line + bisect_right(boundaries, start)
             starts.setdefault(line_no, []).append(literal)
             for later in range(line_no + 1, first_line + bisect_right(boundaries, end - 1) + 1):
-                through.setdefault(later, []).append(literal)
+                # The part of the match read from line ``later``, in the match's own
+                # offsets; a split candidate drops whitespace, so it is searched whole.
+                part = later - first_line - 1
+                lo = boundaries[part] - start
+                hi = (boundaries[part + 1] if part + 1 < len(boundaries) else end) - start
+                if len(literal) != end - start:
+                    lo, hi = 0, len(literal)
+                through.setdefault(later, []).append((literal, lo, hi))
             yield line_no, literal
-    for spelled in starts.values():
-        spelled.sort()
+    for line_no, spelled in starts.items():
+        starts[line_no] = sorted(set(spelled))
     for line_no, line in enumerate(io.StringIO(text, newline=None), 1):
         spelled = starts.get(line_no, [])
-        for _, literal in _literals(_visible(line.removesuffix("\n"))):
+        # Only a whole token: a space-split candidate the spans did not form is not one.
+        # A whitespace escape is read as the space it stands for, two characters for two.
+        own = _visible(_ESCAPED_SPACE.sub("  ", line.removesuffix("\n")))
+        for match in _direct_matches(own):
+            literal = normalize_credential(match.group())
             index = bisect_left(spelled, literal)
             if index < len(spelled) and spelled[index].startswith(literal):
                 continue
-            if any(literal in other for other in through.get(line_no, ())):
+            # A span that ran into this token from the line before (two literals missing a
+            # separator) read its tail as a token at this line; that one stands for it. At
+            # most MAX_LITERALS spellings get here, as the caller refuses a file past that.
+            if any(other in literal for other in spelled):
+                continue
+            if any(
+                _read_from_line(other, literal, lo, hi)
+                for other, lo, hi in through.get(line_no, ())
+            ):
                 continue
             yield line_no, literal
 
