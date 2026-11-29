@@ -339,3 +339,133 @@ def test_store_assignments_never_use_fingerprint_matching(
 
     monkeypatch.setattr(env_credentials, "credential_suppressed", unexpected)
     assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 1
+
+
+# Value text an unquoted multi-line value puts before "=", each with its neighbours.
+_UNQUOTED_SPANS = {
+    "pem": (
+        ".env",
+        [
+            "APP_ENV=prod",
+            "JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+            "privateTailBytes0123==",
+            "-----END PRIVATE KEY-----",
+            "DEBUG=false",
+        ],
+        ["privateTailBytes0123", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"],
+    ),
+    "two-line-base64": (
+        ".env",
+        ["SESSION_SECRET=QUJDREVGR0hJSktM", "Tk9QUVJTVFVWV1hZWg=="],
+        ["Tk9QUVJTVFVWV1hZWg"],
+    ),
+    "two-line-base32": (
+        ".env",
+        ["TOTP_SEED=JBSWY3DPEHPK3PXP", "MFRGGZDFMZTWQ2LK===="],
+        ["MFRGGZDFMZTWQ2LK"],
+    ),
+    "backslash": (
+        ".env",
+        ["PASSPHRASE=first\\", "secondhalf=tail", "PORT=1"],
+        ["secondhalf"],
+    ),
+    "heredoc": (
+        ".envrc",
+        ["export CERT=$(cat <<EOF", "bodyline=continues", "EOF", ")", "export PORT=1"],
+        ["bodyline"],
+    ),
+    "yaml-block": (
+        ".env.yaml",
+        ["TLS_KEY: |", "  blockscalar=continues", "PORT=1"],
+        ["blockscalar"],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_UNQUOTED_SPANS))
+def test_value_text_before_an_equals_sign_is_never_exported_as_a_key(
+    tmp_path: Path, case: str
+) -> None:
+    name, lines, private = _UNQUOTED_SPANS[case]
+    (tmp_path / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    notes = _bom(tmp_path)
+    failures: list[str] = []
+    added = apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures)
+    exported = AIBOM(components=[notes]).model_dump_json() + " ".join(failures)
+    assert not [text for text in private if text in exported]
+    # The assignment that opens the value is still a finding, by location.
+    assert added >= 1 and not failures
+
+
+def test_one_line_that_is_not_an_assignment_withholds_every_key_name(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("API_TOKEN=abc\nstray words\nPORT=1\n", encoding="utf-8")
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 2
+    assert [risk.detail for risk in notes.risks] == [
+        ".env:1: a key name holds an unspecified credential.",
+        ".env:3: a key name holds an unspecified credential.",
+    ]
+
+
+@pytest.mark.parametrize("key", ["nodeEnv", "Tk9QUVJTVFVWV1hZWg", "A" * 65])
+def test_only_a_name_in_one_case_and_of_ordinary_length_is_exported(
+    tmp_path: Path, key: str
+) -> None:
+    (tmp_path / ".env").write_text(f"{key}=value\nlower_name=x\nUPPER_NAME=y\n", encoding="utf-8")
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 3
+    assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
+        ".env:1: a key name",
+        ".env:2: lower_name",
+        ".env:3: UPPER_NAME",
+    ]
+
+
+@pytest.mark.parametrize("quote", ['"', "`"])
+@pytest.mark.parametrize("name", [".env", ".env.example"])
+def test_a_credential_after_a_quote_that_closes_mid_line_is_still_reported(
+    tmp_path: Path, quote: str, name: str
+) -> None:
+    # A backslash before the closing quote keeps the value open; some loaders end it on
+    # its own line instead. The next assignment must not vanish into the value.
+    (tmp_path / name).write_text(
+        f"WIN_PATH={quote}C:\\Users\\app\\{quote}\nOPENAI_API_KEY={quote}{_SAMPLE}{quote}\nPORT=3000\n",
+        encoding="utf-8",
+    )
+    notes = _bom(tmp_path)
+    failures: list[str] = []
+    apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures)
+    details = [risk.detail for risk in notes.risks]
+    assert not failures
+    assert _SAMPLE not in " ".join(details)
+    if name == ".env":
+        assert details == [
+            ".env:1: a key name holds an unspecified credential.",
+            ".env:2: a key name holds an openai credential.",
+            ".env:3: a key name holds an unspecified credential.",
+        ]
+    else:
+        assert details == [".env.example:2: a vendor token shape is committed (value unbound)."]
+
+
+def test_many_quotes_that_close_mid_line_are_read_in_linear_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines = [f'KEY_{number}="open' for number in range(30)] + ['" trailing words']
+    (tmp_path / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    calls = 0
+    original = env_credentials._quote_end
+
+    def counted(text: str, quote: str, start: int = 0) -> int | None:
+        nonlocal calls
+        calls += 1
+        return original(text, quote, start)
+
+    monkeypatch.setattr(env_credentials, "_quote_end", counted)
+    notes = _bom(tmp_path)
+    failures: list[str] = []
+    added = apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures)
+    assert added == 30 and not failures
+    # One forward search for the first open quote, then one check per later line.
+    assert calls <= 3 * len(lines)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -29,7 +29,10 @@ MAX_ENV_BYTES = 1_048_576
 MAX_ENV_LINES = 10_000
 MAX_ENV_LINE_CHARS = 8_192
 _TEMPLATE_SUFFIXES = frozenset({".example", ".sample", ".template"})
-_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A value written across lines without quotes puts its own text before "=". Base64 mixes
+# case, so only a name in one case is exported; any other is reported as "a key name".
+_KEY = re.compile(r"[A-Z_][A-Z0-9_]{0,63}|[a-z_][a-z0-9_]{0,63}")
+_WITHHELD_KEY = "a key name"
 _PREFIXES = (
     ("github_pat_", "github"),
     ("ghp_", "github"),
@@ -77,8 +80,9 @@ def _vendor(value: str) -> str:
     return "vendor-token"
 
 
-def _assignment(line: str) -> tuple[str, str, str | None] | None:
-    """Key, value, and the quote a value opens without closing on this line."""
+def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
+    """Key, value, the quote a value opens without closing on this line, and whether an
+    unquoted value ends in the backslash that continues it on the next line."""
     body = line.strip()
     if not body or body.startswith("#"):
         return None
@@ -90,6 +94,7 @@ def _assignment(line: str) -> tuple[str, str, str | None] | None:
     key = key.strip()
     value = value.strip()
     opened = None
+    continued = False
     if value.startswith(('"', "'", "`")):
         quote = value[0]
         end = _quote_end(value, quote, 1)
@@ -99,9 +104,18 @@ def _assignment(line: str) -> tuple[str, str, str | None] | None:
             value = value[1:end]
     else:
         value = re.split(r"(?<=\s)#", value, maxsplit=1)[0].rstrip()
-    if not _KEY.fullmatch(key) or TOKEN_SHAPE.search(key):
-        key = "a key name"
-    return key, value, opened
+        continued = value.endswith("\\")
+    # "=" alone after the name is the padding that ends an encoded value.
+    padding = bool(value) and not value.strip("=")
+    if not _KEY.fullmatch(key) or TOKEN_SHAPE.search(key) or padding:
+        key = _WITHHELD_KEY
+    return key, value, opened, continued
+
+
+def _not_dotenv(line: str) -> bool:
+    """A line that is neither blank, a comment nor an assignment."""
+    body = line.strip()
+    return bool(body) and not body.startswith("#")
 
 
 def _quote_end(text: str, quote: str, start: int = 0) -> int | None:
@@ -281,7 +295,7 @@ class _EnvFinding:
     def assessment(self, path: str, known: KnownValues) -> RiskAssessment:
         subject = "a vendor token shape"
         if self.key is not None:
-            subject = declared_server_name(self.key, known) or "a key name"
+            subject = declared_server_name(self.key, known) or _WITHHELD_KEY
         return RiskAssessment(
             severity=RiskSeverity.HIGH,
             category="credential_exposure",
@@ -299,27 +313,48 @@ def _line_findings(
 ) -> list[_EnvFinding] | None:
     path_allowed = credential_path_suppressed(rel_path)
     found: list[_EnvFinding] = []
+    # Set when a value may continue onto lines this reader takes for assignments. Their
+    # text before "=" is then value text, so no key name from the file is exported.
+    spans_lines = False
+    # Set at the first quote that closes mid-line. Later quoted values are then read on
+    # their own line, which keeps the reading linear in the number of lines.
+    line_by_line = False
     index = 0
     while index < len(lines):
         line_no = index + 1
         parsed = _assignment(lines[index])
         index += 1
         if parsed is None:
+            spans_lines = spans_lines or _not_dotenv(lines[index - 1])
             continue
-        key, value, quote = parsed
-        if quote is not None:
+        key, value, quote, continued = parsed
+        if quote is not None and not line_by_line:
             # dotenv reads a quoted value to its closing quote. The lines it spans are
             # value text: read as assignments, their text before "=" became the key.
+            first = index
             parts = [value[1:]]
-            while index < len(lines) and (end := _quote_end(lines[index], quote)) is None:
+            end = None
+            while index < len(lines):
+                end = _quote_end(lines[index], quote)
+                if end is not None:
+                    break
                 parts.append(lines[index])
                 index += 1
-            if index == len(lines):
+            if end is None:
                 failures.append("env file has an unterminated quoted value; not collected")
                 return None
-            parts.append(lines[index][:end])
-            index += 1
-            value = "\n".join(parts)
+            rest = lines[index][end + 1 :].strip()
+            if rest and not rest.startswith("#"):
+                # Loaders disagree on a quote that closes mid-line: some end the value on
+                # its first line. Read the spanned lines as assignments too, so that a
+                # credential after the quote is still reported.
+                spans_lines = line_by_line = True
+                index = first
+            else:
+                parts.append(lines[index][:end])
+                index += 1
+                value = "\n".join(parts)
+        spans_lines = spans_lines or continued
         known.add(value)
         if path_allowed:
             continue
@@ -343,4 +378,9 @@ def _line_findings(
         if len(found) > MAX_LITERALS:
             failures.append(f"more than {MAX_LITERALS} env credentials; not collected")
             return None
+    if spans_lines:
+        return [
+            finding if finding.key is None else replace(finding, key=_WITHHELD_KEY)
+            for finding in found
+        ]
     return found
