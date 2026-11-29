@@ -4105,3 +4105,212 @@ def test_a_store_under_an_escaped_key_leaves_the_handler_classified(
 ) -> None:
     tool, gaps = _ts_scan(tmp_path, handler, _PG)
     assert not gaps and _caps(tool) == expected and _raw(tool) is raw, (handler, gaps)
+
+
+def test_python_scopes_resolve_caps_target_chain_length_and_memory(tmp_path: Path) -> None:
+    import tracemalloc
+
+    imports = "\n".join(f"import m{i} as x0" for i in range(32))
+    chains = "\n".join(f"x{i} = x{i - 1}" + ".aaaaaaaaaa" * 14 for i in range(1, 250))
+    code = (
+        "from mcp.server.fastmcp import FastMCP\n"
+        "mcp = FastMCP('demo')\n"
+        f"{imports}\n"
+        f"{chains}\n"
+        "@mcp.tool()\n"
+        "def run():\n"
+        "    return 1\n"
+    )
+    (tmp_path / "app.py").write_text(code, encoding="utf-8")
+    tracemalloc.start()
+    try:
+        res = MCPScanner().scan(tmp_path)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert not res.scan_failures
+    # Previously peaked at >150 MB at n=250 (1.5 GB at n=800); bounded chain stays small.
+    assert peak < 25 * 1024 * 1024, f"excessive peak memory: {peak}"
+
+
+def test_ts_template_literals_global_rebindings_unwrapped_and_es2022_imports(
+    tmp_path: Path,
+) -> None:
+    # 1. Substitution-free template literals for require, import, and process.env
+    for idx, (body, expected) in enumerate(
+        [
+            ("(c: string) => require(`child_process`).execSync(c)", {E.EXECUTE}),
+            (
+                "async (c: string) => { const cp = await import(`child_process`); return cp.execSync(c); }",
+                {E.EXECUTE},
+            ),
+            ("() => process.env[`API_TOKEN`]", {E.CREDENTIALS}),
+            ("() => process[`env`].API_TOKEN", {E.CREDENTIALS}),
+            ("() => globalThis[`process`][`env`][`API_TOKEN`]", {E.CREDENTIALS}),
+        ]
+    ):
+        tool, gaps = _ts_scan(tmp_path / f"tpl_{idx}", body)
+        assert not gaps, (idx, gaps)
+        assert _caps(tool) == expected, (idx, _caps(tool))
+
+    # Escaped template literals fail closed as coverage gaps
+    for idx, body in enumerate(
+        [
+            r"(c: string) => require(`child\x5fprocess`).execSync(c)",
+            r"async (c: string) => { const cp = await import(`child\x5fprocess`); return cp.execSync(c); }",
+            r"() => process.env[`API_\x54OKEN`]",
+        ]
+    ):
+        tool, gaps = _ts_scan(tmp_path / f"tpl_esc_{idx}", body)
+        assert gaps, (idx, _caps(tool))
+
+    # 2. Global re-bindings preserve global semantics; shadowed globalThis stays clean
+    for idx, (header, body, expected) in enumerate(
+        [
+            ("", "(c: string) => { const eval = globalThis.eval; return eval(c); }", {E.EXECUTE}),
+            (
+                "const fetch = globalThis.fetch;\n",
+                '(u: string) => fetch(u, { method: "POST" })',
+                {E.NETWORK, E.WRITE},
+            ),
+            (
+                "const process = globalThis.process;\n",
+                "() => process.env.API_TOKEN",
+                {E.CREDENTIALS},
+            ),
+            ("const { eval } = globalThis;\n", "(c: string) => eval(c)", {E.EXECUTE}),
+            (
+                "const globalThis = { eval: (x: string) => x };\n",
+                "(c: string) => globalThis.eval(c)",
+                set(),
+            ),
+        ]
+    ):
+        tool, gaps = _ts_scan(tmp_path / f"glob_{idx}", body, header)
+        assert not gaps, (idx, gaps)
+        assert _caps(tool) == expected, (idx, _caps(tool))
+
+    # 3. ES2022 quoted imports, unwrapped as const / as any, computed literal keys
+    tool_es, gaps_es = _ts_scan(
+        tmp_path / "es2022",
+        "(c: string) => run(c)",
+        'import { "execSync" as run } from "child_process";\n',
+    )
+    assert not gaps_es and _caps(tool_es) == {E.EXECUTE}
+
+    tool_const, gaps_const = _ts_scan(
+        tmp_path / "as_const",
+        '(u: string) => fetch(u, { method: "POST" as const })',
+    )
+    assert not gaps_const and _caps(tool_const) == {E.NETWORK, E.WRITE}
+
+    tool_comp, gaps_comp = _ts_scan(
+        tmp_path / "computed_keys",
+        '() => { const { ["execSync"]: run } = cp; const { ["API_TOKEN"]: k } = process.env as any; return run(k); }',
+        'import * as cp from "child_process";\n',
+    )
+    assert not gaps_comp and _caps(tool_comp) == {E.EXECUTE, E.CREDENTIALS}
+
+    # 4. Unwrapped handler via `as any` / parentheses / satisfies
+    wrap_dir = tmp_path / "wrapped_handler"
+    (wrap_dir / "src").mkdir(parents=True)
+    (wrap_dir / "src" / "server.ts").write_text(
+        'import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";\n'
+        'import { execSync } from "child_process";\n'
+        'const server = new McpServer({ name: "demo", version: "1.0.0" });\n'
+        'server.tool("t", {}, ((c: string) => execSync(c)) as any);\n',
+        encoding="utf-8",
+    )
+    res_wrap = MCPScanner().scan(wrap_dir)
+    tools_wrap = [c for c in res_wrap.components if isinstance(c, ToolComponent)]
+    assert len(tools_wrap) == 1 and E.EXECUTE in _caps(tools_wrap[0])
+
+    # 5. TS _bind caps per-name bucket at _MAX_TARGETS + 1
+    bucket_names: tool_capabilities._Names = {}
+    for i in range(100):
+        tool_capabilities._bind(bucket_names, "x", (f"m{i}", ""))
+    assert len(bucket_names["x"]) == tool_capabilities._MAX_TARGETS + 1
+
+
+# ---- Gaps an independent check of f7dfad93 found ------------------------------------------
+
+_CP_IMPORT = 'import * as cp from "child_process";\n'
+
+
+@pytest.mark.parametrize(
+    ("header", "handler", "expected"),
+    [
+        ("", "(c) => { const g = globalThis; return new g.Function(c)(); }", {E.EXECUTE}),
+        ("", "(c) => { const F = globalThis.Function; return new F(c)(); }", {E.EXECUTE}),
+        ("", "(c) => { const g = globalThis; return new g.Other(c); }", set()),
+        ("", "(c) => new (pick())(c)", set()),
+        ("", "(0, (c) => require('child_process').execSync(c))", {E.EXECUTE}),
+        # A key whose escapes spell only a control character names nothing, so it is no gap.
+        (
+            _CP_IMPORT + "const SEPS = {}; const s1 = SEPS['\\n'];\n",
+            "(c) => cp.execSync(c)",
+            {E.EXECUTE},
+        ),
+        ("", r"() => { process.env['\n'] = '1'; return process.env.API_TOKEN; }", {E.CREDENTIALS}),
+        (
+            _CP_IMPORT,
+            r"(c) => { const m = {}; m['\n'] = 1; m[`\t`] = 2; return cp.execSync(c); }",
+            {E.EXECUTE},
+        ),
+    ],
+)
+def test_f7dfad93_gaps_are_classified(
+    tmp_path: Path, header: str, handler: str, expected: set[CapabilityClass]
+) -> None:
+    tool, gaps = _ts_scan(tmp_path, handler, header)
+    assert _caps(tool) == expected and not gaps, (handler, gaps)
+
+
+@pytest.mark.parametrize(
+    ("header", "handler"),
+    [
+        # An escape that can spell a name character still fails closed.
+        ("", r"(c) => require('child\x5fprocess').execSync(c)"),
+        ("", r"() => process.env['\x0a' + 'API_TOKEN'] && process.env['API_\x54OKEN']"),
+        ("", "() => process.env['API_\\\nTOKEN']"),
+        ("", r"() => process.env['API_TOKEN\n\x41']"),
+        # Past the binding bound a read is too many, never a truncated list.
+        (
+            "let p;\n" + "".join(f"p = require('m{i}');\n" for i in range(40)),
+            "() => p.env.API_TOKEN",
+        ),
+    ],
+)
+def test_f7dfad93_ambiguous_reads_stay_gaps(tmp_path: Path, header: str, handler: str) -> None:
+    if "require('m0')" in header:
+        header += "p = require('process');\n"
+    tool, gaps = _ts_scan(tmp_path, handler, header)
+    assert tool.capabilities is None and len(gaps) == 1, (handler, gaps)
+
+
+def test_f7dfad93_module_level_control_escape_keeps_scan_check_passing(tmp_path: Path) -> None:
+    path = tmp_path / "src" / "server.ts"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        IMPORT
+        + "const SEPS = {}; const sep = SEPS['\\n'];\n"
+        + SERVER
+        + 'server.tool("t", {}, async () => sep);\n'
+    )
+    scanned = CliRunner().invoke(main, ["scan", "--no-project-policy", str(tmp_path), "--check"])
+    assert scanned.exit_code == 0, scanned.output
+
+
+@pytest.mark.parametrize(
+    ("name", "secret"),
+    [
+        ("NUM_TOKENS_SECRET", True),
+        ("MAX_TOKENS_API_KEY", True),
+        ("MAX_TOKENS", False),
+        ("MAX_TOKENS_TO_SAMPLE", False),
+        ("MAX_OUTPUT_TOKENS", False),
+        ("TOKENS", True),
+    ],
+)
+def test_f7dfad93_a_token_count_clears_no_secret_named_after_it(name: str, secret: bool) -> None:
+    assert tool_capabilities._secret_name(name) is secret
