@@ -245,7 +245,17 @@ def _bind_project_credential_policy(
         )
     if root is not None and not ignore_project:
         proposed, error = load_credential_allowlist(root, exclude_paths=policy.scan.exclude_paths)
-        if proposed.allow:
+        if operator_allowlist is not None and error is not None:
+            # The operator's list replaces the checkout's, so a defect in the checkout's
+            # cannot change a finding and is not a collection failure of this run.
+            echo_line(
+                "WARNING: the operator credential allowlist replaces a defective checkout list (",
+                error,
+                ").",
+                err=True,
+            )
+            error = None
+        elif proposed.allow:
             if operator_allowlist is not None:
                 echo_line(
                     "WARNING: the operator credential allowlist replaces checkout credential "

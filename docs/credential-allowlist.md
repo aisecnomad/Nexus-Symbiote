@@ -13,7 +13,7 @@ Suppression is a file at the scan root, not a key in `.nexus-symbiote.yaml` (tha
 
 A checkout can request credential suppressions. Pass `--accept-project-policy` to apply a reviewed allowlist to `scan`, `validate --project`, and `risk --project`. An operator policy withholds checkout credential suppressions. The MCP collector still redacts recognized literals from output, including reviewed samples.
 
-A missing file suppresses nothing. A case variant of either filename, both names at once, a file over 64 KiB, undecodable bytes, or a document that is not the mapping below suppresses nothing and is a collection failure. `--no-project-policy` does not load the file.
+A missing file suppresses nothing. A case variant of either filename, both names at once, a file over 64 KiB, undecodable bytes, or a document that is not the mapping below suppresses nothing and is a collection failure. When an [operator's list](#an-operators-list) replaces the file, such a defect is a warning instead, since the file is not applied. `--no-project-policy` does not load the file.
 
 ## An operator's list
 

@@ -377,6 +377,54 @@ def test_an_operator_list_replaces_the_checkout_list(tmp_path: Path) -> None:
     assert weakened[-1] == 'operator credential allowlist entry 1 (path "docs/examples/**"): unused'
 
 
+@pytest.mark.parametrize(
+    "files,defect",
+    [
+        ({".nexus-symbiote-credential-allowlist.yaml": "allow: [\n"}, "not a valid allowlist"),
+        ({".NEXUS-SYMBIOTE-CREDENTIAL-ALLOWLIST.YAML": "allow: []\n"}, "unexpected filename case"),
+        (
+            {
+                ".nexus-symbiote-credential-allowlist.yaml": "allow: []\n",
+                ".nexus-symbiote-credential-allowlist.yml": "allow: []\n",
+            },
+            "both .yaml and .yml",
+        ),
+    ],
+)
+def test_a_defective_checkout_list_is_not_a_failure_when_an_operator_list_replaces_it(
+    tmp_path: Path, files: dict[str, str], defect: str
+) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    for name, text in files.items():
+        (project / name).write_text(text, encoding="utf-8")
+    out = tmp_path / "inventory.json"
+    runner = CliRunner()
+
+    alone = runner.invoke(main, ["scan", str(project), "--report-only", "-o", str(out)])
+    assert alone.exit_code == 0, alone.output
+    failures = AIBOM.load(out).metadata.completeness.scan_failures
+    assert any(failure.startswith("credential allowlist:") for failure in failures)
+
+    listed = ["--credential-allowlist", str(reviewed)]
+    scan = runner.invoke(main, ["scan", str(project), "--report-only", "-o", str(out), *listed])
+    assert scan.exit_code == 0, scan.output
+    failures = AIBOM.load(out).metadata.completeness.scan_failures
+    assert not any(failure.startswith("credential allowlist:") for failure in failures)
+    assert _credential_findings(out) == 0
+    assert "replaces a defective checkout list" in scan.stderr
+    assert defect in scan.stderr
+
+    gate = ["--project", str(project), *listed]
+    validate = runner.invoke(main, ["validate", str(out), *gate])
+    assert validate.exit_code == 0, validate.output
+    risk = runner.invoke(main, ["risk", str(out), *gate, "--fail-on-severity", "high"])
+    assert risk.exit_code == 0, risk.output
+
+
 def _inside_the_project(project: Path, reviewed: Path) -> Path:
     inside = project / "allow.yaml"
     inside.write_text(reviewed.read_text(encoding="utf-8"), encoding="utf-8")
