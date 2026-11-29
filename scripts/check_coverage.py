@@ -101,6 +101,8 @@ MODULE_FLOORS: dict[str, tuple[int, int | None]] = {
     "nexus_symbiote/scanners/mcp_credentials.py": (78, 66),
     "nexus_symbiote/vex_decisions.py": (85, 72),
     "nexus_symbiote/runtime_receipts.py": (92, 85),
+    "nexus_symbiote/security_graph.py": (92, 85),
+    "nexus_symbiote/security_graph_cli.py": (92, 85),
     "nexus_symbiote/runtime_bom_drift.py": (95, 90),
 }
 COUNTS = (
