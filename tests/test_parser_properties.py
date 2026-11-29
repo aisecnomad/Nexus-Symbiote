@@ -869,6 +869,12 @@ client.chat.completions.create(model="{model}", messages=[])
 client.chat.completions.create(model="openai/{model}", messages=[])
 client.chat.completions.create(model=os.getenv("{variable}", "{default}"), messages=[])
 client.chat.completions.create(model=os.environ["{variable}"], messages=[])
+NAME = "{model}"
+client.chat.completions.create(model=NAME, messages=[])
+client.chat.completions.create(model=f"{{NAME}}-mini", messages=[])
+client.chat.completions.create(model=NAME.upper(), messages=[])
+client.chat.completions.create(**{{"model": NAME}})
+client.chat.completions.create(model=os.environ.get("{variable}") or NAME, messages=[])
 """
     _, exported = _scan_source({"app/bot.py": source.encode()})
     assert planted not in exported
@@ -936,6 +942,17 @@ def _nested_spreads(size: int) -> str:
     return "d = dict(model='gpt-4o')\ng = " + "lambda: " * size + "(" + spreads + ")\n"
 
 
+def _shared_options(size: int) -> str:
+    # Each call given one dict as options asks whether every call it is given to is an SDK's.
+    return "k = {}\n" + "OpenAI(model_kwargs=k)\n" * size
+
+
+def _spread_nested(size: int) -> str:
+    # Each call a dict is spread into walks the options nested in it.
+    inner = ", ".join(f'"k{index}": 1' for index in range(size))
+    return f"k = {{'x': {{{inner}}}}}\n" + "OpenAI(**k)\n" * size
+
+
 @pytest.mark.no_cover
 @pytest.mark.parametrize(
     "shape",
@@ -948,6 +965,8 @@ def _nested_spreads(size: int) -> str:
         _nested_owners,
         _cut_augmented,
         _nested_spreads,
+        _shared_options,
+        _spread_nested,
     ],
     ids=[
         "rebinds",
@@ -958,6 +977,8 @@ def _nested_spreads(size: int) -> str:
         "nested-owners",
         "cut-augmented",
         "nested-spreads",
+        "shared-options",
+        "spread-nested",
     ],
 )
 def test_reading_python_source_is_linear_in_its_size(tmp_path, shape):
