@@ -46,7 +46,6 @@ from nexus_symbiote.sbom_import import (
     _display_purl,
     _extract_cdx_entries,
     _is_ai_package_name,
-    _is_sha256_alg,
     _norm_pkg,
     _repository_identity,
     _satisfies_nested_requirement,
@@ -69,7 +68,6 @@ MAX_DRIFT_ITEMS = 5_000
 MAX_TEXT_FIELD = 512
 
 _SUPPORTED_CDX_VERSIONS = frozenset({"1.4", "1.5", "1.6", "1.7"})
-_SHA256_DIGEST_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$", re.ASCII)
 _MUTABLE_IMAGE_TAGS = frozenset({"latest", "main", "master", "dev", "nightly", "edge", "canary"})
 _NON_PROVENANCE_QUALIFIERS = frozenset({"arch", "file_name", "tag"})
 _ORIGIN_ONLY_COLLECTION_MODES = frozenset(
@@ -95,13 +93,29 @@ def _clean(value: object, *, limit: int = MAX_TEXT_FIELD) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def _normalize_sha256(value: object) -> str | None:
-    if not isinstance(value, str):
+_SHA2_HEX_LENGTHS = {"sha256": 64, "sha384": 96, "sha512": 128}
+
+
+def _tagged_digest(alg: object, value: object) -> str | None:
+    """``alg:hex`` for a SHA-2 digest; None for an algorithm this check does not compare."""
+    name = str(alg).strip().lower().replace("-", "")
+    if name not in _SHA2_HEX_LENGTHS:
         return None
-    match = _SHA256_DIGEST_RE.fullmatch(value.strip())
-    if match is None:
-        return None
-    return f"sha256:{match.group(1).lower()}"
+    hex_value = str(value).strip().lower().removeprefix(f"{name}:")
+    if not re.fullmatch(rf"[0-9a-f]{{{_SHA2_HEX_LENGTHS[name]}}}", hex_value):
+        raise RuntimeBOMInputError(f"Component has an invalid {name.upper()} digest.")
+    return f"{name}:{hex_value}"
+
+
+def _digest_set(pairs: Any) -> frozenset[str]:
+    found = frozenset(d for alg, value in pairs if (d := _tagged_digest(alg, value)))
+    if len(found) > len(_algorithms(found)):
+        raise RuntimeBOMInputError("Component digests for one algorithm disagree.")
+    return found
+
+
+def _algorithms(digests: frozenset[str]) -> set[str]:
+    return {digest.partition(":")[0] for digest in digests}
 
 
 def _normalize_endpoint(raw_url: str, *, origin_only: bool = False) -> str | None:
@@ -445,6 +459,7 @@ class _RuntimeObservation:
     cluster_context: dict[str, str]
     repository: str | None = None
     bare_key: str = ""
+    digests: frozenset[str] = frozenset()
 
     def to_dict(self) -> dict[str, Any]:
         safe_purl = _display_purl(self.purl) if self.purl else None
@@ -467,6 +482,8 @@ class _RuntimeObservation:
             payload["endpoints"] = [_clean(ep) for ep in self.endpoints]
         if self.mutable_reason:
             payload["mutable_tag_reason"] = _clean(self.mutable_reason)
+        if self.digests - {self.sha256}:
+            payload["digests"] = sorted(self.digests)
         if self.cluster_context:
             payload["cluster_context"] = dict(self.cluster_context)
         return payload
@@ -578,7 +595,7 @@ def _collect_observations(
             name = str(entry["name"]).strip()
             version = entry.get("version")
             purl = entry.get("purl")
-            sha256 = _normalize_sha256(entry.get("sha256"))
+            hash_pairs = [(h["alg"], h["content"]) for h in raw_entry.get("hashes") or ()]
 
             is_container = raw_type == "container" or (
                 isinstance(purl, str) and purl.lower().startswith(("pkg:oci/", "pkg:docker/"))
@@ -609,10 +626,8 @@ def _collect_observations(
                 reference = parse_image_reference(name)
                 if not version and reference:
                     version = reference.tag
-                pin = _normalize_sha256(_image_pin(name, version, purl))
-                if sha256 and pin and sha256 != pin:
-                    raise RuntimeBOMInputError("Container hash and reference digest disagree.")
-                sha256 = sha256 or pin
+                if pin := _image_pin(name, version, purl):
+                    hash_pairs.append((pin.partition(":")[0], pin))
             elif raw_type in {"library", "framework", "application"}:
                 ecosystem, package_name = _package_identity(name, purl)
                 package = _parse_purl(purl)
@@ -641,6 +656,8 @@ def _collect_observations(
                 stats["non_ai_packages_ignored"] += 1
                 continue
 
+            digests = _digest_set(hash_pairs)
+            sha256 = next((d for d in digests if d.startswith("sha256:")), None)
             context = {**doc_ctx, **_extract_k8s_properties(raw_entry)}
             endpoints = set()
             for ep in raw_entry.get("endpoints") or []:
@@ -660,7 +677,7 @@ def _collect_observations(
                 name,
                 purl or "",
                 repository or "",
-                sha256 or "",
+                tuple(sorted(digests)),
                 provider,
                 supplier,
                 bare_key,
@@ -689,6 +706,7 @@ def _collect_observations(
                     cluster_context=context,
                     repository=repository,
                     bare_key=bare_key,
+                    digests=digests,
                 )
             acc_map[map_key].source_files.add(file_label)
 
@@ -721,7 +739,7 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
     package_names: set[str] = set()
     digests: dict[int, frozenset[str]] = {}
     for comp in bom.components:
-        digest = _static_sha256(comp)
+        digest = _static_digests(comp)
         if digest:
             digests[id(comp)] = digest
         if isinstance(comp, ModelComponent):
@@ -754,15 +772,9 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
                 images.setdefault(_image_key(comp.name, comp.version, comp.package_url), []).append(
                     comp
                 )
-                norm_static_pin = _normalize_sha256(
-                    _image_pin(comp.name, comp.version, comp.package_url)
-                )
-                if digest and norm_static_pin and norm_static_pin not in digest:
-                    raise RuntimeBOMInputError(
-                        "Static container hash and reference digest disagree."
-                    )
-                if norm_static_pin and not digest:
-                    digests[id(comp)] = frozenset({norm_static_pin})
+                if static_pin := _image_pin(comp.name, comp.version, comp.package_url):
+                    pin_pair = (static_pin.partition(":")[0], static_pin)
+                    digests[id(comp)] = _digest_set([*(d.split(":") for d in digest), pin_pair])
             else:
                 label = _clean(comp.bom_ref, limit=128)
                 # import-sbom records "foreign-sbom" for ecosystems it does not model.
@@ -799,18 +811,16 @@ def _index_static_bom(bom: AIBOM) -> _StaticCatalog:
     )
 
 
-def _static_sha256(comp: Any) -> frozenset[str]:
-    """The SHA-256 digests a declaration admits: its one pin, or pip's any-of --hash set."""
+def _static_digests(comp: Any) -> frozenset[str]:
+    """SHA-2 digests a declaration admits: one per algorithm, or pip's any-of --hash set."""
     hashes, props = getattr(comp, "hashes", {}), getattr(comp, "properties", {})
-    pins = [d for alg, d in hashes.items() if _is_sha256_alg(str(alg))]
-    pins += [props["declared_sha256"]] if "declared_sha256" in props else []
-    if any(_normalize_sha256(digest) is None for digest in pins):
-        raise RuntimeBOMInputError("Static component has an invalid SHA-256 digest.")
-    requirement = [str(h).rpartition(" ")[2] for h in props.get("requirement_hashes") or ()]
-    digests = frozenset(d for h in pins or requirement if (d := _normalize_sha256(h)))
-    if pins and len(digests) > 1:
-        raise RuntimeBOMInputError("Static component has conflicting SHA-256 digests.")
-    return digests
+    pins = list(hashes.items())
+    if "declared_sha256" in props:
+        pins.append(("sha256", props["declared_sha256"]))
+    if exact := _digest_set(pins):
+        return exact
+    requirement = (str(h).rpartition(" ")[2] for h in props.get("requirement_hashes") or ())
+    return frozenset(d for h in requirement if (d := _tagged_digest(h.partition(":")[0], h)))
 
 
 def collect(
@@ -863,8 +873,7 @@ def collect(
 
     observed_digests: dict[_DigestKey, set[str]] = {}
     for obs in observations:
-        if obs.sha256:
-            observed_digests.setdefault(digest_key(obs), set()).add(obs.sha256)
+        observed_digests.setdefault(digest_key(obs), set()).update(obs.digests)
 
     for obs in observations:
         static_matches: list[Any] = []
@@ -926,7 +935,11 @@ def collect(
             if isinstance(comp, RegistryEntryComponent):
                 package = _parse_purl(comp.package_url)
                 version = (package.version if package else None) or _clean_exact_spec(version)
-            digest = catalog.digests.get(id(comp))
+            digest = catalog.digests.get(id(comp), frozenset())
+            # Every algorithm both sides name must agree; pip's any-of set admits any
+            # listed value. A shared algorithm without a shared value means other bytes.
+            shared = _algorithms(obs.digests) & _algorithms(digest)
+            verified = bool(shared) and shared <= _algorithms(obs.digests & digest)
             different_pin = False
             observed_version = obs.version
             if obs.kind == "container":
@@ -942,7 +955,7 @@ def collect(
             if version:
                 static_versions.add(version)
                 # Bytes that match a declared SHA-256 verify an unreported version.
-                if not observed_version and obs.sha256 not in (digest or ()):
+                if not observed_version and not verified:
                     candidate_reasons.append("version_unverified")
                 elif observed_version and version != observed_version:
                     # Only the declaration may be a range; the runtime reports one version.
@@ -956,7 +969,7 @@ def collect(
                         candidate_reasons.append("version_unverified")
                     elif not satisfied:
                         candidate_reasons.append("version_mismatch")
-            if different_pin or (digest and obs.sha256 and obs.sha256 not in digest):
+            if different_pin or (shared and not verified):
                 candidate_reasons.append("digest_mismatch")
             if obs.kind == "service":
                 if comp.endpoint_url and comp.endpoint_url.strip() == "[redacted]":
@@ -995,11 +1008,14 @@ def collect(
         if (
             matching
             and not obs.mutable_reason
-            and obs.sha256 is None
-            and all(id(c) in catalog.digests for c in matching)
+            and all(
+                id(c) in catalog.digests and not obs.digests & catalog.digests[id(c)]
+                for c in matching
+            )
         ):
             drift_reasons.append("digest_unverified")
-        if len(observed_digests.get(digest_key(obs), ())) > 1:
+        reported = frozenset(observed_digests.get(digest_key(obs), ()))
+        if len(reported) > len(_algorithms(reported)):
             drift_reasons.append("conflicting_reported_digests")
         refs = sorted({c.bom_ref for c in (matching or deduped_matches)})
         seen_static_refs.update(refs)
@@ -1045,7 +1061,7 @@ def collect(
         reasons.append(f"{len(undeclared)} undeclared runtime component(s) or service(s)")
     swapped = sum("digest_mismatch" in item["drift_reasons"] for item in drifted)
     if fail_on == "undeclared" and swapped:
-        reasons.append(f"{swapped} runtime item(s) whose SHA-256 contradicts the declaration")
+        reasons.append(f"{swapped} runtime item(s) whose digest contradicts the declaration")
     if fail_on == "drift" and drifted:
         reasons.append(
             f"{len(drifted)} runtime version, digest, or endpoint drift or unverified item(s)"
@@ -1154,6 +1170,7 @@ def sarif_document(document: Mapping[str, Any], anchor: str) -> dict[str, Any]:
                 "ver": item.get("version"),
                 "purl": item.get("purl"),
                 "sha256": item.get("sha256"),
+                "digests": item.get("digests"),
                 "endpoints": item.get("endpoints"),
                 "context": item.get("cluster_context"),
             }

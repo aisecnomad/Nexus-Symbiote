@@ -276,8 +276,8 @@ def _drift_summary(document: Mapping[str, Any]) -> None:
     default="undeclared",
     show_default=True,
     help=(
-        "undeclared: fail on undeclared runtime items, SHA-256 mismatches or empty BOMs; "
-        "drift: also fail on version, SHA-256 digest or endpoint drift, unverified versions "
+        "undeclared: fail on undeclared runtime items, digest mismatches or empty BOMs; "
+        "drift: also fail on version, digest or endpoint drift, unverified versions "
         "or digests, or mutable tags; "
         "none: report only."
     ),

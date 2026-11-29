@@ -424,7 +424,9 @@ def test_mutability_helpers_endpoint_defaults_and_edge_branches(tmp_path, monkey
     from nexus_symbiote import runtime_bom_drift as mod
 
     assert mod._clean("x" * 700, limit=16).endswith("...")
-    assert mod._normalize_sha256("not-a-hash") is None
+    assert mod._tagged_digest("MD5", "not-a-hash") is None
+    with pytest.raises(RuntimeBOMInputError, match="invalid SHA256 digest"):
+        mod._tagged_digest("SHA-256", "not-a-hash")
     assert mod._normalize_endpoint("") is None
     assert (
         mod._normalize_endpoint("http://svc.cluster.local/api") == "http://svc.cluster.local:80/api"
@@ -438,12 +440,9 @@ def test_mutability_helpers_endpoint_defaults_and_edge_branches(tmp_path, monkey
         mod._check_container_mutability("img:nightly", None, None)
         == "mutable container tag ':nightly'"
     )
-    assert (
-        mod._static_sha256(
-            RegistryEntryComponent(bom_ref="r:1", name="x", hashes={"sha512": _SHA_A * 2})
-        )
-        == frozenset()
-    )
+    assert mod._static_digests(
+        RegistryEntryComponent(bom_ref="r:1", name="x", hashes={"sha512": _SHA_A * 2})
+    ) == frozenset({f"sha512:{_SHA_A * 2}"})
 
     # Distinct snapshots retain their own digests and endpoints.
     inv = _write_static_bom(tmp_path)
