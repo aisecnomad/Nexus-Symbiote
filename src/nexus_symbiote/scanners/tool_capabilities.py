@@ -1994,6 +1994,20 @@ def _ts_call(
         _sql_record(rank, seen)
 
 
+def _ts_is_global_string(callee: Node | None, bindings: _View) -> bool:
+    """Whether ``callee`` resolves to the global ``String`` constructor."""
+    chain = _ts_chain(callee)
+    if not chain:
+        return False
+    if chain == ["String"]:
+        return bindings.is_global("String")
+    if chain[0] in _TS_GLOBALS and bindings.is_global(chain[0]):
+        while len(chain) > 1 and chain[0] in _TS_GLOBALS:
+            chain = chain[1:]
+        return chain == ["String"]
+    return False
+
+
 def _ts_statement(
     node: Node, tainted: set[str], bindings: _View, *, bound: bool = False
 ) -> tuple[bool, int]:
@@ -2051,12 +2065,7 @@ def _ts_statement(
             )
             if arguments is not None and arguments.type == "template_string":
                 runs[-1].append(_ts_literal_text(arguments) or "")
-            elif (
-                callee is not None
-                and callee.type == "identifier"
-                and _ts_text(callee) == "String"
-                and bindings.is_global("String")
-            ):
+            elif _ts_is_global_string(callee, bindings):
                 if arguments is not None:
                     pending.extend(arguments.named_children[:1])
             elif callee is not None and callee.type == "member_expression":

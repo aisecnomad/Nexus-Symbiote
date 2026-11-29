@@ -2840,3 +2840,30 @@ def test_global_object_call_bypasses_local_shadowing_unless_global_itself_is_bou
     tmp_path: Path, header: str, handler: str, expected: set[CapabilityClass]
 ) -> None:
     assert _caps(_ts(tmp_path, handler, header + ("\n" if header else ""))) == expected
+
+
+@pytest.mark.parametrize(
+    ("header", "handler", "raw"),
+    [
+        ("", "(text: string) => db.query(globalThis.String(text))", True),
+        ("", "(String, text: string) => db.query(globalThis.String(text))", True),
+        ("", "(text: string) => db.query(window.self.String(text))", True),
+        ("", "(text: string) => db.query(globalThis['String'](text))", True),
+        ("", "(globalThis, text: string) => db.query(globalThis.String(text))", True),
+        (
+            "const globalThis = { String: (_: string) => 'SELECT 1' };",
+            "(text: string) => db.query(globalThis.String(text))",
+            False,
+        ),
+        (
+            "",
+            "(text: string) => { const globalThis = { String: (_: string) => 'SELECT 1' }; return db.query(globalThis.String(text)); }",
+            False,
+        ),
+    ],
+)
+def test_global_string_coercion_preserves_sql_taint_unless_global_is_bound(
+    tmp_path: Path, header: str, handler: str, raw: bool
+) -> None:
+    tool = _ts(tmp_path, handler, header + ("\n" if header else ""))
+    assert any("caller-supplied" in risk.detail for risk in tool.risks) is raw
