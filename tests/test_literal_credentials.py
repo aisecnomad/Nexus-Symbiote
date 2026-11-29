@@ -933,3 +933,26 @@ def test_an_operator_key_that_cannot_bind_is_a_failure_and_hides_no_finding(
     assert added == 1 and "value unbound" in server.risks[0].detail
     assert len(failures) == 1 and "NEXUS_SYMBIOTE_SOURCE_BINDING_KEY" in failures[0]
     assert "short" not in failures[0]
+
+
+def test_a_prefix_hidden_after_an_equals_sign_does_not_rescan_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote import literal_credentials as literals
+
+    calls = 0
+    original = literals._complete_candidate
+
+    def counted(candidate: str) -> bool:
+        nonlocal calls
+        calls += 1
+        return original(candidate)
+
+    monkeypatch.setattr(literals, "_complete_candidate", counted)
+    words = 2_000
+    (tmp_path / "notes.md").write_text(" ".join(["_=SK"] * words) + "\n", encoding="utf-8")
+    skill = PromptComponent(bom_ref="skill:notes", name="notes", source_path="notes.md")
+    assert apply_literal_credential_findings(AIBOM(components=[skill]), tmp_path) == 0
+    # Each hidden prefix tries only its own word, in the span and on its line. It used to
+    # append every later word up to the candidate bound, about 50 checks each.
+    assert calls <= 5 * words
