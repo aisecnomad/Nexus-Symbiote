@@ -1270,3 +1270,73 @@ def test_a_whole_jwt_glued_by_a_join_to_the_word_before_is_reported_whole(
 def test_a_form_feed_between_adjacent_python_literals_joins_them(tmp_path: Path) -> None:
     lines = [f'API_KEY = "{_GHP[:20]}"\f"{_GHP[20:]}"']
     assert _finding_lines(tmp_path, "settings.py", lines) == [1]
+
+
+_SPLIT = f"{_GHP[:20]} {_GHP[20:]}"
+_AKIA_SPLIT = "AKIA 2RTX 4512 QW9Z WXYZ"
+
+
+@pytest.mark.parametrize(
+    ("name", "lines", "line"),
+    [
+        # A template literal is a string like a quoted one.
+        ("src/client.ts", [f"const headers = {{ Authorization: `Bearer {_SPLIT}` }};"], 1),
+        ("src/aws.js", ["const auth = `${scheme} " + _SPLIT + "`;"], 1),
+        # A triple quote is one delimiter: a quote inside it does not end the string.
+        (
+            "client.py",
+            [
+                "def get_user():",
+                '    """Fetch the user.',
+                "",
+                f'        curl -H "Authorization: Bearer {_SPLIT}" https://api.github.com/user',
+                '    """',
+            ],
+            4,
+        ),
+        ("app.py", [f'SYSTEM = """You are "DeployBot". Send token {_SPLIT}."""'], 1),
+        # A multi-line ''' string is one value, so its body lines are read inside it.
+        ("app.py", ["MANIFEST = '''", "env:", f"  value: {_SPLIT}", "'''"], 3),
+        # An escaped quote is text, so it neither closes nor opens a string.
+        (
+            "deploy.sh",
+            [
+                "curl -sS \\",
+                '  -H "If-None-Match: \\"v1\\"" \\',
+                f'  -H "Authorization: Bearer {_SPLIT}" \\',
+                "  https://api.github.com/user",
+            ],
+            3,
+        ),
+        ("app.py", ['QUOTE, TOKEN = "\\"", ' + f'"{_SPLIT}"'], 1),
+        # Assignment forms other than NAME = and NAME:.
+        ("README.md", ["```yaml", "with:", "  aws-access-key-id: AKIA2RTX 4512QW9Z7HKP", "```"], 3),
+        ("README.md", ["```makefile", f"GITHUB_TOKEN := {_SPLIT}", "```"], 2),
+        ("README.md", ["```makefile", f"GITHUB_TOKEN ?= {_SPLIT}", "```"], 2),
+        ("Dockerfile", ["FROM python:3.12", f"ENV GITHUB_TOKEN {_SPLIT}"], 2),
+        (
+            "README.md",
+            ["```http", "GET /user HTTP/1.1", f"Authorization: Bearer {_SPLIT}", "```"],
+            3,
+        ),
+        # The final alphabetic group of an access key id closes its quoted value.
+        ("app.py", [f'AWS_ACCESS_KEY_ID = "{_AKIA_SPLIT}"'], 1),
+    ],
+)
+def test_a_split_token_in_a_string_or_assignment_form_is_recovered(
+    tmp_path: Path, name: str, lines: list[str], line: int
+) -> None:
+    assert _finding_lines(tmp_path, name, lines) == [line]
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("report.py", 'region_key_id = "ASIA 2021 2022 2023 YEAR"'),
+        ("notes.md", 'secret_id: "ASIA 3912 4410 5127 EAST"'),
+    ],
+)
+def test_only_an_access_key_id_closes_a_value_with_an_alphabetic_word(
+    tmp_path: Path, name: str, line: str
+) -> None:
+    assert _finding_lines(tmp_path, name, [line]) == []
