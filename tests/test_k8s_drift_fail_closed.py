@@ -258,6 +258,20 @@ def test_default_gate_fails_on_contradicting_sha256_and_names_ungated_drift(tmp_
     assert res.exit_code == 1
 
 
+def test_a_clean_snapshot_says_no_failing_drift(tmp_path):
+    # The passing summary only claims "no failing drift" when nothing drifted at all.
+    inv = _inventory(
+        tmp_path, ModelComponent(bom_ref="model:m1", name="m1", hashes={"SHA-256": _SHA_A})
+    )
+    same = _runtime(
+        tmp_path, components=[_model("m1", hashes=[{"alg": "SHA-256", "content": _SHA_A}])]
+    )
+    res = CliRunner().invoke(main, ["k8s-drift", str(inv), str(same)])
+    assert res.exit_code == 0, res.output
+    assert "Drift gate passed: no failing cluster BOM drift found in these inputs" in res.output
+    assert "not gated" not in res.output
+
+
 # Finding: SHA-256 pins from import-sbom and pip --hash were never compared.
 def test_requirement_hash_pins_gate_runtime_digest(tmp_path):
     project = tmp_path / "proj"
