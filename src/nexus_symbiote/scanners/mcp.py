@@ -60,7 +60,7 @@ from nexus_symbiote.core.models import (
     RiskAssessment,
     ToolComponent,
 )
-from nexus_symbiote.credential_allowlist import credential_suppressed
+from nexus_symbiote.credential_allowlist import credential_suppressed, staged_credential_usage
 from nexus_symbiote.scanners.base import (
     KnownValues,
     Scanner,
@@ -4007,45 +4007,50 @@ class MCPScanner(Scanner):
                 if problem is not None:
                     result.scan_failures.append(f"{dialect.path}: {problem}")
                     continue
-                try:
-                    mcp_comp, tool_comps = self._parse_server(
-                        server_name,
-                        server_config,
-                        dialect,
-                        key,
-                        result,
-                        file_secrets,
-                        server_hits.get(id(server_config)),
-                        file_names,
-                        launcher_unknown=read.unknown.get(server_name),
-                        root=files.root,
-                    )
-                except SourceBindingKeyError as exc:
-                    result.scan_failures.append(f"{dialect.path}: {exc}")
-                    continue
-                except (TypeError, ValueError, RecursionError):
-                    # The whole server record is dropped with its risk findings, so the
-                    # failure must say which server a reviewer no longer sees.
-                    shown = self._diagnostic_server_name(server_name, server_config, file_secrets)
-                    if (
-                        (known is not None and known.held_by(shown))
-                        or any(names.every.find(shown))
-                        or any(names.shaped.find(shown))
-                        or any(
-                            val and val in shown
-                            for _, _, _, fs, _ in collected
-                            for val in fs.values
+                # A dropped server adds no finding, so what the list matched in it is not counted.
+                with staged_credential_usage() as commit:
+                    try:
+                        mcp_comp, tool_comps = self._parse_server(
+                            server_name,
+                            server_config,
+                            dialect,
+                            key,
+                            result,
+                            file_secrets,
+                            server_hits.get(id(server_config)),
+                            file_names,
+                            launcher_unknown=read.unknown.get(server_name),
+                            root=files.root,
                         )
-                    ):
-                        shown = REDACTED
-                    result.scan_failures.append(
-                        f"{dialect.path}: invalid tool definition for server '{shown}'; "
-                        "the server and its risks are not inventoried"
-                    )
-                    continue
-                result.components.append(mcp_comp)
-                result.components.extend(tool_comps)
-                server_refs.append(mcp_comp.bom_ref)
+                    except SourceBindingKeyError as exc:
+                        result.scan_failures.append(f"{dialect.path}: {exc}")
+                        continue
+                    except (TypeError, ValueError, RecursionError):
+                        # The whole server record is dropped with its risk findings, so the
+                        # failure must say which server a reviewer no longer sees.
+                        shown = self._diagnostic_server_name(
+                            server_name, server_config, file_secrets
+                        )
+                        if (
+                            (known is not None and known.held_by(shown))
+                            or any(names.every.find(shown))
+                            or any(names.shaped.find(shown))
+                            or any(
+                                val and val in shown
+                                for _, _, _, fs, _ in collected
+                                for val in fs.values
+                            )
+                        ):
+                            shown = REDACTED
+                        result.scan_failures.append(
+                            f"{dialect.path}: invalid tool definition for server '{shown}'; "
+                            "the server and its risks are not inventoried"
+                        )
+                        continue
+                    result.components.append(mcp_comp)
+                    result.components.extend(tool_comps)
+                    server_refs.append(mcp_comp.bom_ref)
+                    commit()
             host = self._detect_host_from_config(dialect.path)
             if host and (any(key in data for key in dialect.maps) or server_refs):
                 if host not in clients:

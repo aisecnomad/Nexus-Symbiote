@@ -238,8 +238,8 @@ def _bind_project_credential_policy(
         source = "operator"
         weakened.append("operator credential allowlist")
         echo_line(
-            "WARNING: the operator credential allowlist suppresses vendor token and env file "
-            "findings; what each entry suppressed is recorded in policy_weakened.",
+            "WARNING: the operator credential allowlist suppresses vendor token findings; "
+            "what each entry suppressed is recorded in policy_weakened.",
             err=True,
         )
     if root is not None and not ignore_project:
@@ -1479,7 +1479,13 @@ def scan(
         failures_by["literal_credentials"] = scan_failures[literal_failure_count:]
     if len(surfaces_excluded) > literal_exclusion_count:
         excluded_by["literal_credentials"] = surfaces_excluded[literal_exclusion_count:]
-    partial = any(state != "complete" for state in scanner_status.values())
+    # A file the literal collector refused was not read, so an entry for it is unused only
+    # in this run, the same as one for a collector that did not complete.
+    partial = (
+        any(state != "complete" for state in scanner_status.values())
+        or "literal_credentials" in failures_by
+        or "literal_credentials" in excluded_by
+    )
     if suppressed := _credential_allowlist_record(partial=partial):
         # A suppressed finding leaves the inventory; this is the record that it existed.
         aibom.metadata.policy_weakened = [*(aibom.metadata.policy_weakened or []), *suppressed]
@@ -2371,6 +2377,7 @@ def validate(
     basis = "project-not-reconciled" if root is not None else "supplied-bom"
     bound_imports: frozenset[str] = frozenset()
     supplier_observed: frozenset[str] = frozenset()
+    collection_partial = False
     completeness: dict[str, Any] = {"status": "skipped", "skipped_by": "policy"}
     if policy.validation.require_completeness:
         cv = CompletenessValidator()
@@ -2388,6 +2395,7 @@ def validate(
         completeness = {"status": "pass" if c_report.is_complete else "fail", **c_report.to_dict()}
         bound_imports = c_report.bound_imports
         supplier_observed = c_report.supplier_observed
+        collection_partial = c_report.collection_partial
         if root is not None:
             # The risk command's vocabulary: reconciled, with supplier claims, or failed.
             basis = c_report.basis
@@ -2456,7 +2464,8 @@ def validate(
             *policy_weakened,
             # Only the project reconciliation recollects, and only it applies the list.
             *_credential_allowlist_record(
-                evaluated=root is not None and policy.validation.require_completeness
+                evaluated=root is not None and policy.validation.require_completeness,
+                partial=collection_partial,
             ),
         ],
         "completeness": completeness,
@@ -2712,7 +2721,10 @@ def risk(
             accept_default_excludes=accept_default_excludes or accept_default_exclude,
         )
         # The recollection is what applies the allowlist; record what it suppressed.
-        context["policy_weakened"] = [*policy_weakened, *_credential_allowlist_record()]
+        context["policy_weakened"] = [
+            *policy_weakened,
+            *_credential_allowlist_record(partial=checked.collection_partial),
+        ]
         discovery: list[str] = []
         if discovery_signature_required(
             policy.validation.require_discovery_signature or require_discovery_signature,

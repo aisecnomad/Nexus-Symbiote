@@ -165,6 +165,8 @@ class CompletenessReport:
     """Matched components whose observed composition only supplier additions establish."""
     issues_omitted: int = 0
     supplier_claims_omitted: int = 0
+    collection_partial: bool = False
+    """A recollecting collector failed or skipped a file, so it read less than the checkout."""
 
     def add_issue(self, surface: str, description: str, severity: str = "error") -> None:
         if severity in _BLOCKING:
@@ -465,6 +467,11 @@ class CompletenessValidator:
         excluded.extend(literal_exclusions)
         for reason in (*literal_failures, *literal_exclusions):
             incomplete("literal_credentials", f"Local collection incomplete: {reason}")
+        report.collection_partial = (
+            any(state != "complete" for state in status.values())
+            or bool(literal_failures)
+            or bool(literal_exclusions)
+        )
         coverage = self._local_coverage(
             report_digest,
             surfaces,

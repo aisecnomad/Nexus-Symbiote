@@ -212,3 +212,29 @@ def test_the_action_rejects_a_group_writable_original_allowlist(
         runner.Config.from_env(
             {"GITHUB_WORKSPACE": str(workspace), "SYMBIOTE_CREDENTIAL_ALLOWLIST": str(reviewed)}
         )
+
+
+@pytest.mark.parametrize("risk_check", ["true", "false"])
+def test_the_step_summary_shows_what_the_list_suppressed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, risk_check: str
+) -> None:
+    workspace, reviewed, runner_temp = _layout(tmp_path, monkeypatch)
+    (workspace / "CLAUDE.md").write_text(f"# Deploy\n\nSet `AWS_ACCESS_KEY_ID={SAMPLE}`.\n")
+    config = runner.Config.from_env(
+        {
+            "GITHUB_WORKSPACE": str(workspace),
+            "RUNNER_TEMP": str(runner_temp),
+            "SYMBIOTE_CREDENTIAL_ALLOWLIST": str(reviewed),
+            "SYMBIOTE_RISK_CHECK": risk_check,
+            "SYMBIOTE_FAIL_ON_SEVERITY": "high",
+            "SYMBIOTE_UPLOAD_ARTIFACT": "false",
+            "SYMBIOTE_SARIF": "false",
+        }
+    )
+    summary = tmp_path / "summary.md"
+    assert runner.run(config, outputs=tmp_path / "out", summary=summary) == 0
+    text = summary.read_text(encoding="utf-8")
+    # A reviewer reads the summary, so the suppression is recorded there and not only in logs.
+    assert "Credential allowlist: operator credential allowlist entry 1" in text
+    assert "suppressed 1 distinct vendor token\\(s\\) in 1 file\\(s\\)" in text
+    assert SAMPLE not in text

@@ -494,7 +494,20 @@ def test_an_operator_list_needs_the_project_it_applies_to(tmp_path: Path, comman
 
 @pytest.mark.parametrize(
     "pattern",
-    ["**/*.*", "**/.*", "*.md", "**/*.md", "?*/**", "a*/**", "docs/\x1b[2K*", "docs/\u202e*"],
+    [
+        "**/*.*",
+        "**/.*",
+        "*.md",
+        "**/*.md",
+        "?*/**",
+        "a*/**",
+        "docs/\x1b[2K*",
+        "docs/\u202e*",
+        # A "?" segment is no plain name either: each matches every name of its length.
+        "**/?",
+        "?/**",
+        "**/???.md",
+    ],
 )
 def test_a_glob_without_a_plain_name_or_with_hidden_text_is_refused(pattern: str) -> None:
     from nexus_symbiote.credential_allowlist import AllowEntry
@@ -517,7 +530,6 @@ def test_the_usage_record_counts_without_repeating_a_fingerprint_or_token() -> N
         AllowEntry,
         CredentialAllowlist,
         credential_allowlist_usage,
-        credential_path_suppressed,
         credential_suppressed,
     )
 
@@ -525,23 +537,24 @@ def test_the_usage_record_counts_without_repeating_a_fingerprint_or_token() -> N
     allow = CredentialAllowlist(
         allow=[
             AllowEntry(fingerprint=_digest(_FAKE), reason="Sample."),
-            AllowEntry(path="deploy/.env", reason="Reviewed store."),
             AllowEntry(path="docs/**", reason="Samples."),
+            AllowEntry(path="fixtures/**", reason="Nothing here yet."),
         ]
     )
     with bind_credential_allowlist(allow):
         assert credential_suppressed(_FAKE, rel_path="a.md")
         assert credential_suppressed(_FAKE, rel_path="a.md")
         assert credential_suppressed(_FAKE, rel_path="b.md")
-        assert credential_path_suppressed("deploy/.env")
+        assert credential_suppressed(_DUMMY, rel_path="docs/a.md")
+        assert credential_suppressed(_LOW, rel_path="docs/b/c.md")
         assert not credential_suppressed(_DUMMY, rel_path="src/app.py")
         lines = credential_allowlist_usage("operator")
     entry = "operator credential allowlist entry"
     assert lines == [
         # One token in two files is one distinct token.
         f"{entry} 1 (fingerprint): suppressed 1 distinct vendor token(s) in 2 file(s)",
-        f'{entry} 2 (path "deploy/.env"): suppressed 1 env file(s)',
-        f'{entry} 3 (path "docs/**"): unused',
+        f'{entry} 2 (path "docs/**"): suppressed 2 distinct vendor token(s) in 2 file(s)',
+        f'{entry} 3 (path "fixtures/**"): unused',
     ]
     assert _digest(_FAKE) not in "".join(lines) and _FAKE not in "".join(lines)
     assert credential_allowlist_usage("operator") == []
@@ -690,7 +703,8 @@ def test_only_the_records_own_lines_are_shown_as_the_record() -> None:
         # A checkout's exclude path can hold any text, including text shaped like the record.
         'scan.exclude_paths=project credential allowlist entry 1 (path ".env"): unused',
         "project credential allowlist",
-        'project credential allowlist entry 1 (path ".env"): suppressed 1 env file(s)',
+        'project credential allowlist entry 1 (path ".env"): '
+        "suppressed 1 distinct vendor token(s) in 1 file(s)",
     ]
     assert credential_allowlist_record(weakened) == weakened[1:]
     assert credential_allowlist_record(None) == []
@@ -769,3 +783,271 @@ def test_baseline_does_not_let_the_checkout_list_relax_its_built_in_gate(tmp_pat
     )
     assert "baseline withholds checkout credential suppressions" in accepted.output
     assert accepted.exit_code != 0 and not target.exists(), accepted.output
+
+
+def test_baseline_applies_the_operators_list_before_its_built_in_gate(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    tokens = [f"ghp_{number:02d}" + "Q7rT2kLm9xVb4nWc8yZd3fGh6jKp1sAe5u" for number in range(12)]
+    with (project / "CLAUDE.md").open("a", encoding="utf-8") as handle:
+        handle.write("".join(f"Token {number}: {token}\n" for number, token in enumerate(tokens)))
+    target = tmp_path / "baseline.json"
+    runner = CliRunner()
+    plain = runner.invoke(main, ["baseline", str(project), "-o", str(target)])
+    assert plain.exit_code != 0 and not target.exists(), plain.output
+    for extra in ([], ["--no-project-policy"]):
+        listed = runner.invoke(
+            main,
+            ["baseline", str(project), "-o", str(target), "--credential-allowlist", str(reviewed)]
+            + extra,
+        )
+        assert listed.exit_code == 0, listed.output
+        weakened = AIBOM.load(target).metadata.policy_weakened or []
+        assert weakened[:2] == [
+            "operator credential allowlist",
+            'operator credential allowlist entry 1 (path "CLAUDE.md"): '
+            "suppressed 13 distinct vendor token(s) in 1 file(s)",
+        ]
+        assert _credential_findings(target) == 0
+        assert not any(token in target.read_text(encoding="utf-8") for token in tokens)
+        target.unlink()
+
+
+def test_an_entry_with_both_a_fingerprint_and_a_path_is_refused(tmp_path: Path) -> None:
+    from nexus_symbiote.credential_allowlist import AllowEntry
+
+    with pytest.raises(ValueError, match="not both"):
+        AllowEntry(fingerprint="0" * 64, path="docs/a.md", reason="Fixture.")
+    (tmp_path / ".nexus-symbiote-credential-allowlist.yaml").write_text(
+        f'allow:\n  - fingerprint: "{"0" * 64}"\n    path: "docs/a.md"\n    reason: "r"\n',
+        encoding="utf-8",
+    )
+    allowlist, error = load_credential_allowlist(tmp_path)
+    assert allowlist.allow == [] and error is not None and "not a valid allowlist" in error
+
+
+def test_an_unknown_key_beside_a_valid_target_is_refused(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+    from nexus_symbiote.credential_allowlist import AllowEntry
+
+    # Ignored, "scope" would turn a fingerprint meant for docs/** into one for every file.
+    entry = {"fingerprint": _digest(_FAKE), "reason": "Sample.", "scope": "docs/**"}
+    with pytest.raises(ValueError):
+        AllowEntry.model_validate(entry)
+    text = f'allow:\n  - fingerprint: "{_digest(_FAKE)}"\n    reason: "r"\n    scope: "docs/**"\n'
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".nexus-symbiote-credential-allowlist.yaml").write_text(text, encoding="utf-8")
+    assert load_credential_allowlist(project)[1] is not None
+    reviewed = tmp_path / "allow.yaml"
+    reviewed.write_text(text, encoding="utf-8")
+    result = CliRunner().invoke(
+        main,
+        [
+            "scan",
+            str(project),
+            "--check",
+            "--no-project-policy",
+            "--credential-allowlist",
+            str(reviewed),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+
+
+def test_a_path_glob_holding_a_vendor_token_shape_is_refused() -> None:
+    from nexus_symbiote.credential_allowlist import AllowEntry
+
+    # Every report quotes the glob, so a token in it would be printed unredacted.
+    for pattern in (f"docs/{_FAKE}/**", f"{_DUMMY}.md", "docs/sk-proj-this isfake0123456789ab/*"):
+        with pytest.raises(ValueError, match="vendor token shape"):
+            AllowEntry(path=pattern, reason="Fixture.")
+
+
+@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="needs symlinks")
+def test_a_symlinked_checkout_list_suppresses_nothing(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "notes.yaml").write_text(
+        'allow:\n  - path: "docs/**"\n    reason: "Reviewed under another name."\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".nexus-symbiote-credential-allowlist.yaml").symlink_to("docs/notes.yaml")
+    allowlist, error = load_credential_allowlist(tmp_path)
+    assert allowlist.allow == [] and error is not None and "symlinked" in error
+
+
+def test_no_project_policy_does_not_load_the_checkout_list(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, _ = _project_with_a_documented_sample(tmp_path)
+    (project / ".nexus-symbiote-credential-allowlist.yaml").write_text(
+        'allow:\n  - path: "CLAUDE.md"\n    reason: "The checkout vouches for itself."\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "inventory.json"
+    runner = CliRunner()
+    flags = ["--report-only", "--no-project-policy", "--accept-project-policy"]
+    scan = runner.invoke(main, ["scan", str(project), *flags, "-o", str(out)])
+    assert scan.exit_code == 0, scan.output
+    assert _credential_findings(out) == 1
+    assert not AIBOM.load(out).metadata.policy_weakened
+
+    # A defective list is not read either, so it is no collection failure.
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    (clean / "CLAUDE.md").write_text("# Notes\n\nNothing secret here.\n", encoding="utf-8")
+    (clean / ".nexus-symbiote-credential-allowlist.yaml").write_text("allow: [\n", encoding="utf-8")
+    ignored = runner.invoke(main, ["scan", str(clean), "--check", "--no-project-policy"])
+    assert ignored.exit_code == 0, ignored.output
+    read = runner.invoke(main, ["scan", str(clean), "--report-only", "-o", str(out)])
+    assert read.exit_code == 0, read.output
+    coverage = AIBOM.load(out).metadata.completeness
+    assert coverage is not None
+    assert any("credential allowlist" in failure for failure in coverage.scan_failures)
+    assert runner.invoke(main, ["scan", str(clean), "--check"]).exit_code == 1
+
+
+def _mcp_project(tmp_path: Path, servers: dict[str, object]) -> tuple[Path, Path]:
+    import json
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    reviewed = tmp_path / "operator" / "allow.yaml"
+    reviewed.parent.mkdir()
+    reviewed.write_text(
+        'allow:\n  - path: ".mcp.json"\n    reason: "Reviewed example config."\n',
+        encoding="utf-8",
+    )
+    return project, reviewed
+
+
+_GHP = "ghp_" + "Q7rT2kLm9xVb4nWc8yZd3fGh6jKp1sAe5u00"
+
+
+def test_a_path_entry_suppresses_only_the_vendor_shapes_in_an_mcp_config(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    generic = "Zq8vN3xLw7Rk2Tb9Hy4Mc6Pd1Fj5Gs0Ae8Ku3Wn"
+    project, reviewed = _mcp_project(
+        tmp_path,
+        {
+            "generic": {"command": "node", "args": ["s.js"], "env": {"API_KEY": generic}},
+            "vendor": {"command": "node", "args": ["t.js"], "env": {"GH_TOKEN": _GHP}},
+        },
+    )
+    out = tmp_path / "inventory.json"
+    flags = ["--report-only", "--no-project-policy", "--credential-allowlist", str(reviewed)]
+    scan = CliRunner().invoke(main, ["scan", str(project), *flags, "-o", str(out)])
+    assert scan.exit_code == 0, scan.output
+    inventory = AIBOM.load(out)
+    flagged = {
+        component.name
+        for component in inventory.components
+        for risk in component.risks
+        if risk.category == "credential_exposure"
+    }
+    # The list reviews vendor samples; a secret of no known shape is still a finding.
+    assert flagged == {"generic"}
+    assert inventory.metadata.policy_weakened == [
+        "operator credential allowlist",
+        'operator credential allowlist entry 1 (path ".mcp.json"): '
+        "suppressed 1 distinct vendor token(s) in 1 file(s)",
+    ]
+    text = out.read_text(encoding="utf-8")
+    assert _GHP not in text and generic not in text
+
+
+def test_a_server_the_mcp_collector_drops_counts_nothing_as_suppressed(tmp_path: Path) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    # Two tools of one name make the server record invalid, so it is dropped with its risks.
+    project, reviewed = _mcp_project(
+        tmp_path,
+        {
+            "dup": {
+                "command": "node",
+                "args": ["s.js"],
+                "env": {"DEMO": _GHP},
+                "tools": [{"name": "t"}, {"name": "t"}],
+            }
+        },
+    )
+    out = tmp_path / "inventory.json"
+    listed = ["--no-project-policy", "--credential-allowlist", str(reviewed)]
+    runner = CliRunner()
+    scan = runner.invoke(main, ["scan", str(project), "--report-only", *listed, "-o", str(out)])
+    assert scan.exit_code == 0, scan.output
+    unused = (
+        'operator credential allowlist entry 1 (path ".mcp.json"): unused in a partial collection'
+    )
+    assert AIBOM.load(out).metadata.policy_weakened == ["operator credential allowlist", unused]
+    gate = ["--project", str(project), "--json-output", *listed]
+    for command in ("validate", "risk"):
+        result = runner.invoke(main, [command, str(out), *gate])
+        assert json.loads(result.stdout)["policy_weakened"][-1] == unused, result.output
+
+
+def test_suppressed_shapes_count_toward_the_file_limit(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    tokens = [f"ghp_{number:02d}" + "Q7rT2kLm9xVb4nWc8yZd3fGh6jKp1sAe5u" for number in range(32)]
+    with (project / "CLAUDE.md").open("a", encoding="utf-8") as handle:
+        handle.write("".join(f"Token {number}: {token}\n" for number, token in enumerate(tokens)))
+    out = tmp_path / "inventory.json"
+    listed = ["--no-project-policy", "--credential-allowlist", str(reviewed)]
+    runner = CliRunner()
+    scan = runner.invoke(main, ["scan", str(project), "--report-only", *listed, "-o", str(out)])
+    assert scan.exit_code == 0, scan.output
+    inventory = AIBOM.load(out)
+    coverage = inventory.metadata.completeness
+    # A path entry cannot lift the limit: 33 shapes are refused, suppressed or not.
+    assert coverage is not None
+    assert any("more than 32" in failure for failure in coverage.scan_failures)
+    assert _credential_findings(out) == 0
+    assert (
+        'operator credential allowlist entry 1 (path "CLAUDE.md"): unused in a partial collection'
+        in (inventory.metadata.policy_weakened or [])
+    )
+    check = runner.invoke(main, ["scan", str(project), "--check", *listed])
+    assert check.exit_code == 1, check.output
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "line"),
+    [
+        ("one.md", f'API_KEY="{_FAKE} {_GHP}"\n', 1),
+        ("two.py", f'KEY = """{_FAKE}\n{_GHP}"""\n', 2),
+        ("three.md", f'API_KEY="{_FAKE}\n{_GHP}"\n', 2),
+    ],
+)
+def test_an_allowlisted_token_does_not_hide_the_one_after_it(
+    tmp_path: Path, name: str, body: str, line: int
+) -> None:
+    from nexus_symbiote.credential_allowlist import CredentialAllowlist
+
+    (tmp_path / name).write_text(body, encoding="utf-8")
+    allow = CredentialAllowlist.model_validate(
+        {"allow": [{"fingerprint": _digest(_FAKE), "reason": "Reviewed sample."}]}
+    )
+    source = PromptComponent(bom_ref="prompt:source", name="source", source_path=name)
+    with bind_credential_allowlist(allow):
+        added = apply_literal_credential_findings(AIBOM(components=[source]), tmp_path)
+    assert added == 1
+    assert [risk.detail.split(": ")[0] for risk in source.risks] == [f"{name}:{line}"]

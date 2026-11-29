@@ -648,17 +648,20 @@ def apply_literal_credential_findings(
             # A file refused below adds no finding, so the list suppressed nothing in it.
             with staged_credential_usage() as collected:
                 for location in _locations(text, PurePosixPath(rel_path).suffix.lower()):
-                    if location in seen or credential_suppressed(location[1], rel_path=rel_path):
+                    if location in seen:
                         continue
                     seen.add(location)
-                    found.append(location)
-                    if len(found) > MAX_LITERALS:
+                    # Every shape counts, suppressed or not: the list cannot turn a refused file
+                    # into findings, and the count bounds the reader's per-line search.
+                    if len(seen) > MAX_LITERALS:
                         own_failures.append(
                             f"{neutralize(rel_path)}: more than {MAX_LITERALS} vendor token "
                             "shapes in one file; not collected"
                         )
                         refused = True
                         break
+                    if not credential_suppressed(location[1], rel_path=rel_path):
+                        found.append(location)
                 if refused:
                     continue
                 if not found:

@@ -134,7 +134,7 @@ inputs:
       token fingerprint or one path glob with a literal file or directory name, and a reason.
       The Action passes one private snapshot to collection, validation and the risk gate, which
       record what every entry suppressed. The checkout's own allowlist file is never read here.
-      Empty means no vendor token or env file finding is suppressed
+      Empty means no vendor token finding is suppressed
     default: ""
   allow-unsigned-discovery:
     description: >-

@@ -571,6 +571,14 @@ def register_supply_chain_commands(main: click.Group) -> None:
         help="Explicit operator signer policy JSON, kept outside the project, as for scan.",
     )
     @click.option(
+        "--credential-allowlist",
+        type=click.Path(exists=True, dir_okay=False, path_type=Path),
+        help=(
+            "Operator's credential allowlist YAML outside the scanned checkout, as for scan. "
+            "The checkout's own list is never applied here."
+        ),
+    )
+    @click.option(
         "--fail-on-unsigned-discovery",
         is_flag=True,
         help="Refuse to promote unverified ShadowScan discovery evidence into a baseline.",
@@ -590,6 +598,7 @@ def register_supply_chain_commands(main: click.Group) -> None:
         accept_default_excludes: bool = False,
         accept_default_exclude: tuple[str, ...] = (),
         signature_policy: Path | None = None,
+        credential_allowlist: Path | None = None,
         fail_on_unsigned_discovery: bool = False,
         allow_unsigned_discovery: bool = False,
     ) -> None:
@@ -638,6 +647,9 @@ def register_supply_chain_commands(main: click.Group) -> None:
                 scanners=(),
                 report_only=False,
                 signature_policy=signature_policy,
+                # The operator chose this list outside the checkout, so applying it before
+                # the built-in gate below is not a project policy relaxing that gate.
+                credential_allowlist=credential_allowlist,
                 no_project_policy=no_project_policy,
                 accept_project_policy=accept_project_policy,
                 accept_default_excludes=accept_default_excludes,

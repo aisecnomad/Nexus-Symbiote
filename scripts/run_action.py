@@ -826,6 +826,8 @@ def run(
                 return finish()
             out.emit_path("sarif_path", sarif)
 
+        document: dict[str, Any] | None = None
+        report: dict[str, Any] | None = None
         if not config.validate:
             record("completeness", "skipped")
             record("integrity", "skipped")
@@ -915,6 +917,16 @@ def run(
                 if not reasons and score is None:
                     reasons = ["risk evaluation failed without a score; see the job log"]
                 notes.extend(f"Risk gate reason: {reason}" for reason in reasons)
+
+        # What the allowlist did belongs in the summary a reviewer reads, not only the log.
+        from nexus_symbiote.credential_allowlist import credential_allowlist_record
+
+        # Risk and validate repeat one collection; whichever report was read carries it.
+        weakened = report or document or {}
+        notes.extend(
+            f"Credential allowlist: {_markdown(line)}"
+            for line in credential_allowlist_record(weakened.get("policy_weakened"))
+        )
 
         if config.baseline is None:
             record("drift", "skipped")
