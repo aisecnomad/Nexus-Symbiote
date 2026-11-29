@@ -37,13 +37,22 @@ _KEY = re.compile(r"[A-Z_][A-Z0-9_]{0,63}|[a-z_][a-z0-9_]{0,63}")
 _KEY_WORD_CHARS = 15
 _WITHHELD_KEY = "a key name"
 # In an unquoted value a shell reads on across lines from a command substitution, a
-# here-document, or a quote character left without its pair.
-_SHELL_SPANS = ("$(", "<<")
+# here-document, bash arithmetic or process substitution, or a quote left without its pair.
+_SHELL_SPANS = ("$(", "<<", "$[", "<(", ">(")
 _QUOTES = ('"', "'", "`")
 # The keys python-dotenv binds. On a line whose key it refuses it opens no quote, while a
 # shell may still read a quote on that line across lines.
 _DOTENV_KEY = re.compile(r"'[^']+'|[^'=#\s][^=#\s]*")
-_EXPORT = re.compile(r"export[^\S\r\n]+")
+# A key a shell assigns to. Any other key python-dotenv accepts is a word to a shell, which
+# can open a quote, a here-document or a subshell there.
+_POSIX_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A shell separates "export" from its argument only by a space or tab.
+_EXPORT = re.compile(r"export[ \t]+")
+# python-dotenv decodes these in a double-quoted value, so the letter after the backslash
+# is not part of a token that follows it.
+_DOTENV_ESCAPE = re.compile(r"\\[abfnrtv]")
+_INTERPOLATION = re.compile(r"\$\{[^}]*\}")
+_INTERPOLATION_DEFAULT = re.compile(r"\$\{[^}:]*:-([^}]*)\}")
 # A comment starts at "#" after a space or tab for a shell, and after any whitespace for
 # python-dotenv. Where only the loader sees one, the shell reads the rest as value text.
 _SHELL_COMMENT = re.compile(r"[ \t]#")
@@ -94,8 +103,20 @@ def _tokens(value: str) -> Iterator[str]:
         yield literal
 
 
+def _candidates(text: str) -> Iterator[str]:
+    """Token shapes a loader can hand over from ``text``: folded as in source, as written,
+    and with python-dotenv's escapes decoded."""
+    yield from _tokens(text)
+    # Folding drops a format character, which then glues a token to the letter before it.
+    for _, literal in _literals(text):
+        yield literal
+    decoded = _DOTENV_ESCAPE.sub(" ", text)
+    if decoded != text:
+        yield from _tokens(decoded)
+
+
 def _vendor(value: str) -> str:
-    spelling = next(_tokens(value), None)
+    spelling = next(_candidates(value), None)
     if spelling is None:
         return "unspecified"
     for prefix, label in _PREFIXES:
@@ -124,7 +145,7 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
     key = key.strip()
     value = value.strip()
     opened = None
-    unclear = _DOTENV_KEY.fullmatch(key) is None
+    unclear = _DOTENV_KEY.fullmatch(key) is None or _POSIX_NAME.fullmatch(key) is None
     if value.startswith(_QUOTES):
         quote = value[0]
         end = _quote_end(value, quote, 1)
@@ -150,6 +171,8 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
         unclear = (
             unclear
             or _LOADER_ONLY_COMMENT.search(value) is not None
+            # bash reads K=( as an array that can span lines.
+            or value.startswith("(")
             or any(mark in value for mark in _SHELL_SPANS)
             or _reads_on(value)
         )
@@ -172,12 +195,14 @@ def _ends_cleanly(tail: str) -> bool:
 
 
 def _open_expansion(text: str) -> bool:
-    """Whether a shell is still inside ``$(``, ``${`` or a backtick at the end of ``text``.
+    """Whether a shell may still be inside ``$(``, ``${`` or a backtick at the end of ``text``.
 
     Inside double quotes these nest their own quoting, so the quote a loader takes for
-    the end of the value does not end it for the shell.
+    the end of the value does not end it for the shell. A quote, comment, here-document,
+    ``case`` or backtick inside one is nesting this reader does not follow, so it counts
+    as open.
     """
-    parens = braces = 0
+    closers: list[str] = []
     backtick = False
     index = 0
     while index < len(text):
@@ -185,26 +210,32 @@ def _open_expansion(text: str) -> bool:
             index += 2
             continue
         if text.startswith(("$(", "${"), index):
-            parens += text[index + 1] == "("
-            braces += text[index + 1] == "{"
+            closers.append(")" if text[index + 1] == "(" else "}")
             index += 2
             continue
         char = text[index]
         if char == "`":
+            if closers:
+                return True
             backtick = not backtick
-        elif char == ")" and parens:
-            parens -= 1
-        elif char == "}" and braces:
-            braces -= 1
+        elif closers or backtick:
+            # A case pattern ends with ")" without closing the substitution.
+            if char in "'\"#" or text.startswith(("<<", "case"), index):
+                return True
+            if closers and char == "(":
+                closers.append(")")
+            elif closers and char == closers[-1]:
+                closers.pop()
         index += 1
-    return backtick or parens > 0 or braces > 0
+    return backtick or bool(closers)
 
 
 def _reads_on(value: str) -> bool:
     """Whether a shell reading this unquoted value goes on past the end of its line.
 
     Quotes are followed as a shell reads them: a backslash escapes outside single quotes,
-    ``$'...'`` escapes inside, and an expansion left open continues too.
+    and an expansion left open continues too. ``$'`` is read differently by bash, which
+    escapes inside it, and by dash, which sees ``$`` and a single quote, so it is in doubt.
     """
     quote: str | None = None
     index = 0
@@ -216,11 +247,9 @@ def _reads_on(value: str) -> bool:
             index += 2
             continue
         elif quote is not None:
-            quote = None if char == quote[-1] else quote
+            quote = None if char == quote else quote
         elif value.startswith("$'", index):
-            quote = "$'"
-            index += 2
-            continue
+            return True
         elif char in _QUOTES:
             quote = char
         index += 1
@@ -276,6 +305,12 @@ class _EnvValues:
         self.incomplete = False
 
     def add(self, value: str) -> None:
+        # python-dotenv substitutes ${...}, so a name may hold the text around it or a
+        # ${NAME:-default} default without holding the value as written.
+        if "${" in value:
+            for piece in [*_INTERPOLATION.split(value), *_INTERPOLATION_DEFAULT.findall(value)]:
+                if piece != value:
+                    self.add(piece)
         if self.incomplete or not value or value in self.values:
             return
         size = len(value.encode("utf-8"))
@@ -370,9 +405,10 @@ def apply_env_credential_findings(
                 read_failures.append("env credential has no component to record it")
                 continue
             # A shell keeps a lone carriage return inside the line; loaders end it there.
-            lone_return = "\r" in text.replace("\r\n", "")
+            # dash and bash delete NUL bytes before parsing, so one can hide "${" or "\".
+            unclear = "\r" in text.replace("\r\n", "") or "\x00" in text
             findings = _line_findings(
-                rel_path, lines, kind == "template", read_failures, known, unclear=lone_return
+                rel_path, lines, kind == "template", read_failures, known, unclear=unclear
             )
             if findings:
                 pending.append((component, rel_path, findings))
@@ -448,6 +484,18 @@ def _line_findings(
         index += 1
         if parsed is None:
             spans_lines = spans_lines or _not_dotenv(lines[index - 1])
+            # A comment or other line of a store is still committed text: a vendor shape on
+            # it is reported, with no key to name.
+            vendor = "unspecified" if template else _vendor(lines[index - 1])
+            if vendor == "unspecified" or credential_path_suppressed(rel_path):
+                continue
+            article = "an" if vendor[:1] in "aeiou" else "a"
+            found.append(
+                _EnvFinding(line_no, _WITHHELD_KEY, f"holds {article} {vendor} credential.")
+            )
+            if len(found) > MAX_LITERALS:
+                failures.append(f"more than {MAX_LITERALS} env credentials; not collected")
+                return None
             continue
         key, value, quote, unclear = parsed
         # Some loaders read a backtick value to its closing backtick and some do not
@@ -489,36 +537,80 @@ def _line_findings(
                 value = "\n".join(parts)
         known.add(value)
         if template:
-            # Every shape on the line is a candidate: one that is allowlisted, or that only
-            # looks like a token, must not hide a later one.
-            token = next(
-                (
-                    literal
-                    for literal in _tokens(value)
-                    if not credential_suppressed(literal, rel_path=rel_path)
-                ),
-                None,
-            )
-            if token is None:
-                continue
-            finding = _EnvFinding(
-                line_no, None, f"is committed ({_commitment(rel_path, line_no, token, failures)})."
-            )
-        else:
-            # A store is allowlisted by path only, so none of its values is hashed. It is
-            # asked only for an assignment it would report, so the record counts real use.
-            if credential_path_suppressed(rel_path):
-                continue
-            vendor = _vendor(value)
-            article = "an" if vendor[:1] in "aeiou" else "a"
-            finding = _EnvFinding(line_no, key, f"holds {article} {vendor} credential.")
-        found.append(finding)
+            continue
+        # A store is allowlisted by path only, so none of its values is hashed. It is
+        # asked only for an assignment it would report, so the record counts real use.
+        if credential_path_suppressed(rel_path):
+            continue
+        vendor = _vendor(value)
+        article = "an" if vendor[:1] in "aeiou" else "a"
+        found.append(_EnvFinding(line_no, key, f"holds {article} {vendor} credential."))
         if len(found) > MAX_LITERALS:
             failures.append(f"more than {MAX_LITERALS} env credentials; not collected")
             return None
+    if template:
+        return _template_findings(rel_path, lines, failures)
     if spans_lines:
         return [
             finding if finding.key is None else replace(finding, key=_WITHHELD_KEY)
             for finding in found
         ]
     return found
+
+
+def _template_findings(
+    rel_path: str, lines: list[str], failures: list[str]
+) -> list[_EnvFinding] | None:
+    """Every vendor shape in a template, whatever a loader or a shell makes of its lines.
+
+    A template's findings name no key, so they need no parse: each line is checked as it
+    is written, comments included, and each value python-dotenv reads across lines is also
+    checked whole, for a token wrapped over them.
+    """
+    candidates = {number: list(_candidates(line)) for number, line in enumerate(lines, 1)}
+    for first, last, text in _dotenv_spans(lines):
+        seen = {token for number in range(first, last + 1) for token in candidates[number]}
+        wrapped = [token for token in _candidates(text) if token not in seen]
+        if not wrapped:
+            continue
+        # A shape on one of these lines that is part of a wrapped token is that token.
+        for number in range(first, last + 1):
+            candidates[number] = [
+                token for token in candidates[number] if not any(token in w for w in wrapped)
+            ]
+        candidates[first].extend(wrapped)
+    found: list[_EnvFinding] = []
+    for number, tokens in candidates.items():
+        # Every shape on the line is a candidate: one that is allowlisted, or that only
+        # looks like a token, must not hide a later one.
+        token = next((t for t in tokens if not credential_suppressed(t, rel_path=rel_path)), None)
+        if token is None:
+            continue
+        committed = _commitment(rel_path, number, token, failures)
+        found.append(_EnvFinding(number, None, f"is committed ({committed})."))
+        if len(found) > MAX_LITERALS:
+            failures.append(f"more than {MAX_LITERALS} env credentials; not collected")
+            return None
+    return found
+
+
+def _dotenv_spans(lines: list[str]) -> Iterator[tuple[int, int, str]]:
+    """First and last line, and text, of each quoted value python-dotenv reads across lines.
+
+    Each value is read once, as python-dotenv does, so this stays linear. A value left open
+    runs to the end of the file.
+    """
+    index = 0
+    while index < len(lines):
+        parsed = _assignment(lines[index])
+        index += 1
+        if parsed is None or parsed[2] is None:
+            continue
+        first, quote, parts = index, parsed[2], [parsed[1][1:]]
+        while index < len(lines):
+            end = _quote_end(lines[index], quote)
+            parts.append(lines[index] if end is None else lines[index][:end])
+            index += 1
+            if end is not None:
+                break
+        yield first, index, "\n".join(parts)

@@ -77,7 +77,8 @@ A `.env*` file is reported by path, line, key name and vendor type. Its value is
 A path-glob allowlist entry suppresses a `.env` file. Fingerprint entries apply only to vendor shapes in templates. Store assignments use path entries exclusively, so matching a store never needs a digest of its value.
 
 If a path or key contains an assignment value from any scanned `.env` file,
-the finding displays `an env file` or `a key name`. Allowlisted assignments
+including the text python-dotenv puts in place of `${...}` such as a
+`${NAME:-default}` default, the finding displays `an env file` or `a key name`. Allowlisted assignments
 also protect these labels. Collection diagnostics and exclusions withhold
 sensitive locations. When an input is incomplete or the comparison budget is
 exhausted, the collector withholds all file and key names in its findings.
@@ -92,29 +93,38 @@ Loaders and shells do not agree on where every value ends, and a value that runs
 on puts its own text before an `=` on a later line. The reader treats these as
 values whose end is in doubt:
 
-- a value written across lines without quotes, or a backtick-quoted value;
+- a value written across lines without quotes, or a backtick left open at the end of
+  its line;
 - a backslash before a closing quote, any text after a closing quote, and a `#`
   right after it (a comment to python-dotenv, value text to a shell);
-- an unquoted value that ends in a backslash, holds a quote a shell leaves open
-  (after an escaped quote, or in bash's `$'...'`), a `$(` or a `<<`, or leaves a
-  `${` open;
+- an unquoted value that ends in a backslash, holds a quote a shell leaves open after
+  an escaped quote, holds `$'` (which bash and dash read differently), `$(`, `<<`,
+  `$[`, `<(` or `>(`, starts with `(` (a bash array), or leaves a `${` open;
 - a `$(`, `${` or backtick still open at the quote that would close a double-quoted
-  value;
+  value, or holding a quote, `#`, `<<` or `case`, which this reader does not follow;
 - a `#` after whitespace other than a space or tab, such as a no-break space or a
   form feed, which python-dotenv takes for a comment and a shell does not;
-- a line whose key python-dotenv refuses, such as `BAD KEY="...`: it binds nothing on
-  that line, while a shell may read the quote on;
+- a key a shell does not take for a name (letters, digits and `_`), such as
+  `BAD KEY="...` or `x"=1`: python-dotenv refuses or binds it, while a shell may read
+  a quote or a here-document on from that line;
 - a lone carriage return anywhere in the file, which loaders take for a line end and
-  a shell does not.
+  a shell does not, or a NUL byte, which a shell deletes before it reads the file.
 
 When a file has one of them, or a line that is neither blank, a comment nor an
 assignment, every finding in that file shows `a key name`. From that point each
 line that has the form of an assignment is reported on its own, so no assignment is
 hidden inside a value. A byte order mark at the start of a file is not part of its
-first line.
+first line. A line of a store that assigns nothing, a comment for instance, is still
+checked, and a vendor shape on it is reported with the key withheld. A shell
+assignment not written `NAME=value`, such as `for NAME in ...` or `read NAME`, is
+reported only when its line holds a vendor shape.
 
-A template line is checked for every vendor shape on it, matched as in collected
-source: whitespace separates words, so `Bearer sk-...` keeps its token. A shape that
+Every line of a template is checked for every vendor shape on it, comments included,
+however a loader or a shell reads the file. Shapes are matched as in collected
+source: whitespace separates words, so `Bearer sk-...` keeps its token. A token is
+also found after an escape python-dotenv decodes such as `\n`, after a zero-width
+character, and wrapped over the lines of a quoted value. The finding names the line
+that holds the token, or for a wrapped one the line that opens the value. A shape that
 only looks like a token, or one an entry names, does not hide a later one.
 
 A symlink must point to the same kind of file. Store-to-store and

@@ -689,7 +689,8 @@ def test_a_line_whose_key_dotenv_refuses_opens_no_value_over_later_lines(
 def test_a_token_after_a_decoy_shape_in_a_template_value_is_reported(tmp_path: Path) -> None:
     text = f'SAMPLE_CONFIG="sk-replace_with_your_own_key_here\nGITHUB_TOKEN={_GHP}\n"\n'
     details, failures = _details(tmp_path, {".env.example": text})
-    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    # Reported on the line that holds it, inside the value.
+    assert details == [".env.example:2: a vendor token shape is committed (value unbound)."]
     assert not failures
 
 
@@ -749,3 +750,136 @@ def test_an_operator_key_that_cannot_bind_a_template_is_a_failure(
     assert details == ["an env file:1: a vendor token shape is committed (value unbound)."]
     assert len(failures) == 1 and "NEXUS_SYMBIOTE_SOURCE_BINDING_KEY" in failures[0]
     assert "short" not in failures[0]
+
+
+def _line_of(text: str, needle: str) -> int:
+    # The reader ends a line where python-dotenv does, at a lone carriage return too.
+    import io
+
+    lines = [line.removesuffix("\n") for line in io.StringIO(text, newline=None)]
+    return next(number for number, line in enumerate(lines, 1) if needle in line)
+
+
+# Each of these, before a multi-line value, makes the reader take the file line by line.
+_LINE_BY_LINE_HEADS = [
+    "# owner" + chr(13) + "platform",  # a lone carriage return
+    # Values a path holds withhold it, so these are letters ".env.example" does not hold.
+    'BAD KEY="q"',  # a key python-dotenv refuses
+    "=q",  # an empty key
+    'NAME="svc"#main',  # "#" right after a closing quote
+    "LEVEL=debug" + chr(0xA0) + "# verbose",  # a no-break space before "#"
+    "URL=${BASE:-http",  # an expansion left open
+    "export DEBUG",  # a line that assigns nothing
+]
+
+
+@pytest.mark.parametrize("head", [None, *_LINE_BY_LINE_HEADS])
+def test_a_template_token_on_its_own_line_inside_a_value_is_reported(
+    tmp_path: Path, head: str | None
+) -> None:
+    # python-dotenv binds the token inside SERVICE_ACCOUNT in every case.
+    blob = 'SERVICE_ACCOUNT=\'{\n  "type": "service_account",\n' + f'  "token": "{_GHP}"\n' + "}'\n"
+    text = blob if head is None else f"{head}\n{blob}"
+    details, failures = _details(tmp_path, {".env.example": text})
+    line = _line_of(text, _GHP)
+    assert details == [f".env.example:{line}: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+@pytest.mark.parametrize("head", [None, 'NAME="svc"#main'])
+def test_a_template_token_wrapped_inside_a_value_is_reported(
+    tmp_path: Path, head: str | None
+) -> None:
+    blob = f'CERT="{_GHP[:20]}\n{_GHP[20:]}"\n'
+    text = blob if head is None else f"{head}\n{blob}"
+    details, failures = _details(tmp_path, {".env.example": text})
+    line = _line_of(text, "CERT=")
+    assert details == [f".env.example:{line}: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"# GITHUB_TOKEN={_GHP}",  # a comment
+        f"{_GHP}=1",  # the key position
+        f'TOKENS="first\\n{_GHP}"',  # after an escape python-dotenv decodes
+        "TOKEN=x" + chr(0x200B) + _GHP,  # after a zero-width space
+        f"NOTE='quote: \\' # {_GHP}'",  # after an escaped quote and " #"
+    ],
+)
+def test_a_template_token_anywhere_on_a_line_is_reported(tmp_path: Path, line: str) -> None:
+    details, failures = _details(tmp_path, {".env.example": f"{line}\n"})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+def test_an_allowlisted_sample_before_an_escape_does_not_hide_a_token(tmp_path: Path) -> None:
+    import hashlib
+
+    from nexus_symbiote.credential_allowlist import CredentialAllowlist
+    from nexus_symbiote.scanners.mcp_credentials import normalize_credential
+
+    reviewed = hashlib.sha256(normalize_credential(_SAMPLE).encode()).hexdigest()
+    allow = CredentialAllowlist.model_validate(
+        {"allow": [{"fingerprint": reviewed, "reason": "Reviewed sample."}]}
+    )
+    with bind_credential_allowlist(allow):
+        details, failures = _details(tmp_path, {".env.example": f'T="{_SAMPLE}\\n{_GHP}"\n'})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "K=$'a\\''\nLEAK_ONE=v@1\n# '\n",  # dash reads "$" and a single quote
+        "K=${X:-'}'\nLEAK_ONE=v@1\n# }\n",  # a quote inside an expansion
+        'K="$(echo \')"\nLEAK_ONE=v@1\n# \')"\n',  # a quote inside a substitution
+        'x"=1\nLEAK_ONE=v@1\n# "\n',  # a key a shell takes for a word
+        "K=(\nLEAK_ONE=v@1\nX=1)\n",  # a bash array
+        "K=$[1+\nLEAK_ONE=v@1\nX=1]\n",  # bash arithmetic
+        "K=$" + chr(0) + "{X:-\nLEAK_ONE=v@1\n# }\n",  # a NUL, which the shells delete
+        "export" + chr(0x0B) + "LEAK_ONE=v@1\n",  # a vertical tab is no separator
+    ],
+)
+def test_text_a_shell_may_read_on_is_not_exported_as_a_key(tmp_path: Path, text: str) -> None:
+    details, failures = _details(tmp_path, {".envrc": text})
+    assert not failures and details
+    assert not [detail for detail in details if "LEAK_ONE" in detail]
+
+
+def test_a_key_holding_an_interpolated_default_is_withheld(tmp_path: Path) -> None:
+    # python-dotenv gives DB_NAME the value ORDERS, which ORDERS_HOST holds.
+    details, failures = _details(
+        tmp_path, {".env": "DB_NAME=${DB_NAME:-ORDERS}\nORDERS_HOST=db.internal\n"}
+    )
+    assert not failures
+    assert details == [
+        ".env:1: DB_NAME holds an unspecified credential.",
+        ".env:2: a key name holds an unspecified credential.",
+    ]
+
+
+@pytest.mark.parametrize("line", [f"# GITHUB_TOKEN={_GHP}", f"for X in {_GHP}; do :; done"])
+def test_a_vendor_shape_on_a_store_line_that_assigns_nothing_is_reported(
+    tmp_path: Path, line: str
+) -> None:
+    details, failures = _details(tmp_path, {".env": f"{line}\nPORT=1\n"})
+    assert not failures
+    assert details[0] == ".env:1: a key name holds a github credential."
+    assert _GHP not in " ".join(details)
+
+
+def test_a_store_names_the_vendor_of_a_token_after_an_escape(tmp_path: Path) -> None:
+    details, failures = _details(tmp_path, {".env": f'TOKENS="first\\n{_GHP}"\n'})
+    assert details == [".env:1: TOKENS holds a github credential."] and not failures
+
+
+@pytest.mark.parametrize("cut", [5, 12])
+def test_a_token_wrapped_inside_a_template_value_is_one_finding(tmp_path: Path, cut: int) -> None:
+    # The part after the wrap holds a JWT-shaped tail of its own, which is the same token.
+    jwt = "eyJ" + ("A1b2" * 6) + "." + "eyJ" + ("C3d4" * 6) + "." + ("E5f6" * 11)
+    details, failures = _details(tmp_path, {".env.example": f'TOKEN="{jwt[:cut]}\n{jwt[cut:]}"\n'})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
