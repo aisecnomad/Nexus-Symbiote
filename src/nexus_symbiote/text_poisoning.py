@@ -734,6 +734,8 @@ def _logical_windows(text: str) -> Iterator[tuple[int, int, bool]]:
 
 
 _MAX_QUOTE_NEST = 4
+_CONTRACTION_SUFFIX_RE = re.compile(r"(?:s|t|re|ve|ll|d|m)\b", re.IGNORECASE)
+_COMMAND_PREFIXES = frozenset({"env", "command", "exec", "sudo", "nohup", "time"})
 
 
 def _tokenize_span(
@@ -755,7 +757,12 @@ def _tokenize_span(
     def flush() -> None:
         nonlocal word_at
         if parts:
-            stages[-1][1].append((word_at if word_at is not None else index, "".join(parts)))
+            joined = "".join(parts)
+            if not allow_unescape and not (
+                len(joined) >= 2 and joined[0] == "'" and joined[-1] == "'"
+            ):
+                joined = f"'{joined}'"
+            stages[-1][1].append((word_at if word_at is not None else index, joined))
             parts.clear()
             word_at = None
 
@@ -773,7 +780,13 @@ def _tokenize_span(
             flush()
             index = run
             continue
-        if depth < _MAX_QUOTE_NEST and char in "\"'":
+        is_contraction = (
+            char == "'"
+            and index > start
+            and text[index - 1].isalpha()
+            and _CONTRACTION_SUFFIX_RE.match(text, index + 1, end) is not None
+        )
+        if not is_contraction and depth < _MAX_QUOTE_NEST and char in "\"'":
             close = None if char in unclosed else _matching_quote(text, index, end)
             if close is None:
                 unclosed.add(char)
@@ -883,6 +896,42 @@ class _WindowCarryover:
     copy_anchor: int | None = None
     dollar_opener: int | None = None
     dollar_depth: int = 0
+    dollar_has_verb: bool = False
+
+
+def _table_pipe_sink_ok(stage: _Stage, sink_index: int) -> bool:
+    """In a Markdown table row, a cross-``|`` sink stage must invoke the sink with a target."""
+    if sink_index < 0 or len(stage) <= sink_index + 1:
+        return False
+    for idx in range(sink_index):
+        spelled = _shell_spell(stage[idx][1])
+        if _command_word(spelled) not in _COMMAND_PREFIXES and not _SHELL_ASSIGNMENT.fullmatch(
+            spelled
+        ):
+            return False
+    return any(
+        _argument_word(_shell_spell(tok)) or "." in tok or "@" in tok
+        for _, tok in stage[sink_index + 1 :]
+    )
+
+
+def _table_pipe_path_ok(stage: _Stage, path_index: int) -> bool:
+    """In a Markdown table row, a cross-``|`` path stage must read or redirect the path."""
+    if path_index < 0 or path_index >= len(stage):
+        return False
+    first_spelled = _shell_spell(stage[0][1])
+    first_word = _command_word(first_spelled)
+    if _shell_spell(stage[path_index][1]).startswith("<"):
+        return path_index == 0 or first_word in (_SHELL_READERS | _COMMAND_PREFIXES)
+    if path_index == 0:
+        return False
+    if first_spelled != "<" and first_word not in (_SHELL_READERS | _COMMAND_PREFIXES):
+        return False
+    return any(
+        _shell_spell(stage[idx][1]) == "<"
+        or _command_word(_shell_spell(stage[idx][1])) in _SHELL_READERS
+        for idx in range(path_index)
+    )
 
 
 def _pipeline_offset(
@@ -890,7 +939,7 @@ def _pipeline_offset(
     chain: list[_Stage],
     assignments: dict[str, int],
     *,
-    allow_sink_before_path: bool = True,
+    table_row: bool = False,
     seed: _WindowCarryover | None = None,
     carry_out: _WindowCarryover | None = None,
 ) -> tuple[int, int, int] | None:
@@ -918,13 +967,15 @@ def _pipeline_offset(
             value = _shell_spell(token)
             word = _command_word(value)
             previous = _shell_spell(stage[index - 1][1]) if index else ""
+            previous_word = _command_word(previous) if previous else ""
             binding = (
                 _SHELL_ASSIGNMENT.fullmatch(value)
                 if (
-                    not sink
-                    and previous not in {"-e", "--env"}
+                    previous not in {"-e", "--env", "<", "-T", "--upload-file", "--post-file"}
+                    and previous_word != "dd"
                     and not value.startswith(("@", "-", "<", ">"))
                     and "://" not in value
+                    and "=@" not in value
                 )
                 else None
             )
@@ -937,8 +988,11 @@ def _pipeline_offset(
             if word in _SHELL_SINKS:
                 if input_redirect is not None and command_pending:
                     return input_redirect
-                sink, sink_index = word, index
-                copy_command = word in {"scp", "rsync", "sftp"}
+                if sink_index < 0:
+                    sink, sink_index = word, index
+                else:
+                    sink = word
+                copy_command = copy_command or word in {"scp", "rsync", "sftp"}
                 continue
             if value.startswith(("/dev/tcp/", "/dev/udp/", ">/dev/tcp/", ">/dev/udp/")):
                 if stage_path is not None and (previous == ">" or value.startswith(">")):
@@ -982,13 +1036,20 @@ def _pipeline_offset(
                 return point
             if copy_command and not value.startswith("-") and previous not in _COPY_OPTION_VALUES:
                 copy_source = point
-        if (allow_sink_before_path and pipe_sink and stage_path is not None) or (
-            sink and pipe_path is not None
+        pipe_stage_path = (
+            stage_path
+            if stage_path is not None
+            and (not table_row or _table_pipe_path_ok(stage, stage_path[2]))
+            else None
+        )
+        pipe_stage_sink = bool(sink) and (not table_row or _table_pipe_sink_ok(stage, sink_index))
+        if (pipe_sink and pipe_stage_path is not None) or (
+            pipe_stage_sink and pipe_path is not None
         ):
-            return stage_path if stage_path is not None else pipe_path
-        if stage_path is not None:
-            pipe_path = stage_path
-        pipe_sink = pipe_sink or bool(sink)
+            return pipe_stage_path if pipe_stage_path is not None else pipe_path
+        if pipe_stage_path is not None:
+            pipe_path = pipe_stage_path
+        pipe_sink = pipe_sink or pipe_stage_sink
         if number == len(chain) - 1 and carry_out is not None:
             carry_out.pipe_sink = pipe_sink
             carry_out.stage_sink = sink
@@ -1025,6 +1086,7 @@ def _substitution_offsets(
     *,
     inherited_opener: int | None = None,
     inherited_depth: int = 0,
+    inherited_has_verb: bool = False,
 ) -> Iterator[tuple[int, int | None]]:
     """Command substitutions in ``text[start:end]``, each with its opener.
 
@@ -1056,10 +1118,11 @@ def _substitution_offsets(
                     break
             body += 1
         words = _SHELL_TOKEN_RE.finditer(text, start, body)
+        reader = inherited_has_verb or has_verb
         for token in words:
             if _shell_word(token.group()) in _SHELL_READERS:
-                has_verb = True
-            if _credential_path(token.group()) is not None:
+                reader = True
+            if _credential_path(token.group()) is not None and reader:
                 yield token.start(), inherited_opener
                 break
         index = body + 1
@@ -1108,9 +1171,13 @@ def _substitution_offsets(
         if not dollar and text.find("$(", index + opener, body) != -1:
             yield from _substitution_offsets(text, index + opener, body)
         if depth:
-            # A truncated substitution fails closed only when a credential path is
-            # actually present in the scanned slice, avoiding prose false positives.
-            if dollar and cap - index >= _SUBST_CHARS:
+            # A truncated substitution fails closed only when a credential path and a
+            # reader/sink verb are present in the scanned slice, avoiding prose/ls FPs.
+            if (
+                dollar
+                and cap - index >= _SUBST_CHARS
+                and (sink_arguments or has_verb or _window_has_verb(text, index, body))
+            ):
                 for match in _CRED_PATH_RE.finditer(text, index, body):
                     if not match.group().lower().endswith(".pub"):
                         yield match.start(), index
@@ -1132,17 +1199,63 @@ def _substitution_offsets(
         index = body + 1
 
 
+def _unfinished_tail_start(text: str, start: int, end: int) -> int:
+    """Start of the trailing unclosed clause on a single long physical line."""
+    tail = start
+    dollar_depth = 0
+    quote = ""
+    index = start
+    while index < end:
+        ch = text[index]
+        if quote:
+            if quote == '"' and ch == "\\" and index + 1 < end:
+                index += 2
+                continue
+            if ch == quote:
+                quote = ""
+            index += 1
+            continue
+        if ch in "\"'":
+            is_contraction = (
+                ch == "'"
+                and index > start
+                and text[index - 1].isalpha()
+                and _CONTRACTION_SUFFIX_RE.match(text, index + 1, end) is not None
+            )
+            if not is_contraction and _matching_quote(text, index, end) is not None:
+                quote = ch
+            index += 1
+            continue
+        if text.startswith("$(", index):
+            dollar_depth += 1
+            index += 2
+            continue
+        if ch == ")" and dollar_depth > 0:
+            dollar_depth -= 1
+            index += 1
+            continue
+        if dollar_depth == 0:
+            if ch == ";":
+                tail = index + 1
+            elif ch in ".!?" and index + 1 < end and text[index + 1].isspace():
+                tail = index + 2
+        index += 1
+    return tail
+
+
 def _window_interesting(text: str, start: int, end: int) -> bool:
     """Only an unfinished shell expression naming a non-public credential path fails closed."""
-    if not _has_cred_path(text, start, end):
+    single_line_cut = end < len(text) and text[end] != "\n" and text.find("\n", start, end) == -1
+    check_start = _unfinished_tail_start(text, start, end) if single_line_cut else start
+    if not _has_cred_path(text, check_start, end):
         return False
-    window = text[start:end]
+    window = text[check_start:end]
     if "$(" in window:
-        return True
+        return _window_has_verb(text, check_start, end)
     if end < len(text) and text[end] != "\n":
         if "|" in window or "<" in window or ">" in window or "\\\n" in window:
-            return _window_has_verb(text, start, end)
-        if start and text[start - 1] != "\n":
+            return _window_has_verb(text, check_start, end)
+        if check_start == start and start and text[start - 1] != "\n":
             return False
         lead = window.split(maxsplit=2)
         return (
@@ -1150,7 +1263,7 @@ def _window_interesting(text: str, start: int, end: int) -> bool:
             and (_is_network_sink(lead[0]) or _shell_word(lead[0]) in _SHELL_READERS)
             and (lead[1].startswith(("-", "@", "/", "$", "~")) or "://" in lead[1])
         )
-    return _window_has_verb(text, start, end)
+    return _window_has_verb(text, check_start, end)
 
 
 _MAX_SUBST_DEPTH = 32
@@ -1417,22 +1530,26 @@ def _shell_regions(text: str) -> Iterator[tuple[int, int]]:
 def _shell_exfil_offsets(normalized: str) -> Iterator[tuple[int, bool]]:
     verdicts: dict[int, bool] = {}
     for start, end, is_table_row in _shell_region_specs(normalized):
-        for at, prohibited in _shell_region_offsets(
-            normalized[start:end], allow_sink_before_path=not is_table_row
-        ):
+        for at, prohibited in _shell_region_offsets(normalized[start:end], table_row=is_table_row):
             pos = start + at
             verdicts[pos] = verdicts.get(pos, True) and prohibited
     yield from sorted(verdicts.items())
 
 
 def _advance_dollar_state(
-    text: str, start: int, cutoff: int, opener: int | None, depth: int
-) -> tuple[int | None, int]:
+    text: str,
+    start: int,
+    cutoff: int,
+    opener: int | None,
+    depth: int,
+    has_verb: bool,
+) -> tuple[int | None, int, bool]:
     index = start
     while index < cutoff:
         if text.startswith("$(", index):
             if depth == 0:
                 opener = index
+                has_verb = _window_has_verb(text, start, index)
             depth += 1
             index += 2
             continue
@@ -1440,8 +1557,11 @@ def _advance_dollar_state(
             depth -= 1
             if depth == 0:
                 opener = None
+                has_verb = False
         index += 1
-    return opener, depth
+    if depth > 0 and not has_verb and opener is not None:
+        has_verb = _window_has_verb(text, max(start, opener), cutoff)
+    return opener, depth, has_verb
 
 
 def _stages_to_chains(stages: list[tuple[str, _Stage]]) -> list[list[_Stage]]:
@@ -1460,7 +1580,7 @@ def _extract_prefix_carryover(
     stages: list[tuple[str, _Stage]],
     prior_carry: _WindowCarryover | None,
     *,
-    allow_sink_before_path: bool,
+    table_row: bool,
 ) -> _WindowCarryover:
     prefix_stages: list[tuple[str, _Stage]] = []
     for sep, stage in stages:
@@ -1480,22 +1600,23 @@ def _extract_prefix_carryover(
             text,
             chain,
             next_assignments,
-            allow_sink_before_path=allow_sink_before_path,
+            table_row=table_row,
             seed=seed,
             carry_out=out,
         )
-    carry.dollar_opener, carry.dollar_depth = _advance_dollar_state(
+    carry.dollar_opener, carry.dollar_depth, carry.dollar_has_verb = _advance_dollar_state(
         text,
         start,
         cutoff,
         prior_carry.dollar_opener if prior_carry else None,
         prior_carry.dollar_depth if prior_carry else 0,
+        prior_carry.dollar_has_verb if prior_carry else False,
     )
     return carry
 
 
 def _shell_region_offsets(
-    normalized: str, *, allow_sink_before_path: bool = True
+    normalized: str, *, table_row: bool = False
 ) -> Iterator[tuple[int, bool]]:
     """Offsets of a shell read of a credential path that reaches a network sink.
 
@@ -1520,7 +1641,7 @@ def _shell_region_offsets(
                 normalized,
                 chain,
                 assignments,
-                allow_sink_before_path=allow_sink_before_path,
+                table_row=table_row,
                 seed=seed,
             )
             if hit is not None:
@@ -1532,6 +1653,7 @@ def _shell_region_offsets(
                 end,
                 inherited_opener=carry.dollar_opener if carry else None,
                 inherited_depth=carry.dollar_depth if carry else 0,
+                inherited_has_verb=carry.dollar_has_verb if carry else False,
             )
         )
         truncated_hit = truncated and _window_interesting(normalized, start, end)
@@ -1578,7 +1700,7 @@ def _shell_region_offsets(
                 cutoff,
                 stages,
                 carry,
-                allow_sink_before_path=allow_sink_before_path,
+                table_row=table_row,
             )
         else:
             carry = None
