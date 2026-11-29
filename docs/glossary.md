@@ -61,8 +61,8 @@ edge leads from the component that uses it.
 
 One module that reads one class of declarations from a checkout. The documentation
 says collector; the code and the CLI say scanner (`--scanner`, `scanners/`,
-`scanner_status`, "Running mcp scanner..."). There are eight: `mcp`, `model`,
-`prompt`, `rag`, `registry`, `a2a`, `ide_agents` and `shadowscan`.
+`scanner_status`, "Running mcp scanner..."). There are nine: `mcp`, `model`,
+`prompt`, `rag`, `registry`, `a2a`, `ide_agents`, `shadowscan` and `source`.
 
 ### Coverage gap
 
