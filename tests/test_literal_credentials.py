@@ -492,20 +492,103 @@ def test_a_token_extending_through_an_explicit_join_is_still_incomplete(tmp_path
     assert _TOKEN not in failures[0]
 
 
-def test_an_oversized_continuation_stays_incomplete(tmp_path: Path) -> None:
-    from nexus_symbiote.literal_credentials import _CANDIDATE_CHARS, _JOIN_LINES
+def _cut_guide(*tail: str) -> list[str]:
+    """A quoted value whose eighth line, the last of its first window, is ``tail[0]``."""
+    from nexus_symbiote.literal_credentials import _JOIN_LINES
 
-    lines = ['description = "Guide'] + ["Notes."] * (_JOIN_LINES - 2)
-    lines.extend(("hf_transfer", "ordinary words " + "a" * _CANDIDATE_CHARS + '"'))
-    (tmp_path / "guide.py").write_text("\n".join(lines))
-    server = _server("guide.py")
+    return ['description = "Guide', *["Notes."] * (_JOIN_LINES - 2), *tail]
+
+
+def _failures_and_risks(tmp_path: Path, name: str, lines: list[str]) -> tuple[list[str], int]:
+    (tmp_path / name).write_text("\n".join(lines) + "\n")
+    server = _server(name)
     failures: list[str] = []
-    assert (
-        apply_literal_credential_findings(AIBOM(components=[server]), tmp_path, failures=failures)
-        == 0
-    )
-    assert not server.risks
-    assert len(failures) == 1 and "bounded source window" in failures[0]
+    apply_literal_credential_findings(AIBOM(components=[server]), tmp_path, failures=failures)
+    return failures, len(server.risks)
+
+
+def test_an_oversized_ordinary_continuation_stays_collected(tmp_path: Path) -> None:
+    from nexus_symbiote.literal_credentials import _CANDIDATE_CHARS
+
+    lines = _cut_guide("hf_transfer", "ordinary words " + "a" * _CANDIDATE_CHARS + '"')
+    assert _failures_and_risks(tmp_path, "guide.py", lines) == ([], 0)
+
+
+def test_an_oversized_continuation_that_completes_a_token_is_incomplete(tmp_path: Path) -> None:
+    from nexus_symbiote.literal_credentials import _CANDIDATE_CHARS
+
+    body = ("A1B2" * 9)[:36]
+    lines = _cut_guide("ghp_", body + " " + "a" * (2 * _CANDIDATE_CHARS) + '"')
+    failures, risks = _failures_and_risks(tmp_path, "guide.py", lines)
+    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+
+
+@pytest.mark.parametrize(
+    "following",
+    [
+        "numpy==1.26.4",
+        "python-dotenv==1.0.1",
+        "huggingface_hub",
+        "sentence_transformers",
+        "torch2trt",
+        "0.1.6 or later is required here.",
+    ],
+)
+@pytest.mark.parametrize(
+    "word", ["hf_transfer", "sk-learn", "xai-sdk", "pypi-simple", "SKIP_TESTS=1"]
+)
+def test_an_ordinary_word_at_the_cut_is_not_a_token_whatever_follows_it(
+    tmp_path: Path, word: str, following: str
+) -> None:
+    lines = _cut_guide(word, following, 'End of guide."')
+    assert _failures_and_risks(tmp_path, "guide.py", lines) == ([], 0)
+
+
+@pytest.mark.parametrize("following", ["huggingface_hub", "numpy==1.26.4", "peft"])
+def test_a_continued_package_list_passes_the_scan_gate_whatever_follows_the_cut(
+    tmp_path: Path, following: str
+) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    packages = ["torch", "transformers", "accelerate", "datasets", "safetensors", "sentencepiece"]
+    packages.extend(("hf_transfer", following, "peft"))
+    install = " \\\n    ".join(["RUN pip install --no-cache-dir", *packages])
+    (tmp_path / "Dockerfile").write_text(f"FROM vllm/vllm-openai@sha256:{'a' * 64}\n{install}\n")
+
+    result = CliRunner().invoke(main, ["scan", str(tmp_path), "--no-project-policy", "--check"])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("count", [8, 9, 16, 17])
+def test_adjacent_literals_before_a_long_literal_stay_collected(tmp_path: Path, count: int) -> None:
+    from nexus_symbiote.literal_credentials import _CANDIDATE_CHARS
+
+    literals = [f'    "Sentence number {number} of the system prompt. "' for number in range(count)]
+    long_literal = '    "' + "ordinary words " * (_CANDIDATE_CHARS // 10) + '"'
+    lines = ["PROMPT = (", *literals, long_literal, ")"]
+    assert _failures_and_risks(tmp_path, "prompt.py", lines) == ([], 0)
+
+
+@pytest.mark.parametrize("gap", [[], ["\\"], ["\\", "\\"]])
+def test_a_token_split_by_a_backslash_at_the_cut_is_incomplete(
+    tmp_path: Path, gap: list[str]
+) -> None:
+    # A join-only line after the cut used to hide the second half from the one-line preview.
+    lines = _cut_guide(_TOKEN[:20] + "\\", *gap, _TOKEN[20:] + '"')
+    failures, risks = _failures_and_risks(tmp_path, "guide.sh", lines)
+    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+    assert _TOKEN[:20] not in failures[0] and _TOKEN[20:] not in failures[0]
+
+
+def test_hidden_characters_cannot_exhaust_the_preview_after_a_cut(tmp_path: Path) -> None:
+    from nexus_symbiote.literal_credentials import _CANDIDATE_CHARS
+
+    padding = "\u200b" * (4 * _CANDIDATE_CHARS)
+    lines = _cut_guide("ghp_", padding + ("A1B2" * 9)[:36] + '"')
+    failures, risks = _failures_and_risks(tmp_path, "guide.py", lines)
+    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
 
 
 def test_explanatory_words_after_a_short_label_are_not_credentials(tmp_path: Path) -> None:
