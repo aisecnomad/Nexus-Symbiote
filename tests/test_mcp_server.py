@@ -23,10 +23,12 @@ from nexus_symbiote.core.enums import (
     RiskSeverity,
     SerializationSafety,
     SideEffectProfile,
+    TrustTier,
 )
 from nexus_symbiote.core.hashing import hash_bytes
 from nexus_symbiote.core.models import (
     AgentComponent,
+    AuthorizationRecord,
     CapabilityDeclaration,
     MCPServerComponent,
     ModelComponent,
@@ -1544,6 +1546,20 @@ def test_evidence_profile_entry_carries_the_queried_handle():
         assert entry.get("ref_handle") == row["ref_handle"]
         assert entry["name"] == row["name"]
 
+    # Multi-row evidence_profile pairing preserves exact ref_handle and bom_ref per row.
+    listed = _call_tool(server, "list_components")["structuredContent"]["components"]
+    all_ev = _call_tool(server, "evidence_profile")["structuredContent"]["components"]
+    assert [(r["ref_handle"], r["bom_ref"], r["name"]) for r in all_ev] == [
+        (r["ref_handle"], r["bom_ref"], r["name"]) for r in listed
+    ]
+    paged_ev = _call_tool(server, "evidence_profile", {"offset": 1, "limit": 2})[
+        "structuredContent"
+    ]
+    assert paged_ev["truncated"] is False
+    assert [(r["ref_handle"], r["name"]) for r in paged_ev["components"]] == [
+        (r["ref_handle"], r["name"]) for r in listed[1:3]
+    ]
+
 
 def test_reply_cap_evicts_self_reported_before_bound_kev_and_pages_dependents(tmp_path):
     # 1. 60 large self-reported advisories + 1 real bound KEV row -> bound KEV MUST survive cap!
@@ -1614,9 +1630,9 @@ def test_clean_text_oversized_neutralizes_highest_sev_worst_key_collision_and_st
     crit = RiskAssessment(severity=RiskSeverity.CRITICAL, category="c", detail="h")
     assert _highest_sev([low, crit]) == "critical"
 
-    # _clean_value preserves colliding cleaned dict keys without dropping values.
-    colliding = _clean_value({"a\u200b": 1, "a\u200c": 2})
-    assert len(colliding) == 2 and sorted(colliding.values()) == [1, 2]
+    # _clean_value preserves colliding cleaned dict keys without dropping values (4-way).
+    colliding = _clean_value({"a\u200b": 1, "a\u200c": 2, "a\u200d": 3, "a\ufeff": 4})
+    assert colliding == {"a\ufffd": 1, "a\ufffd#2": 2, "a\ufffd#3": 3, "a\ufffd#4": 4}
 
     # Arbitrary 'word: value' line does NOT enter Content-Length header mode and swallow next request.
     server = OfflineMCPServer(_build_rich_bom())
@@ -1631,3 +1647,305 @@ def test_clean_text_oversized_neutralizes_highest_sev_worst_key_collision_and_st
     assert len(replies) == 2
     assert replies[0]["error"]["code"] == -32700
     assert replies[1] == {"id": 9, "jsonrpc": "2.0", "result": {}}
+
+
+def test_clean_text_probe_partial_run_drop_and_secret_independent_marker():
+    from nexus_symbiote.mcp_server import MAX_FIELD_CHARS, _clean_text
+
+    # 1. Early secret shrinks cleaned below MAX_FIELD_CHARS; straddling secret at raw 2560
+    # MUST NOT leak its 39-char prefix!
+    tok_ghp = "ghp_Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78"
+    prefix = "token=" + ("A" * 700) + " "
+    pad_len = (MAX_FIELD_CHARS + 512) - len(prefix) - (len(tok_ghp) - 1)
+    shrunk_raw = prefix + ("b" * pad_len) + tok_ghp
+    cleaned = _clean_text(shrunk_raw)
+    assert "token=***" in cleaned
+    assert "ghp" not in cleaned
+    assert "[truncated; redacted_sha256=" in cleaned
+
+    # Also test a short (<8 char) partial prefix straddling raw offset 2560.
+    short_pad = (MAX_FIELD_CHARS + 512) - len(prefix) - 4
+    short_straddle = prefix + ("b" * short_pad) + "ghp_" + ("Z" * 36)
+    assert "ghp" not in _clean_text(short_straddle)
+
+    # When raw[probe_len] is whitespace, the clean token just before offset 2560 stays intact.
+    clean_end = prefix + ("b " * ((MAX_FIELD_CHARS + 512 - len(prefix)) // 2))
+    if len(clean_end) < MAX_FIELD_CHARS + 512:
+        clean_end += " " * (MAX_FIELD_CHARS + 512 - len(clean_end))
+    clean_end += " keep_tail"
+    assert "token=***" in _clean_text(clean_end)
+
+    # 2. Marker depends ONLY on the displayed redacted prefix (independent of raw secret & +512 probe).
+    base_head = "prefix " + ("x " * 1100)
+    assert _clean_text(base_head + "ghp_" + ("1" * 36)) == _clean_text(
+        base_head + "ghp_" + ("2" * 36)
+    )
+    redacted_head_a = "token=" + ("A" * 40) + " " + ("x " * 1100) + "tail_one"
+    redacted_head_b = "token=" + ("B" * 40) + " " + ("x " * 1100) + "tail_two"
+    assert _clean_text(redacted_head_a) == _clean_text(redacted_head_b)
+    # Differing only in the hidden +512 probe window produces the exact same marker.
+    probe_base = "w " * (MAX_FIELD_CHARS // 2)
+    assert len(probe_base) == MAX_FIELD_CHARS
+    assert _clean_text(probe_base + " hidden_one") == _clean_text(probe_base + " hidden_two")
+
+
+def test_trifecta_oversized_finding_bounded_ranked_with_handles_and_shadowed_refs_paged():
+    # 25 shadowing tools across trust tiers + 2 colliding evil tools -> 27 total.
+    evil_a = ToolComponent(
+        bom_ref="tool:evil" + chr(0x2764) + chr(0xFE0F) + ".pkl",
+        name="fetch",
+        mcp_server_ref="mcp:s-evil-a",
+        trust_tier=TrustTier.UNTRUSTED_PUBLIC,
+    )
+    evil_b = ToolComponent(
+        bom_ref="tool:evil" + chr(0x2764) + chr(0xFFFD) + ".pkl",
+        name="fetch",
+        mcp_server_ref="mcp:s-evil-b",
+        trust_tier=TrustTier.UNTRUSTED_PUBLIC,
+    )
+    other_tools = [
+        ToolComponent(
+            bom_ref=f"tool:srv-{i:02d}:fetch",
+            name="fetch",
+            mcp_server_ref=f"mcp:s-{i:02d}",
+            trust_tier=(TrustTier.INTERNAL_VERIFIED if i < 10 else TrustTier.THIRD_PARTY_UNSIGNED),
+        )
+        for i in range(25)
+    ]
+    agent = AgentComponent(
+        bom_ref="agent:scope",
+        name="scope-agent",
+        tool_refs=[evil_a.bom_ref],
+    )
+    srv_a = MCPServerComponent(bom_ref="mcp:s-evil-a", name="s-evil-a")
+    srv_b = MCPServerComponent(bom_ref="mcp:s-evil-b", name="s-evil-b")
+    bom = AIBOM(components=[agent, srv_a, srv_b, evil_a, evil_b, *other_tools])
+    server = OfflineMCPServer(bom)
+
+    # 1. Oversized shadowing finding is NOT dropped; component_refs & evidence bounded to 20.
+    res = _call_tool(server, "trifecta_flows", {"limit": 10})
+    assert res["isError"] is False
+    sc = res["structuredContent"]
+    assert sc["total"] >= 1
+    shadow_finding = next(f for f in sc["findings"] if f["kind"] == "tool_shadowing")
+    assert len(shadow_finding["component_refs"]) == 20
+    assert shadow_finding["component_refs_total"] == 27
+    assert shadow_finding["component_refs_truncated"] is True
+    assert len(shadow_finding["evidence"]) == 20
+    assert shadow_finding["evidence_total"] == 27
+    assert shadow_finding["evidence_truncated"] is True
+    assert shadow_finding["evidence"][0]["trust_tier"] == "untrusted-public"
+
+    # Colliding evil tools carry distinct ref_handles in component_refs, evidence, and shadowed_refs.
+    ev_handles = {
+        e["ref_handle"] for e in shadow_finding["evidence"] if "evil" in e["component_ref"]
+    }
+    assert len(ev_handles) == 2
+    ref_handles = {
+        r["ref_handle"] for r in shadow_finding["component_refs"] if "evil" in r["bom_ref"]
+    }
+    assert len(ref_handles) == 2
+    assert ev_handles == ref_handles
+    assert any(
+        "server_ref_handle" in e for e in shadow_finding["evidence"] if "evil" in e["component_ref"]
+    )
+
+    # 2. shadowed_refs paging sets truncated=True even when findings fit.
+    paged = _call_tool(server, "trifecta_flows", {"offset": 1, "limit": 2})["structuredContent"]
+    assert paged["shadowed_refs_total"] == 27
+    assert len(paged["shadowed_refs"]) == 2
+    assert paged["truncated"] is True
+    assert all("ref_handle" in item for item in paged["shadowed_refs"])
+
+
+def test_blast_radius_all_lists_paged_with_handles_and_self_reported_truncation(tmp_path):
+    subj = ToolComponent(
+        bom_ref="tool:subject",
+        name="subject",
+        properties={"env_vars_referenced": ["API_KEY_1", "API_KEY_2", "API_KEY_3"]},
+    )
+    agents = [
+        AgentComponent(
+            bom_ref=f"agent:a{i}",
+            name=f"a{i}",
+            authorizations=[AuthorizationRecord(principal=f"principal-{i}", action="read")],
+        )
+        for i in range(3)
+    ]
+    gws = [
+        MCPServerComponent(
+            bom_ref=f"mcp:gw{i}",
+            name=f"gw{i}",
+            properties={
+                "mcp_role": "gateway",
+                "env_vars_referenced": ["API_KEY_1", "API_KEY_2", "API_KEY_3"],
+            },
+        )
+        for i in range(3)
+    ]
+    evil_a = ToolComponent(
+        bom_ref="tool:evil\u200b.pkl",
+        name="evil-a",
+        properties={
+            "env_vars_referenced": ["API_KEY_1"],
+            "advisories": [{"id": f"CVE-SELF-{i}", "severity": "high"} for i in range(4)],
+        },
+    )
+    evil_b = ToolComponent(
+        bom_ref="tool:evil\u200c.pkl",
+        name="evil-b",
+        properties={"env_vars_referenced": ["API_KEY_1"]},
+    )
+    edges = [
+        *[
+            DependencyEdge(
+                source_ref=f"agent:a{i}", target_ref="tool:subject", relationship="invokes"
+            )
+            for i in range(3)
+        ],
+        *[
+            DependencyEdge(
+                source_ref="tool:subject", target_ref=f"mcp:gw{i}", relationship="depends-on"
+            )
+            for i in range(3)
+        ],
+        DependencyEdge(
+            source_ref="tool:subject", target_ref=evil_a.bom_ref, relationship="depends-on"
+        ),
+        DependencyEdge(
+            source_ref="tool:subject", target_ref=evil_b.bom_ref, relationship="depends-on"
+        ),
+    ]
+    bom = AIBOM(components=[subj, *agents, *gws, evil_a, evil_b], dependencies=edges)
+    digest = hash_bytes(bom.to_native_json().encode())
+    report = AdvisoryReport(
+        components_checked=1,
+        inventory_sha256=digest,
+        errors=[],
+        advisories=[
+            {"id": f"CVE-BOUND-{i}", "component_ref": evil_a.bom_ref, "severity": "critical"}
+            for i in range(4)
+        ]
+        + [{"id": "CVE-UNMAPPED", "component_ref": "pkg:not-in-bom", "severity": "low"}],
+    ).to_dict()
+    adv_path = tmp_path / "adv.json"
+    adv_path.write_text(json.dumps(report), encoding="utf-8")
+    loaded = load_advisory_report(adv_path, expected_inventory_sha256=digest)
+    server = OfflineMCPServer(bom, advisory_report=loaded)
+
+    br = _call_tool(
+        server, "blast_radius", {"component_ref": "tool:subject", "offset": 1, "limit": 2}
+    )["structuredContent"]
+    for list_key in (
+        "affected_agents",
+        "dependent_components",
+        "reachable_components",
+        "declared_principals",
+        "mcp_gateways",
+        "reachable_advisories",
+        "self_reported_advisories",
+    ):
+        assert len(br[list_key]) <= 2
+        assert br[f"{list_key}_total"] >= 3
+    assert br["truncated"] is True
+    assert br["self_reported_advisories_truncated"] is True
+    assert br["shared_credential_surfaces_total"] == 3
+    assert len(br["shared_credential_surfaces"]) == 2
+    assert all(len(v) <= 2 for v in br["shared_credential_surfaces"].values())
+    assert all("ref_handle" in r for r in br["affected_agents"])
+    assert all("ref_handle" in r for r in br["mcp_gateways"])
+    assert all("ref_handle" in a for a in br["reachable_advisories"])
+    assert all("ref_handle" in a for a in br["self_reported_advisories"])
+
+    # Full page clears truncation flags and preserves distinct handles for colliding refs.
+    full_br = _call_tool(server, "blast_radius", {"component_ref": "tool:subject", "limit": 50})[
+        "structuredContent"
+    ]
+    assert full_br["truncated"] is False
+    assert full_br["self_reported_advisories_truncated"] is False
+    evil_handles = {
+        r["ref_handle"] for r in full_br["reachable_components"] if "evil" in r["bom_ref"]
+    }
+    assert len(evil_handles) == 2
+
+    # get_advisories self_reported truncation flags + ref_handle + unmapped bound row + no-report branch.
+    adv_p1 = _call_tool(server, "get_advisories", {"limit": 1})["structuredContent"]
+    assert adv_p1["truncated"] is True
+    assert adv_p1["self_reported_advisories_truncated"] is True
+    assert "ref_handle" in adv_p1["self_reported_advisories"][0]
+    adv_all = _call_tool(server, "get_advisories", {"limit": 50})["structuredContent"]
+    assert adv_all["truncated"] is False
+    assert adv_all["self_reported_advisories_truncated"] is False
+    unmapped = next(a for a in adv_all["advisories"] if a["id"] == "CVE-UNMAPPED")
+    assert "ref_handle" not in unmapped
+
+    no_rep_srv = OfflineMCPServer(bom)
+    no_rep_adv = _call_tool(no_rep_srv, "get_advisories", {"limit": 1})["structuredContent"]
+    assert "report" not in no_rep_adv
+    assert no_rep_adv["self_reported_advisories_truncated"] is True
+
+
+def test_capper_refill_fail_closed_is_error_name_contains_and_whitespace_header(monkeypatch):
+    from nexus_symbiote import mcp_server
+    from nexus_symbiote.mcp_server import _cap_reply_payload
+
+    # 1. Capper refills earlier-emptied lower-priority lists when spare room remains.
+    refilled = _cap_reply_payload(
+        {
+            "shadowed_refs": ["s1", "s2", "s3"],
+            "findings": [{"detail": "x" * 250} for _ in range(5)],
+            "count": 5,
+            "total": 5,
+            "truncated": False,
+        },
+        max_bytes=800,
+    )
+    assert refilled["reply_truncated"] is True
+    assert len(refilled["findings"]) >= 1
+    assert len(refilled["shadowed_refs"]) >= 1
+    assert len(json.dumps(refilled, indent=2, sort_keys=True).encode("utf-8")) <= 800
+
+    # 2. Single oversized primary finding fails closed with error (never findings=[] & isError=False).
+    single_over = _cap_reply_payload(
+        {"count": 1, "total": 1, "truncated": False, "findings": [{"detail": "x" * 2000}]},
+        max_bytes=1024,
+    )
+    assert single_over["reply_truncated"] is True
+    assert "error" in single_over
+
+    # 3. End-to-end _tool_result sets isError=True when capper/wire budget cannot hold reply.
+    huge_comp = ToolComponent(
+        bom_ref="tool:huge",
+        name=f"secret-name-{_SYNTHETIC_FIXTURE}",
+        risks=[
+            RiskAssessment(severity=RiskSeverity.HIGH, category="oversight_gap", detail="d" * 1800)
+        ],
+    )
+    srv = OfflineMCPServer(AIBOM(components=[huge_comp]))
+    # name_contains checks precomputed display name (redacted '***', never raw secret).
+    assert (
+        _call_tool(srv, "list_components", {"name_contains": _SYNTHETIC_FIXTURE})[
+            "structuredContent"
+        ]["total"]
+        == 0
+    )
+    assert (
+        _call_tool(srv, "list_components", {"name_contains": "***"})["structuredContent"]["total"]
+        == 1
+    )
+
+    monkeypatch.setattr(mcp_server, "MAX_REPLY_BYTES", 200)
+    fallback_res = _call_tool(srv, "get_findings", {"limit": 1})
+    assert fallback_res["isError"] is True
+    assert "error" in fallback_res["structuredContent"]
+
+    # 4. Whitespace-only header separator terminates Content-Length headers cleanly.
+    body = json.dumps({"jsonrpc": "2.0", "id": 11, "method": "ping"}).encode("ascii")
+    framed = f"Content-Length: {len(body)}\r\n \r\n".encode("ascii") + body
+    out = io.BytesIO()
+    assert run_mcp_server_streams(srv, client_in=io.BytesIO(framed), client_out=out) == 0
+    assert json.loads(out.getvalue().split(b"\r\n\r\n", 1)[1]) == {
+        "id": 11,
+        "jsonrpc": "2.0",
+        "result": {},
+    }

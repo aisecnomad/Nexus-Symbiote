@@ -43,6 +43,7 @@ MAX_FIELD_CHARS = 2048
 MAX_REPLY_BYTES = 256 * 1024
 DEFAULT_MAX_ITEMS = 200
 DEFAULT_LIST_LIMIT = 50
+MAX_TRIFECTA_EVIDENCE = 20
 MAX_OFFSET = 100_000
 DEFAULT_MAX_REQUESTS = 10_000
 MAX_ALLOWED_REQUESTS = 100_000
@@ -63,7 +64,15 @@ _SEVERITY_ORDER: dict[str, int] = {
     "info": 0,
 }
 _CONTENT_LENGTH_RE = re.compile(r"^content-length:\s*(\d+)$", re.IGNORECASE | re.ASCII)
-_TRAILING_TOKEN_RUN = re.compile(r"[A-Za-z0-9_.-]{8,}$")
+_TRAILING_TOKEN_RUN = re.compile(r"[A-Za-z0-9_.+/=-]+$")
+_TRUST_TIER_PRIORITY: dict[str, int] = {
+    "untrusted-public": 0,
+    "unknown": 1,
+    "third-party-unsigned": 2,
+    "third-party-signed": 3,
+    "internal-unverified": 4,
+    "internal-verified": 5,
+}
 
 _READ_ONLY_ANNOTATIONS: dict[str, bool] = {
     "readOnlyHint": True,
@@ -76,23 +85,19 @@ _SEV_PROP: dict[str, Any] = {
     "type": "string",
     "enum": ["critical", "high", "medium", "low", "info"],
 }
+_STR_PROP: dict[str, Any] = {"type": "string", "maxLength": MAX_FILTER_CHARS}
 _PAGE_PROPS: dict[str, Any] = {
     "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
     "limit": {"type": "integer", "minimum": 1, "maximum": DEFAULT_MAX_ITEMS},
 }
 _REF_PROP: dict[str, Any] = {
-    "type": "string",
-    "maxLength": MAX_FILTER_CHARS,
+    **_STR_PROP,
     "description": "Component ref_handle or exact unaltered bom_ref.",
 }
 
 
 def _tool_def(
-    name: str,
-    description: str,
-    properties: dict[str, Any],
-    *,
-    required: list[str] | None = None,
+    name: str, description: str, properties: dict[str, Any], *, required: list[str] | None = None
 ) -> dict[str, Any]:
     schema: dict[str, Any] = {
         "type": "object",
@@ -121,8 +126,8 @@ _TOOLS: tuple[dict[str, Any], ...] = (
         "List components in the AgentBOM with opaque per-session ref_handle values, "
         "risk classes, versions, assurance levels, and highest severities.",
         {
-            "component_type": {"type": "string", "maxLength": MAX_FILTER_CHARS},
-            "name_contains": {"type": "string", "maxLength": MAX_FILTER_CHARS},
+            "component_type": dict(_STR_PROP),
+            "name_contains": dict(_STR_PROP),
             "min_severity": dict(_SEV_PROP),
             "assurance_level": {"type": "string", "enum": ["declared", "observed", "verified"]},
             **_PAGE_PROPS,
@@ -134,7 +139,7 @@ _TOOLS: tuple[dict[str, Any], ...] = (
         "EU AI Act, ISO 42001, and CWE crosswalk references.",
         {
             "severity": dict(_SEV_PROP),
-            "category": {"type": "string", "maxLength": MAX_FILTER_CHARS},
+            "category": dict(_STR_PROP),
             "component_ref": dict(_REF_PROP),
             **_PAGE_PROPS,
         },
@@ -171,10 +176,7 @@ _TOOLS: tuple[dict[str, Any], ...] = (
     _tool_def(
         "minimum_elements",
         "Evaluate G7 AI SBOM minimum-element coverage of the AgentBOM CycloneDX 1.7 export.",
-        {
-            "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-        },
+        {**_PAGE_PROPS, "limit": {"type": "integer", "minimum": 1, "maximum": 100}},
     ),
 )
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {tool["name"]: tool["inputSchema"] for tool in _TOOLS}
@@ -200,17 +202,34 @@ class FrameError(ValueError):
 def _clean_text(value: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
     raw = str(value)
     # Redact past max_chars before slicing so secrets straddling the boundary are masked.
-    probe = raw[: max_chars + 512] if len(raw) > max_chars else raw
+    if len(raw) > max_chars:
+        probe = raw[: max_chars + 512]
+        # Drop any partial token straddling the probe cutoff before redacting so prior
+        # redactions cannot shrink cleaned below max_chars and expose an unredacted prefix.
+        if len(probe) < len(raw) and not raw[len(probe)].isspace():
+            probe = _TRAILING_TOKEN_RUN.sub("", probe)
+    else:
+        probe = raw
     cleaned = neutralize(redact_text(probe))
     if len(raw) > max_chars or len(cleaned) > max_chars:
         head = cleaned[:max_chars]
-        # Drop any trailing partial token fragment cut at the boundary.
+        # Drop any trailing partial token fragment cut at the display boundary.
         if len(cleaned) > max_chars and not cleaned[max_chars].isspace():
             head = _TRAILING_TOKEN_RUN.sub("", head)
-        # Hash the redacted prefix (never the raw unredacted string) so no secret oracle exists.
-        digest = hashlib.sha256(cleaned.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+        # Hash only the displayed redacted prefix so no hidden-window secret oracle exists.
+        digest = hashlib.sha256(head.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
         return f"{head}... [truncated; redacted_sha256={digest}]"
     return cleaned
+
+
+def _put_clean_key(out: dict[str, Any], raw_key: object, val: Any) -> None:
+    ck = _clean_text(raw_key)
+    if ck in out:
+        n = 2
+        while f"{ck}#{n}" in out:
+            n += 1
+        ck = f"{ck}#{n}"
+    out[ck] = val
 
 
 def _clean_value(value: Any, *, depth: int = 0) -> Any:
@@ -222,13 +241,7 @@ def _clean_value(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            ck = _clean_text(k)
-            if ck in out:
-                n = 2
-                while f"{ck}#{n}" in out:
-                    n += 1
-                ck = f"{ck}#{n}"
-            out[ck] = _clean_value(v, depth=depth + 1)
+            _put_clean_key(out, k, _clean_value(v, depth=depth + 1))
         return out
     if isinstance(value, list | tuple):
         return [_clean_value(item, depth=depth + 1) for item in value]
@@ -240,15 +253,7 @@ def _severity_rank(severity: object) -> int:
 
 
 def _highest_sev(risks: list[Any]) -> str | None:
-    best: str | None = None
-    best_rank = -1
-    for risk in risks:
-        sev = risk.severity.value
-        rank = _SEVERITY_ORDER.get(sev, -1)
-        if rank > best_rank:
-            best_rank = rank
-            best = sev
-    return best
+    return max((r.severity.value for r in risks), key=_severity_rank, default=None)
 
 
 def _validate_tool_args(tool_name: str, args: Mapping[str, Any]) -> str | None:
@@ -322,6 +327,12 @@ class _AdvisoryEntry:
         return payload
 
 
+def _str_tuple(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(sorted({item.strip() for item in raw if isinstance(item, str) and item.strip()}))
+
+
 def _normalize_advisory_row(
     raw: Mapping[str, Any],
     *,
@@ -335,20 +346,9 @@ def _normalize_advisory_row(
     sev_raw = raw.get("severity")
     severity = sev_raw.lower() if isinstance(sev_raw, str) else "unknown"
     kev = raw.get("in_kev")
-    aliases_raw = raw.get("aliases")
-    aliases = (
-        tuple(sorted({a.strip() for a in aliases_raw if isinstance(a, str) and a.strip()}))
-        if isinstance(aliases_raw, list)
-        else ()
-    )
     fixed_raw = raw.get("fixed_versions")
     if not isinstance(fixed_raw, list) and isinstance(raw.get("fixed"), list):
         fixed_raw = raw.get("fixed")
-    fixed_versions = (
-        tuple(sorted({f.strip() for f in fixed_raw if isinstance(f, str) and f.strip()}))
-        if isinstance(fixed_raw, list)
-        else ()
-    )
     epss_raw = raw.get("epss_score")
     epss_score = (
         float(epss_raw)
@@ -363,13 +363,13 @@ def _normalize_advisory_row(
         advisory_id=adv_id.strip(),
         component_ref=component_ref,
         severity=severity if severity in _SEVERITY_ORDER else "unknown",
-        aliases=aliases,
+        aliases=_str_tuple(raw.get("aliases")),
         package=str(raw.get("package", "")).strip(),
         version=str(raw.get("version", "")).strip(),
         ecosystem=str(raw.get("ecosystem", "")).strip(),
         source=source,
         summary=summary,
-        fixed_versions=fixed_versions,
+        fixed_versions=_str_tuple(fixed_raw),
         in_kev=kev if isinstance(kev, bool) and not lacks_kev_catalog else None,
         epss_score=epss_score,
     )
@@ -426,6 +426,37 @@ def _collect_advisories(
     return sorted(bound.values(), key=sort_key), sorted(embedded_map.values(), key=sort_key)
 
 
+def _paged(key: str, page: list[Any], total: int, offset: int, **extra: Any) -> dict[str, Any]:
+    return {
+        **extra,
+        "total": total,
+        "offset": offset,
+        "count": len(page),
+        "truncated": offset + len(page) < total,
+        key: page,
+    }
+
+
+def _filter_advisories(
+    entries: list[_AdvisoryEntry],
+    resolved_ref: str | None,
+    min_rank: int,
+    *,
+    kev_only: bool = False,
+) -> list[_AdvisoryEntry]:
+    return [
+        entry
+        for entry in entries
+        if (resolved_ref is None or entry.component_ref == resolved_ref)
+        and (
+            min_rank < 0
+            or entry.severity == "unknown"
+            or _severity_rank(entry.severity) >= min_rank
+        )
+        and (not kev_only or entry.in_kev is True)
+    ]
+
+
 class OfflineMCPServer:
     """Offline read-only JSON-RPC 2.0 MCP server over one loaded AgentBOM."""
 
@@ -447,6 +478,8 @@ class OfflineMCPServer:
         self._handle_to_ref: dict[str, str] = {}
         self._ref_to_handle: dict[str, str] = {}
         self._ref_to_display: dict[str, str] = {}
+        self._display_names: dict[str, str] = {}
+        self._trust_by_ref: dict[str, str] = {}
         self._ref_collision_counts: dict[str, int] = {}
         self._altered_displays: set[str] = set()
         self._risks_by_ref: dict[str, list[Any]] = {}
@@ -460,6 +493,8 @@ class OfflineMCPServer:
             self._handle_to_ref[handle] = raw_ref
             self._ref_to_handle[raw_ref] = handle
             self._ref_to_display[raw_ref] = display
+            self._display_names[raw_ref] = _clean_text(comp.name)
+            self._trust_by_ref[raw_ref] = comp.trust_tier.value
             self._ref_collision_counts[display] = self._ref_collision_counts.get(display, 0) + 1
             if display != raw_ref:
                 self._altered_displays.add(display)
@@ -474,9 +509,9 @@ class OfflineMCPServer:
     def _resolve_component_ref(self, query: str) -> str:
         if query in self._handle_to_ref:
             return self._handle_to_ref[query]
-        # Refuse altered or colliding references BEFORE checking exact raw refs so a
-        # non-idempotent altered display cannot silently resolve to another component.
-        if query in self._altered_displays or self._ref_collision_counts.get(query, 0) > 1:
+        # Refuse altered/colliding displays BEFORE exact raw refs so a non-idempotent display
+        # cannot silently route to another component.
+        if query in self._altered_displays:
             raise ValueError(
                 "Displayed component_ref was altered or is ambiguous; "
                 "pass the opaque ref_handle from list_components."
@@ -484,6 +519,31 @@ class OfflineMCPServer:
         if query in self._ref_to_handle:
             return query
         raise ValueError("Unknown component_ref")
+
+    def _is_ambiguous_ref(self, raw_ref: str, display: str) -> bool:
+        return (
+            self._ref_collision_counts.get(display, 0) > 1
+            or self._ref_collision_counts.get(raw_ref, 0) > 1
+        )
+
+    def _ref_entry(self, raw_ref: str) -> dict[str, Any]:
+        display = (
+            self._ref_to_display[raw_ref]
+            if raw_ref in self._ref_to_display
+            else _clean_text(raw_ref)
+        )
+        entry: dict[str, Any] = {"bom_ref": display}
+        if (handle := self._ref_to_handle.get(raw_ref)) is not None:
+            entry["ref_handle"] = handle
+        if self._is_ambiguous_ref(raw_ref, display):
+            entry["bom_ref_ambiguous"] = True
+        return entry
+
+    def _advisory_dict(self, entry: _AdvisoryEntry) -> dict[str, Any]:
+        row = entry.to_dict()
+        if (handle := self._ref_to_handle.get(entry.component_ref)) is not None:
+            row["ref_handle"] = handle
+        return row
 
     def _trifecta(self) -> TrifectaReport:
         if self._trifecta_cache is None:
@@ -571,31 +631,15 @@ class OfflineMCPServer:
         return self._error(req_id, -32601, "Unsupported method")
 
     def _dispatch_tool(self, req_id: Any, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
-        validation_error = _validate_tool_args(name, args)
-        if validation_error is not None:
-            return self._error(req_id, -32602, validation_error)
+        if (err := _validate_tool_args(name, args)) is not None:
+            return self._error(req_id, -32602, err)
         try:
-            if name == "inventory_summary":
-                payload = self._tool_inventory_summary()
-            elif name == "list_components":
-                payload = self._tool_list_components(args)
-            elif name == "get_findings":
-                payload = self._tool_get_findings(args)
-            elif name == "get_advisories":
-                payload = self._tool_get_advisories(args)
-            elif name == "blast_radius":
-                payload = self._tool_blast_radius(args)
-            elif name == "trifecta_flows":
-                payload = self._tool_trifecta_flows(args)
-            elif name == "evidence_profile":
-                payload = self._tool_evidence_profile(args)
-            else:
-                payload = self._tool_minimum_elements(args)
+            payload = getattr(self, f"_tool_{name}")(args)
         except (ValueError, RecursionError) as exc:
             return self._tool_result(req_id, {"error": _clean_text(exc)}, is_error=True)
         return self._tool_result(req_id, payload, is_error=False)
 
-    def _tool_inventory_summary(self) -> dict[str, Any]:
+    def _tool_inventory_summary(self, _args: Mapping[str, Any] | None = None) -> dict[str, Any]:
         by_type: dict[str, int] = {}
         sev_counts: dict[str, int] = dict.fromkeys(_SEVERITY_ORDER, 0)
         for comp in self._components_sorted:
@@ -615,12 +659,8 @@ class OfflineMCPServer:
         }
         if self.advisory_report is not None:
             advisory_meta["report"] = {
-                "sha256": self.advisory_report.sha256,
-                "coverage": self.advisory_report.coverage,
-                "checked": self.advisory_report.checked,
-                "skipped": self.advisory_report.skipped,
-                "excluded": self.advisory_report.excluded,
-                "errors": self.advisory_report.errors,
+                k: getattr(self.advisory_report, k)
+                for k in ("sha256", "coverage", "checked", "skipped", "excluded", "errors")
             }
         return {
             "spec_version": self.bom.metadata.spec_version,
@@ -663,12 +703,8 @@ class OfflineMCPServer:
                 continue
             if isinstance(assurance_filter, str) and comp.assurance_level.value != assurance_filter:
                 continue
-            if needle is not None:
-                raw_name = comp.name
-                if (
-                    raw_name.isascii() and needle not in raw_name.lower() and needle not in "***"
-                ) or needle not in _clean_text(raw_name).lower():
-                    continue
+            if needle is not None and needle not in self._display_names[comp.bom_ref].lower():
+                continue
             risks = self._risks_by_ref[comp.bom_ref]
             highest = _highest_sev(risks)
             if min_rank >= 0 and _severity_rank(highest) < min_rank:
@@ -681,17 +717,13 @@ class OfflineMCPServer:
             cls = classify(comp)
             purl = getattr(comp, "package_url", None)
             display_ref = self._ref_to_display[comp.bom_ref]
-            ambiguous = (
-                self._ref_collision_counts.get(display_ref, 0) > 1
-                or self._ref_collision_counts.get(comp.bom_ref, 0) > 1
-            )
             page.append(
                 {
                     "ref_handle": self._ref_to_handle[comp.bom_ref],
                     "bom_ref": display_ref,
                     "bom_ref_altered": display_ref != comp.bom_ref,
-                    "bom_ref_ambiguous": ambiguous,
-                    "name": _clean_text(comp.name),
+                    "bom_ref_ambiguous": self._is_ambiguous_ref(comp.bom_ref, display_ref),
+                    "name": self._display_names[comp.bom_ref],
                     "component_type": comp.component_type.value,
                     "version": _clean_text(comp.version) if comp.version else None,
                     "package_url": _clean_text(purl) if isinstance(purl, str) else None,
@@ -703,25 +735,18 @@ class OfflineMCPServer:
                     "advisory_count": len(self._advisories_by_ref.get(comp.bom_ref, ())),
                 }
             )
-        return {
-            "total": len(matched_comps),
-            "offset": offset,
-            "count": len(page),
-            "truncated": offset + len(page) < len(matched_comps),
-            "components": page,
-        }
+        return _paged("components", page, len(matched_comps), offset)
 
     def _tool_get_findings(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        sev_filter = args.get("severity")
-        cat_filter = args.get("category")
-        ref_filter = args.get("component_ref")
-        offset = args.get("offset", 0)
-        limit = args.get("limit", DEFAULT_LIST_LIMIT)
-
+        sev_filter, cat_filter, ref_filter = (
+            args.get("severity"),
+            args.get("category"),
+            args.get("component_ref"),
+        )
+        offset, limit = args.get("offset", 0), args.get("limit", DEFAULT_LIST_LIMIT)
         resolved_ref = (
             self._resolve_component_ref(ref_filter) if isinstance(ref_filter, str) else None
         )
-
         raw_items: list[tuple[int, str, str, str, Any, Any]] = []
         for comp in self._components_sorted:
             if resolved_ref is not None and comp.bom_ref != resolved_ref:
@@ -742,88 +767,50 @@ class OfflineMCPServer:
                     )
                 )
         raw_items.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
-        page_rows = raw_items[offset : offset + limit]
-        page: list[dict[str, Any]] = []
-        for _, _, _, _, comp, risk in page_rows:
-            refs = crosswalk_references(risk.category, RiskSeverity(risk.severity.value))
-            page.append(
-                {
-                    "ref_handle": self._ref_to_handle[comp.bom_ref],
-                    "component_ref": self._ref_to_display[comp.bom_ref],
-                    "component_name": _clean_text(comp.name),
-                    "severity": risk.severity.value,
-                    "category": _clean_text(risk.category),
-                    "detail": _clean_text(risk.detail),
-                    "recommendation": (
-                        _clean_text(risk.recommendation) if risk.recommendation else None
-                    ),
-                    "frameworks": [{"framework": r.framework, "entry": r.entry} for r in refs],
-                }
-            )
-        return {
-            "total": len(raw_items),
-            "offset": offset,
-            "count": len(page),
-            "truncated": offset + len(page) < len(raw_items),
-            "findings": page,
-        }
+        page = [
+            {
+                "ref_handle": self._ref_to_handle[comp.bom_ref],
+                "component_ref": self._ref_to_display[comp.bom_ref],
+                "component_name": self._display_names[comp.bom_ref],
+                "severity": risk.severity.value,
+                "category": _clean_text(risk.category),
+                "detail": _clean_text(risk.detail),
+                "recommendation": (
+                    _clean_text(risk.recommendation) if risk.recommendation else None
+                ),
+                "frameworks": [
+                    {"framework": r.framework, "entry": r.entry}
+                    for r in crosswalk_references(risk.category, RiskSeverity(risk.severity.value))
+                ],
+            }
+            for _, _, _, _, comp, risk in raw_items[offset : offset + limit]
+        ]
+        return _paged("findings", page, len(raw_items), offset)
 
     def _tool_get_advisories(self, args: Mapping[str, Any]) -> dict[str, Any]:
         ref_filter = args.get("component_ref")
-        min_sev = args.get("min_severity")
         kev_only = args.get("kev_only") is True
-        offset = args.get("offset", 0)
-        limit = args.get("limit", DEFAULT_LIST_LIMIT)
-        min_rank = _severity_rank(min_sev)
-
+        offset, limit = args.get("offset", 0), args.get("limit", DEFAULT_LIST_LIMIT)
+        min_rank = _severity_rank(args.get("min_severity"))
         resolved_ref = (
             self._resolve_component_ref(ref_filter) if isinstance(ref_filter, str) else None
         )
-
-        matched_entries = [
-            entry
-            for entry in self._advisories
-            if (resolved_ref is None or entry.component_ref == resolved_ref)
-            and (
-                min_rank < 0
-                or entry.severity == "unknown"
-                or _severity_rank(entry.severity) >= min_rank
-            )
-            and (not kev_only or entry.in_kev is True)
-        ]
-        page_entries = matched_entries[offset : offset + limit]
-        page = []
-        for entry in page_entries:
-            row = entry.to_dict()
-            handle = self._ref_to_handle.get(entry.component_ref)
-            if handle is not None:
-                row["ref_handle"] = handle
-            page.append(row)
-        result = {
-            "total": len(matched_entries),
-            "offset": offset,
-            "count": len(page),
-            "truncated": offset + len(page) < len(matched_entries),
-            "advisories": page,
-        }
+        matched_entries = _filter_advisories(
+            self._advisories, resolved_ref, min_rank, kev_only=kev_only
+        )
+        page = [self._advisory_dict(entry) for entry in matched_entries[offset : offset + limit]]
+        result = _paged("advisories", page, len(matched_entries), offset)
         if not kev_only and self._self_reported_advisories:
-            self_matched = [
-                entry
-                for entry in self._self_reported_advisories
-                if (resolved_ref is None or entry.component_ref == resolved_ref)
-                and (
-                    min_rank < 0
-                    or entry.severity == "unknown"
-                    or _severity_rank(entry.severity) >= min_rank
-                )
-            ]
+            self_matched = _filter_advisories(
+                self._self_reported_advisories, resolved_ref, min_rank
+            )
             if self_matched:
                 self_page = self_matched[offset : offset + limit]
                 result["self_reported_advisories_total"] = len(self_matched)
                 result["self_reported_advisories_truncated"] = offset + len(self_page) < len(
                     self_matched
                 )
-                result["self_reported_advisories"] = [entry.to_dict() for entry in self_page]
+                result["self_reported_advisories"] = [self._advisory_dict(e) for e in self_page]
         if self.advisory_report is not None:
             result["report"] = {
                 "sha256": self.advisory_report.sha256,
@@ -836,13 +823,13 @@ class OfflineMCPServer:
         offset = args.get("offset", 0)
         limit = args.get("limit", DEFAULT_LIST_LIMIT)
         raw = compute_blast_radius(self.bom, component_ref)
-        paged_keys = (
+        ref_list_keys = (
             "affected_agents",
             "reachable_components",
             "dependent_components",
-            "declared_principals",
             "mcp_gateways",
         )
+        paged_keys = (*ref_list_keys, "declared_principals")
         reachable_set = {component_ref, *raw.get("reachable_components", [])}
         adv_entries = [e for e in self._advisories if e.component_ref in reachable_set]
         self_adv_entries = [
@@ -853,38 +840,36 @@ class OfflineMCPServer:
         )
         truncated = False
         for key in paged_keys:
-            if key in raw and isinstance(raw[key], list):
-                all_items = raw[key]
-                page_items = [_clean_text(r) for r in all_items[offset : offset + limit]]
-                cleaned[key], cleaned[f"{key}_total"] = page_items, len(all_items)
-                truncated = truncated or (offset + len(page_items) < len(all_items))
+            all_items = raw.get(key)
+            if isinstance(all_items, list):
+                sliced = all_items[offset : offset + limit]
+                cleaned[key] = (
+                    [self._ref_entry(r) for r in sliced]
+                    if key in ref_list_keys
+                    else [_clean_text(r) for r in sliced]
+                )
+                cleaned[f"{key}_total"] = len(all_items)
+                truncated = truncated or (offset + len(sliced) < len(all_items))
         raw_shared = raw.get("shared_credential_surfaces")
         if isinstance(raw_shared, Mapping):
             items_all = list(raw_shared.items())
-            shared_page = {
-                _clean_text(k): [
-                    _clean_text(h) for h in (list(v) if isinstance(v, list) else [])[:limit]
-                ]
-                for k, v in items_all[offset : offset + limit]
-            }
+            page_pairs = items_all[offset : offset + limit]
+            shared_page: dict[str, Any] = {}
+            for k, v in page_pairs:
+                holders = [self._ref_entry(h) for h in v[:limit]] if isinstance(v, list) else []
+                _put_clean_key(shared_page, k, holders)
+                truncated = truncated or (isinstance(v, list) and len(v) > limit)
             cleaned["shared_credential_surfaces"] = shared_page
             cleaned["shared_credential_surfaces_total"] = len(items_all)
-            truncated = (
-                truncated
-                or offset + len(shared_page) < len(items_all)
-                or any(
-                    isinstance(v, list) and len(v) > limit
-                    for _, v in items_all[offset : offset + limit]
-                )
-            )
-        adv_page = [e.to_dict() for e in adv_entries[offset : offset + limit]]
+            truncated = truncated or (offset + len(page_pairs) < len(items_all))
+        adv_page = [self._advisory_dict(e) for e in adv_entries[offset : offset + limit]]
         cleaned["ref_handle"] = self._ref_to_handle[component_ref]
         cleaned["offset"], cleaned["limit"] = offset, limit
         cleaned["reachable_advisories"] = adv_page
         cleaned["reachable_advisories_total"] = len(adv_entries)
         cleaned["truncated"] = truncated or (offset + len(adv_page) < len(adv_entries))
         if self_adv_entries:
-            self_page = [e.to_dict() for e in self_adv_entries[offset : offset + limit]]
+            self_page = [self._advisory_dict(e) for e in self_adv_entries[offset : offset + limit]]
             cleaned["self_reported_advisories_total"] = len(self_adv_entries)
             cleaned["self_reported_advisories_truncated"] = offset + len(self_page) < len(
                 self_adv_entries
@@ -892,68 +877,130 @@ class OfflineMCPServer:
             cleaned["self_reported_advisories"] = self_page
         return cleaned
 
-    def _tool_trifecta_flows(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        min_sev = args.get("min_severity")
-        include_shadowing = args.get("include_shadowing", True)
-        offset = args.get("offset", 0)
-        limit = args.get("limit", DEFAULT_LIST_LIMIT)
-        min_rank = _severity_rank(min_sev)
+    def _bound_trifecta_finding(self, finding: Any) -> dict[str, Any]:
+        ev_all = list(finding.evidence)
+        by_leg: dict[str, list[tuple[int, str, dict[str, Any]]]] = {}
+        for ev in ev_all:
+            raw_ref = str(ev.get("component_ref", ""))
+            tier = str(ev.get("trust_tier") or self._trust_by_ref.get(raw_ref, "unknown"))
+            by_leg.setdefault(str(ev.get("leg", "")), []).append(
+                (_TRUST_TIER_PRIORITY.get(tier, 1), raw_ref, ev)
+            )
+        indexed_ev: list[tuple[int, int, str, str, dict[str, Any]]] = []
+        for leg, rows in sorted(by_leg.items()):
+            rows.sort(key=lambda r: (r[0], r[1]))
+            for pos, (prio, raw_ref, ev) in enumerate(rows):
+                indexed_ev.append((pos, prio, leg, raw_ref, ev))
+        indexed_ev.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
+        ranked_ev = [r[4] for r in indexed_ev[:MAX_TRIFECTA_EVIDENCE]]
 
+        kept_ev: list[dict[str, Any]] = []
+        kept_ev_refs: dict[str, int] = {}
+        for ev in ranked_ev:
+            cleaned_ev = _clean_value(ev)
+            comp_ref = ev.get("component_ref")
+            if isinstance(comp_ref, str):
+                kept_ev_refs.setdefault(comp_ref, len(kept_ev_refs))
+                ref_info = self._ref_entry(comp_ref)
+                cleaned_ev["component_ref"] = ref_info["bom_ref"]
+                if "ref_handle" in ref_info:
+                    cleaned_ev["ref_handle"] = ref_info["ref_handle"]
+                if ref_info.get("bom_ref_ambiguous"):
+                    cleaned_ev["bom_ref_ambiguous"] = True
+            raw_srv = ev.get("server_ref")
+            if isinstance(raw_srv, str) and raw_srv in self._ref_to_handle:
+                cleaned_ev["server_ref_handle"] = self._ref_to_handle[raw_srv]
+            kept_ev.append(cleaned_ev)
+
+        comp_refs_all = list(finding.component_refs)
+        ranked_refs = sorted(
+            comp_refs_all,
+            key=lambda r: (
+                0 if r in kept_ev_refs else 1,
+                kept_ev_refs.get(
+                    r, _TRUST_TIER_PRIORITY.get(self._trust_by_ref.get(r, "unknown"), 1)
+                ),
+                r,
+            ),
+        )[:MAX_TRIFECTA_EVIDENCE]
+
+        doc: dict[str, Any] = {
+            "kind": _clean_text(finding.kind),
+            "severity": finding.severity.value,
+            "scope_ref": (
+                self._ref_to_display[finding.scope_ref]
+                if finding.scope_ref in self._ref_to_display
+                else _clean_text(finding.scope_ref)
+            ),
+            "summary": _clean_text(finding.summary),
+            "component_refs": [self._ref_entry(r) for r in ranked_refs],
+            "component_refs_total": len(comp_refs_all),
+            "component_refs_truncated": len(comp_refs_all) > len(ranked_refs),
+            "evidence": kept_ev,
+            "evidence_total": len(ev_all),
+            "evidence_truncated": len(ev_all) > len(kept_ev),
+            "recommendation": _clean_text(finding.recommendation),
+        }
+        if finding.scope_ref in self._ref_to_handle:
+            doc["scope_ref_handle"] = self._ref_to_handle[finding.scope_ref]
+        return doc
+
+    def _tool_trifecta_flows(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        include_shadowing = args.get("include_shadowing", True)
+        offset, limit = args.get("offset", 0), args.get("limit", DEFAULT_LIST_LIMIT)
+        min_rank = _severity_rank(args.get("min_severity"))
         report = self._trifecta()
         matched_raw = [
-            finding
-            for finding in report.findings
-            if (include_shadowing or finding.kind != "tool_shadowing")
-            and (min_rank < 0 or _severity_rank(finding.severity.value) >= min_rank)
+            f
+            for f in report.findings
+            if (include_shadowing or f.kind != "tool_shadowing")
+            and (min_rank < 0 or _severity_rank(f.severity.value) >= min_rank)
         ]
-        page = [_clean_value(f.to_dict()) for f in matched_raw[offset : offset + limit]]
+        page = [self._bound_trifecta_finding(f) for f in matched_raw[offset : offset + limit]]
         shadowed_all = list(report.shadowed_refs)
-        shadowed_page = [_clean_text(ref) for ref in shadowed_all[offset : offset + limit]]
-        return {
-            "scopes_evaluated": report.scopes_evaluated,
-            "has_critical": report.has_critical,
-            "shadowed_refs": shadowed_page,
-            "shadowed_refs_total": len(shadowed_all),
-            "total": len(matched_raw),
-            "offset": offset,
-            "count": len(page),
-            "truncated": (
-                offset + len(page) < len(matched_raw)
-                or offset + len(shadowed_page) < len(shadowed_all)
-            ),
-            "findings": page,
-        }
+        shadowed_page = [self._ref_entry(ref) for ref in shadowed_all[offset : offset + limit]]
+        res = _paged(
+            "findings",
+            page,
+            len(matched_raw),
+            offset,
+            scopes_evaluated=report.scopes_evaluated,
+            has_critical=report.has_critical,
+            shadowed_refs=shadowed_page,
+            shadowed_refs_total=len(shadowed_all),
+        )
+        res["truncated"] = res["truncated"] or offset + len(shadowed_page) < len(shadowed_all)
+        return res
 
     def _tool_evidence_profile(self, args: Mapping[str, Any]) -> dict[str, Any]:
         ref_filter = args.get("component_ref")
-        offset = args.get("offset", 0)
-        limit = args.get("limit", DEFAULT_LIST_LIMIT)
-        matched = self._components_sorted
-        if isinstance(ref_filter, str):
-            resolved_ref = self._resolve_component_ref(ref_filter)
-            matched = [comp for comp in self._components_sorted if comp.bom_ref == resolved_ref]
+        offset, limit = args.get("offset", 0), args.get("limit", DEFAULT_LIST_LIMIT)
+        matched = (
+            [
+                c
+                for c in self._components_sorted
+                if c.bom_ref == self._resolve_component_ref(ref_filter)
+            ]
+            if isinstance(ref_filter, str)
+            else self._components_sorted
+        )
         page_comps = matched[offset : offset + limit]
         profile = build_evidence_profile(AIBOM(components=page_comps))
-        page: list[dict[str, Any]] = []
-        for comp, item in zip(page_comps, profile["components"], strict=True):
-            cleaned_item = _clean_value(item)
-            cleaned_item["ref_handle"] = self._ref_to_handle[comp.bom_ref]
-            cleaned_item["bom_ref"] = self._ref_to_display[comp.bom_ref]
-            page.append(cleaned_item)
-        return {
-            "schema": _clean_value(profile.get("schema")),
-            "total": len(matched),
-            "offset": offset,
-            "count": len(page),
-            "truncated": offset + len(page) < len(matched),
-            "components": page,
-        }
+        page = [
+            {
+                **_clean_value(item),
+                "ref_handle": self._ref_to_handle[comp.bom_ref],
+                "bom_ref": self._ref_to_display[comp.bom_ref],
+            }
+            for comp, item in zip(page_comps, profile["components"], strict=True)
+        ]
+        return _paged(
+            "components", page, len(matched), offset, schema=_clean_value(profile.get("schema"))
+        )
 
     def _tool_minimum_elements(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        offset = args.get("offset", 0)
-        limit = args.get("limit", 25)
-        report = assess_minimum_elements(self.bom)
-        doc = report.to_dict()
+        offset, limit = args.get("offset", 0), args.get("limit", 25)
+        doc = assess_minimum_elements(self.bom).to_dict()
         non_present_raw = [
             el
             for el in doc.get("elements", [])
@@ -961,11 +1008,10 @@ class OfflineMCPServer:
         ]
         page = [_clean_value(el) for el in non_present_raw[offset : offset + limit]]
         return {
-            "format": _clean_value(doc.get("format")),
-            "edition": _clean_value(doc.get("edition")),
-            "coverage": _clean_value(doc.get("coverage")),
-            "counts": _clean_value(doc.get("counts")),
-            "clusters": _clean_value(doc.get("clusters")),
+            **{
+                k: _clean_value(doc.get(k))
+                for k in ("format", "edition", "coverage", "counts", "clusters")
+            },
             "non_present_total": len(non_present_raw),
             "offset": offset,
             "count": len(page),
@@ -1039,8 +1085,11 @@ _LIST_PAYLOAD_KEYS = (
 )
 
 
+_COUNTED_LIST_KEYS = frozenset({"components", "findings", "advisories", "non_present_elements"})
+
+
 def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any]:
-    """Bound serialized reply size to ``max_bytes`` via O(log N) trimming."""
+    """Bound serialized reply size to ``max_bytes`` via eviction and priority refill."""
 
     def _size(doc: Mapping[str, Any]) -> int:
         return len(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"))
@@ -1050,52 +1099,51 @@ def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any
     trimmed = dict(payload)
     trimmed["reply_truncated"] = True
     trimmed["truncated"] = True
+
+    def _set_items(key: str, vals: list[Any], total_len: int) -> None:
+        trimmed[key] = vals
+        if key == "self_reported_advisories" and len(vals) < total_len:
+            trimmed["self_reported_advisories_truncated"] = True
+        if "count" in trimmed and key in _COUNTED_LIST_KEYS:
+            trimmed["count"] = len(vals)
+
+    emptied: list[tuple[str, list[Any]]] = []
     for key in _LIST_PAYLOAD_KEYS:
         items = trimmed.get(key)
         if not isinstance(items, list) or not items:
             continue
-        # Test empty first; if still too large, drop whole list and move to next key.
-        trimmed[key] = []
-        if key == "self_reported_advisories":
-            trimmed["self_reported_advisories_truncated"] = True
-        if "count" in trimmed and key in (
-            "components",
-            "findings",
-            "advisories",
-            "non_present_elements",
-        ):
-            trimmed["count"] = 0
-        if _size(trimmed) > max_bytes:
-            continue
-        lo, hi = 0, len(items) - 1
+        _set_items(key, [], len(items))
+        emptied.append((key, items))
+        if _size(trimmed) <= max_bytes:
+            break
+    else:
+        return {
+            "error": f"Reply exceeded {max_bytes} byte limit; retry with a smaller limit.",
+            "reply_truncated": True,
+            "truncated": True,
+        }
+
+    # Refill emptied lists in reverse eviction order (highest priority first).
+    for key, items in reversed(emptied):
+        lo, hi = 0, len(items)
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            trimmed[key] = items[:mid]
-            if "count" in trimmed and key in (
-                "components",
-                "findings",
-                "advisories",
-                "non_present_elements",
-            ):
-                trimmed["count"] = mid
+            _set_items(key, items[:mid], len(items))
             if _size(trimmed) <= max_bytes:
                 lo = mid
             else:
                 hi = mid - 1
-        trimmed[key] = items[:lo]
-        if "count" in trimmed and key in (
-            "components",
-            "findings",
-            "advisories",
-            "non_present_elements",
-        ):
-            trimmed["count"] = lo
-        return trimmed
-    return {
-        "error": f"Reply exceeded {max_bytes} byte limit; retry with a smaller limit.",
-        "reply_truncated": True,
-        "truncated": True,
-    }
+        _set_items(key, items[:lo], len(items))
+
+    if any(k in _COUNTED_LIST_KEYS and not trimmed[k] for k, _ in emptied) or not any(
+        isinstance(trimmed.get(k), list) and trimmed[k] for k in _LIST_PAYLOAD_KEYS
+    ):
+        return {
+            "error": f"Reply exceeded {max_bytes} byte limit; retry with a smaller limit.",
+            "reply_truncated": True,
+            "truncated": True,
+        }
+    return trimmed
 
 
 def _read_exact(stream: IO[bytes], count: int) -> bytes:
@@ -1119,7 +1167,9 @@ def _read_content_length_frame(first_line: bytes, client_in: IO[bytes]) -> bytes
     lines = [first_line]
     while True:
         stripped = lines[-1].rstrip(b"\r\n")
-        if not stripped:
+        # Treat blank or whitespace-only header lines as the end-of-headers terminator;
+        # non-Content-Length ASCII headers (such as Content-Type) are accepted and ignored.
+        if not stripped.strip():
             break
         try:
             text = stripped.decode("ascii")
