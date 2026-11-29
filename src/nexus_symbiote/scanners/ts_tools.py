@@ -28,6 +28,7 @@ isolated in a separate process.
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import re
 import sys
@@ -1315,6 +1316,39 @@ def typescript_identifiers(source: bytes, suffix: str) -> Iterator[tuple[int, st
             node.type == "identifier" or node.type.endswith("_identifier")
         ):
             yield node.start_point.row + 1, _name(node)
+
+
+# UTF-8 of U+2028 and U+2029, which ECMAScript reads as line terminators.
+_LINE_SEPARATOR_BYTES = re.compile(rb"\xe2\x80[\xa8\xa9]")
+# Leaves whose text a line separator stays part of: a string, template or JSX text.
+_LITERAL_LEAVES = frozenset({"string_fragment", "escape_sequence", "jsx_text"})
+
+
+def typescript_literal_separators(source: bytes, suffix: str) -> frozenset[int]:
+    """Byte offsets of the line and paragraph separators in ``source`` that stay text.
+
+    ECMAScript keeps U+2028 and U+2029 inside a string or template literal, JSX text and a
+    block comment. Anywhere else, in a ``//`` comment above all, one ends the line an editor
+    shows as one, so what follows it runs as code. The classification is bounded by the
+    parse; a file the grammar cannot parse is refused like its identifiers.
+    """
+    offsets = [match.start() for match in _LINE_SEPARATOR_BYTES.finditer(source)]
+    if not offsets:
+        return frozenset()
+    root = _source_tree(source, suffix).root_node
+    if root.has_error:
+        raise _RefusedError("invalid syntax")
+    inside: set[int] = set()
+    for node in _nodes(root, limits.bound("ts-nodes")):
+        if node.named_child_count:
+            continue
+        if node.type in _LITERAL_LEAVES or (
+            node.type == "comment" and (node.text or b"").startswith(b"/*")
+        ):
+            first = bisect.bisect_left(offsets, node.start_byte)
+            last = bisect.bisect_left(offsets, node.end_byte)
+            inside.update(offsets[first:last])
+    return frozenset(inside)
 
 
 def _collect_source(

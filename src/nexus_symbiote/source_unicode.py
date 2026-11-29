@@ -4,8 +4,9 @@ Instruction files are already rated by the prompt collector. This pass reads
 code and Dockerfiles those collectors named. Findings locate hidden characters
 and mixed-script or compatibility-ASCII Python, JavaScript and TypeScript
 identifiers by file and line. Hidden characters are grouped by category per
-file, while more than ``MAX_FINDINGS`` per-line identifier hits cause an
-explicit collection failure.
+file, as are the names that pair Latin letters only with the Greek letters of
+scientific notation, while more than ``MAX_FINDINGS`` per-line identifier hits
+cause an explicit collection failure.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from nexus_symbiote import limits
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.collection import is_imported
 from nexus_symbiote.core.enums import RiskSeverity
-from nexus_symbiote.core.identifiers import _LATIN_LOOKALIKES, mixed_scripts, neutral_text
+from nexus_symbiote.core.identifiers import mixed_scripts, neutral_text
 from nexus_symbiote.core.models import (
     AnyComponent,
     PromptComponent,
@@ -38,11 +39,13 @@ from nexus_symbiote.scanners.prompt import (
     _hidden_counts,
     _line_separator_counts,
     _line_separator_risks,
+    _shown_separators,
 )
 from nexus_symbiote.scanners.ts_tools import (
     SCRIPT_SUFFIXES,
     UTF16_BYTE_ORDER_MARKS,
     typescript_identifiers,
+    typescript_literal_separators,
 )
 from nexus_symbiote.utils.confined import CollectionError, ConfinedCollection
 from nexus_symbiote.utils.terminal import neutralize
@@ -56,6 +59,12 @@ _DOCKER_NAMES = frozenset({"dockerfile", "containerfile"})
 _HIDDEN_CATEGORIES = frozenset(
     {"invisible_characters", "bidi_override", "directional_marks", "tag_characters"}
 )
+# Greek letters that formula code pairs with Latin letters, as in ``Δt`` or ``μs``, and
+# that UTS #39 confusables map to no ASCII letter. Alpha, gamma, iota, nu, omicron, rho,
+# sigma, upsilon and the capitals that read as Latin ones are not here: a name holding
+# one is a lookalike, whatever else it holds.
+_SCIENTIFIC_GREEK = frozenset("ΓΔΘΛΞΠΣΦΨΩβδεζθλμξπφψϑϕϖ")
+_SEPARATORS = re.compile("[\u2028\u2029]")
 
 
 def _eligible(path: str) -> bool:
@@ -93,7 +102,7 @@ def _without_ordinary_joiners(text: str) -> str:
         if char in _JOINERS and neutral == char and index > 0:
             prev = text[index - 1]
             if unicodedata.category(prev)[0] in "LM":
-                if char == "\u200d" and unicodedata.combining(prev) == 9 and index + 1 < len(text):
+                if unicodedata.combining(prev) == 9 and index + 1 < len(text):
                     nxt = text[index + 1]
                     if unicodedata.category(nxt)[0] == "L" and _script_word(nxt) != _script_word(
                         prev
@@ -105,21 +114,26 @@ def _without_ordinary_joiners(text: str) -> str:
     return "".join(out)
 
 
-def _decode_source(raw: bytes, suffix: str) -> tuple[str, bytes] | None:
-    """Decode ``raw`` cleanly, respecting Python PEP 263 cookies and UTF-16 BOMs."""
-    try:
-        if suffix in _PYTHON_SUFFIXES:
+def _decode_source(raw: bytes, suffix: str) -> str:
+    """``raw`` as its interpreter reads it: by a PEP 263 cookie, a UTF-16 mark or as UTF-8.
+
+    A byte no encoding reads becomes U+FFFD, as the prompt collector reads a skill's
+    scripts: the hidden characters the valid bytes spell are still found, and a source
+    the parser then cannot read is reported as unread identifiers.
+    """
+    encoding = "utf-8"
+    if suffix in _PYTHON_SUFFIXES:
+        try:
             encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
-            return raw.decode(encoding), raw
-        if suffix in SCRIPT_SUFFIXES:
-            bom_encoding = UTF16_BYTE_ORDER_MARKS.get(raw[:2])
-            if bom_encoding is not None:
-                text = raw[2:].decode(bom_encoding)
-                return text, text.encode("utf-8")
-            return raw.decode("utf-8"), raw
-        return raw.decode("utf-8"), raw
-    except (SyntaxError, UnicodeDecodeError, LookupError):
-        return None
+        except (SyntaxError, LookupError):
+            encoding = "utf-8"
+    elif suffix in SCRIPT_SUFFIXES and raw[:2] in UTF16_BYTE_ORDER_MARKS:
+        encoding = UTF16_BYTE_ORDER_MARKS[raw[:2]]
+        raw = raw[2:]
+    try:
+        return raw.decode(encoding)
+    except UnicodeDecodeError:
+        return raw.decode(encoding, errors="replace")
 
 
 _NAMED_AST_TYPES = tuple(
@@ -313,10 +327,12 @@ def _ast_identifiers_from_tree(tree: ast.AST, utf8_lines: list[str]) -> Iterator
 
 def _ast_python_identifiers(raw: bytes, text: str | None = None) -> Iterator[tuple[int, str]]:
     """Bounded linear-time fallback using CPython's C AST parser on huge lines."""
-    tree = ast.parse(raw)
     if text is None:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
         text = raw.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+    # The text, not the bytes, is parsed: it already follows the file's cookie, and a byte
+    # no encoding read is a U+FFFD the parser can place rather than a refusal.
+    tree = ast.parse(text)
     yield from _ast_identifiers_from_tree(tree, text.split("\n"))
 
 
@@ -351,45 +367,60 @@ def _symlink_credential_gap(requested: str, opened: str) -> str | None:
     return credential_gap(requested, opened) if requested != opened else None
 
 
-def _is_non_lookalike_scientific_mix(name: str, scripts: tuple[str, ...]) -> bool:
-    """Whether ``name`` pairs Latin with non-lookalike Greek/Cyrillic math symbols."""
-    non_latin = set(scripts) - {"Latin"}
-    return (
-        bool(non_latin)
-        and non_latin <= {"Greek", "Cyrillic"}
-        and not any(ch in _LATIN_LOOKALIKES for ch in name)
+def _is_scientific_mix(name: str, folded: str, scripts: tuple[str, ...]) -> bool:
+    """Whether ``name`` mixes Latin letters with allowlisted scientific Greek letters only.
+
+    The letters as written and as folded both count: a lunate sigma folds to the
+    allowlisted capital sigma but reads as ``C``, and a mathematical alpha reads as ``a``
+    only once folded.
+    """
+    if set(scripts) != {"Greek", "Latin"}:
+        return False
+    return all(
+        char in _SCIENTIFIC_GREEK
+        for char in name + folded
+        if unicodedata.category(char)[0] == "L" and _script_word(char) == "GREEK"
     )
 
 
 def _identifier_findings(
     text: str, raw: bytes, path: str, byte_size: int, failures: list[str]
-) -> tuple[dict[int, set[str]], dict[int, set[str]], set[int]]:
+) -> tuple[dict[int, set[str]], set[int], set[int]]:
+    """Lines of mixed-script names by script, of scientific Greek names, of compatibility names.
+
+    A mathematical or other compatibility letter belongs to no script, so a name holding
+    one is read again as the interpreter folds it: ``p𝛂ssword`` is ``pαssword``.
+    """
     suffix = PurePosixPath(path).suffix.lower()
     if suffix not in _PYTHON_SUFFIXES and suffix not in SCRIPT_SUFFIXES:
-        return {}, {}, set()
+        return {}, set(), set()
     syntax = limits.bound("syntax-bytes")
     if byte_size > syntax.value:
         failures.append(f"{neutralize(path)}: {syntax.exceeded()}")
-        return {}, {}, set()
+        return {}, set(), set()
     by_line: dict[int, set[str]] = {}
-    scientific_lines: dict[int, set[str]] = {}
+    scientific_lines: set[int] = set()
     compat_lines: set[int] = set()
     try:
         for line, name in _identifiers(text, raw, suffix):
             if name.isascii():
                 continue
-            if scripts := mixed_scripts(name):
-                if _is_non_lookalike_scientific_mix(name, scripts):
-                    scientific_lines.setdefault(line, set()).update(scripts)
+            folded = unicodedata.normalize("NFKC", name)
+            scripts = mixed_scripts(name)
+            if not scripts and folded != name:
+                scripts = mixed_scripts(folded)
+            if scripts:
+                if _is_scientific_mix(name, folded, scripts):
+                    scientific_lines.add(line)
                 else:
                     by_line.setdefault(line, set()).update(scripts)
-            elif suffix in _PYTHON_SUFFIXES and unicodedata.normalize("NFKC", name).isascii():
+            elif suffix in _PYTHON_SUFFIXES and folded.isascii():
                 compat_lines.add(line)
     except (ImportError, SyntaxError, tokenize.TokenError, ValueError, RecursionError):
         # Parser diagnostics can contain source text. Keep the independent format-
         # character check active and report the incomplete identifier check.
         failures.append(f"{neutralize(path)}: source identifiers could not be read")
-        return {}, {}, set()
+        return {}, set(), set()
     return by_line, scientific_lines, compat_lines
 
 
@@ -403,12 +434,37 @@ def _char_category(char: str) -> str:
     return "invisible_characters"
 
 
+def _code_separator_risks(counts: dict[str, int], source_name: str) -> list[RiskAssessment]:
+    """Rate separators ECMAScript reads as line breaks outside string and template literals.
+
+    One ends a ``//`` comment or a statement that an editor shows as a single line, so
+    the text after it runs as code the reader did not see.
+    """
+    if not counts:
+        return []
+    return [
+        RiskAssessment(
+            severity=RiskSeverity.CRITICAL,
+            category="line_separators",
+            detail=(
+                f"'{neutralize(source_name)}' contains line or paragraph separators outside "
+                f"string literals: {_shown_separators(counts)}. JavaScript reads them as line "
+                "breaks, so a comment or statement shown on one line runs as separate code."
+            ),
+            recommendation=(
+                "Replace them with ordinary newline characters and review the code after each."
+            ),
+        )
+    ]
+
+
 def _grouped_hidden_risks(
     hidden_counts: dict[str, int],
     hidden_tags: int,
     line_separators: dict[str, int],
     first_loc: dict[str, str],
     already_scanned_categories: set[str],
+    code_separators: dict[str, int] | None = None,
 ) -> list[RiskAssessment]:
     """Emit one aggregated finding per hidden category attributed to its first line."""
     risks: list[RiskAssessment] = []
@@ -432,7 +488,23 @@ def _grouped_hidden_risks(
         sep_loc = first_loc.get("line_separators")
         if sep_loc is not None:
             risks.extend(_line_separator_risks(line_separators, sep_loc))
+    # A separator that runs code is rated whatever the prompt collector counted: its
+    # finding counts every separator of a skill script, this one those outside literals.
+    if code_separators:
+        code_loc = first_loc.get("code_separators")
+        if code_loc is not None:
+            risks.extend(_code_separator_risks(code_separators, code_loc))
     return risks
+
+
+def _literal_separator_offsets(parsed: bytes, suffix: str) -> frozenset[int]:
+    """Byte offsets of the separators ECMAScript keeps as text; none when the parse fails."""
+    try:
+        return typescript_literal_separators(parsed, suffix)
+    except (ImportError, ValueError, RecursionError):
+        # The identifier pass has already reported the refusal; every separator is then
+        # rated as one that runs code.
+        return frozenset()
 
 
 def _component_source_paths(component: AnyComponent) -> list[str]:
@@ -495,24 +567,19 @@ def apply_source_unicode_findings(
                 if raw is None:
                     continue
                 suffix = PurePosixPath(rel_path).suffix.lower()
-                decoded = _decode_source(raw, suffix)
-                if decoded is None:
-                    own_exclusions.append(
-                        f"{neutralize(rel_path)}: source characters were not read "
-                        "(unsupported or invalid encoding); not checked"
-                    )
-                    continue
-                text, ts_or_py_raw = decoded
+                text = _decode_source(raw, suffix)
                 if text.isascii() and not (suffix in SCRIPT_SUFFIXES and "\\u" in text):
                     continue
                 text = text.replace("\r\n", "\n").replace("\r", "\n")
+                # The script parser reads the text as decoded and normalized, so its rows
+                # and byte offsets are those of the lines counted below.
+                parsed = text.encode("utf-8") if suffix in SCRIPT_SUFFIXES else raw
                 identifier_lines, scientific_lines, compat_lines = _identifier_findings(
-                    text,
-                    ts_or_py_raw if suffix in SCRIPT_SUFFIXES else raw,
-                    rel_path,
-                    len(raw),
-                    own_failures,
+                    text, parsed, rel_path, len(raw), own_failures
                 )
+                literal_separators: frozenset[int] | None = None
+                if suffix in SCRIPT_SUFFIXES and _SEPARATORS.search(text):
+                    literal_separators = _literal_separator_offsets(parsed, suffix)
                 group = owners[rel_path]
                 named = {
                     component.name
@@ -532,13 +599,18 @@ def apply_source_unicode_findings(
                     )
                 }
                 found: list[RiskAssessment] = []
-                scientific_groups: dict[tuple[str, ...], tuple[str, int]] = {}
+                scientific_first: str | None = None
+                scientific_count = 0
                 hidden_counts: dict[str, int] = {}
                 hidden_tags = 0
                 line_separators: dict[str, int] = {}
+                code_separators: dict[str, int] = {}
                 first_loc: dict[str, str] = {}
                 refused = False
+                line_offset = 0
                 for line_no, line in enumerate(text.split("\n"), start=1):
+                    line_start = line_offset
+                    line_offset += (len(line) if line.isascii() else len(line.encode("utf-8"))) + 1
                     if (
                         line.isascii()
                         and line_no not in identifier_lines
@@ -548,14 +620,13 @@ def apply_source_unicode_findings(
                         continue
                     where = f"{safe_path}:{line_no}"
                     scripts = identifier_lines.get(line_no)
-                    sci_scripts = scientific_lines.get(line_no)
                     is_compat = line_no in compat_lines
                     if (scripts or is_compat) and line.strip() not in named:
                         detail = (
-                            f"{where} mixes the {', '.join(sorted(scripts))} scripts."
+                            f"'{where}' mixes the {', '.join(sorted(scripts))} scripts."
                             if scripts
                             else (
-                                f"{where} uses compatibility Unicode characters that "
+                                f"'{where}' uses compatibility Unicode characters that "
                                 "normalize to an ASCII identifier."
                             )
                         )
@@ -575,10 +646,10 @@ def apply_source_unicode_findings(
                                 ),
                             )
                         )
-                    elif sci_scripts and line.strip() not in named:
-                        key = tuple(sorted(sci_scripts))
-                        first_where, count = scientific_groups.get(key, (where, 0))
-                        scientific_groups[key] = (first_where, count + 1)
+                    elif line_no in scientific_lines and line.strip() not in named:
+                        scientific_count += 1
+                        if scientific_first is None:
+                            scientific_first = where
                     if not line.isascii():
                         filtered = _without_ordinary_joiners(line)
                         counts, tags = _hidden_counts(filtered, at_start=line_no == 1)
@@ -588,9 +659,25 @@ def apply_source_unicode_findings(
                         if tags:
                             hidden_tags += tags
                             first_loc.setdefault("tag_characters", where)
-                        for sep_char, sep_count in _line_separator_counts(line).items():
-                            line_separators[sep_char] = line_separators.get(sep_char, 0) + sep_count
-                            first_loc.setdefault("line_separators", where)
+                        if literal_separators is None:
+                            for sep_char, sep_count in _line_separator_counts(line).items():
+                                line_separators[sep_char] = (
+                                    line_separators.get(sep_char, 0) + sep_count
+                                )
+                                first_loc.setdefault("line_separators", where)
+                        else:
+                            offset = line_start
+                            consumed = 0
+                            for match in _SEPARATORS.finditer(line):
+                                offset += len(line[consumed : match.start()].encode("utf-8"))
+                                consumed = match.start()
+                                sep_char = match.group()
+                                if offset in literal_separators:
+                                    line_separators[sep_char] = line_separators.get(sep_char, 0) + 1
+                                    first_loc.setdefault("line_separators", where)
+                                else:
+                                    code_separators[sep_char] = code_separators.get(sep_char, 0) + 1
+                                    first_loc.setdefault("code_separators", where)
                     if len(found) > MAX_FINDINGS:
                         own_failures.append(
                             f"{safe_path}: more than {MAX_FINDINGS} source "
@@ -600,16 +687,21 @@ def apply_source_unicode_findings(
                         break
                 if refused:
                     continue
-                for key, (first_where, count) in sorted(scientific_groups.items()):
-                    suffix_count = f" (x{count})" if count > 1 else ""
+                if scientific_first is not None:
+                    # Formula names are grouped and rated low; a name holding any other
+                    # Greek letter was reported above, per line and against the cap.
+                    times = f" (x{scientific_count})" if scientific_count > 1 else ""
                     found.append(
                         RiskAssessment(
-                            severity=RiskSeverity.HIGH,
+                            severity=RiskSeverity.LOW,
                             category="identifier_characters",
-                            detail=f"{first_where} mixes the {', '.join(key)} scripts.{suffix_count}",
+                            detail=(
+                                f"'{scientific_first}' mixes the Greek, Latin scripts with "
+                                f"scientific Greek letters only.{times}"
+                            ),
                             recommendation=(
-                                "Rewrite the identifier in one plain script so it "
-                                "cannot be mistaken for another name."
+                                "Keep Greek letters to formula symbols, or rewrite the "
+                                "identifier in one plain script."
                             ),
                         )
                     )
@@ -620,6 +712,7 @@ def apply_source_unicode_findings(
                         line_separators,
                         first_loc,
                         already_scanned,
+                        code_separators,
                     )
                 )
                 if not found:

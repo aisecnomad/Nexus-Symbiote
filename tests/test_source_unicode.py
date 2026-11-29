@@ -54,7 +54,7 @@ def test_a_homoglyph_a_bidi_override_and_a_zero_width_are_flagged(tmp_path: Path
     assert "\u0435" not in rendered
     assert "\u202e" not in rendered
     assert "\u200b" not in rendered
-    assert "agent.py:1 mixes the Cyrillic, Latin scripts" in rendered
+    assert "'agent.py:1' mixes the Cyrillic, Latin scripts" in rendered
     assert "U+202E" in rendered
     assert "U+200B" in rendered
     assert "sha256:" not in rendered
@@ -139,7 +139,10 @@ def test_only_identifier_tokens_contribute_mixed_scripts(
     (tmp_path / filename).write_text(source, encoding="utf-8")
     server = _server(filename)
     assert apply_source_unicode_findings(AIBOM(components=[server]), tmp_path) == 1
-    assert server.risks[0].detail == f"{filename}:3 mixes the Greek, Latin scripts."
+    assert server.risks[0].severity == RiskSeverity.LOW
+    assert server.risks[0].detail == (
+        f"'{filename}:3' mixes the Greek, Latin scripts with scientific Greek letters only."
+    )
 
 
 def test_source_parser_refusal_stays_visible_without_disclosing_source(tmp_path: Path) -> None:
@@ -165,7 +168,8 @@ def test_both_project_gates_corroborate_an_observed_identifier(tmp_path: Path) -
     )
     assert scan.exit_code == 0, scan.output
     assert any(
-        risk.detail == "server.py:3 mixes the Greek, Latin scripts."
+        risk.detail
+        == "'server.py:3' mixes the Greek, Latin scripts with scientific Greek letters only."
         for component in AIBOM.load(target).components
         for risk in component.risks
     )
@@ -209,7 +213,7 @@ def test_ordinary_source_alias_is_collected(tmp_path: Path) -> None:
     (tmp_path / "app.py").symlink_to("impl.py")
     server = _server("app.py")
     assert apply_source_unicode_findings(AIBOM(components=[server]), tmp_path) == 1
-    assert server.risks[0].detail.startswith("app.py:1")
+    assert server.risks[0].detail.startswith("'app.py:1'")
 
 
 def test_credential_store_target_is_an_explicit_coverage_exclusion(
@@ -241,7 +245,7 @@ def test_ascii_js_escape_is_interpreted_only_in_identifier_nodes(tmp_path: Path)
     (tmp_path / "agent.js").write_text(r'const comment = "x\u0435";' + "\n" + r"let x\u0435 = 1;")
     server = _server("agent.js")
     assert apply_source_unicode_findings(AIBOM(components=[server]), tmp_path) == 1
-    assert server.risks[0].detail == "agent.js:2 mixes the Cyrillic, Latin scripts."
+    assert server.risks[0].detail == "'agent.js:2' mixes the Cyrillic, Latin scripts."
 
 
 def test_repeated_rtl_marks_keep_their_count_and_other_findings(tmp_path: Path) -> None:
@@ -317,7 +321,9 @@ def test_ordinary_persian_and_hindi_joiners_pass_while_non_contextual_joiners_fa
     assert chillu_srv.risks == []
 
 
-def test_pep263_python_encoding_succeeds_and_non_utf8_records_exclusion(tmp_path: Path) -> None:
+def test_pep263_python_encoding_succeeds_and_non_utf8_is_read_with_replacement(
+    tmp_path: Path,
+) -> None:
     project = tmp_path / "pep263"
     project.mkdir()
     (project / "server.py").write_bytes(
@@ -335,6 +341,8 @@ def test_pep263_python_encoding_succeeds_and_non_utf8_records_exclusion(tmp_path
         runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 0
     )
 
+    # Bytes no encoding reads become U+FFFD, as the prompt collector reads a skill's
+    # scripts: no gap, and the hidden characters the valid bytes spell are still found.
     (tmp_path / "broken.sh").write_bytes(b"#!/bin/sh\necho \xff\xfe\xfd\n")
     exclusions: list[str] = []
     failures: list[str] = []
@@ -344,9 +352,18 @@ def test_pep263_python_encoding_succeeds_and_non_utf8_records_exclusion(tmp_path
         failures=failures,
         exclusions=exclusions,
     )
-    assert added == 0
-    assert failures == []
-    assert len(exclusions) == 1 and "not checked" in exclusions[0]
+    assert (added, failures, exclusions) == (0, [], [])
+    (tmp_path / "broken.sh").write_bytes(b"#!/bin/sh\necho caf\xe9 \xe2\x80\xae\n")
+    srv = _server("broken.sh")
+    assert (
+        apply_source_unicode_findings(
+            AIBOM(components=[srv]), tmp_path, failures=failures, exclusions=exclusions
+        )
+        == 1
+    )
+    assert (failures, exclusions) == ([], [])
+    assert srv.risks[0].category == "bidi_override"
+    assert srv.risks[0].severity == RiskSeverity.CRITICAL
 
 
 def test_long_single_line_python_scans_in_linear_time_and_detects_nfkc_compat(
@@ -366,8 +383,8 @@ def test_long_single_line_python_scans_in_linear_time_and_detects_nfkc_compat(
         assert failures == []
         assert added == 2
         details = " | ".join(r.detail for r in srv.risks)
-        assert "huge.py:2 mixes the Cyrillic, Latin scripts." in details
-        assert "huge.py:3 uses compatibility Unicode characters" in details
+        assert "'huge.py:2' mixes the Cyrillic, Latin scripts." in details
+        assert "'huge.py:3' uses compatibility Unicode characters" in details
 
     assert scaling_ratio(run_scale, factor=4) < 8.0
 
@@ -472,9 +489,9 @@ def test_cli_surfaces_source_unicode_failures_exclusions_and_ts_has_error(tmp_pa
         main, ["scan", "--report-only", "--no-project-policy", str(project), "-o", str(bom_out)]
     )
     assert scan_res.exit_code == 0, scan_res.output
-    assert (
-        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 1
-    )
+    check_res = runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)])
+    assert check_res.exit_code == 1
+    assert "(from source_unicode)" in check_res.output
     loaded = AIBOM.load(bom_out)
     assert loaded.metadata.completeness is not None
     assert (
@@ -482,13 +499,13 @@ def test_cli_surfaces_source_unicode_failures_exclusions_and_ts_has_error(tmp_pa
         in loaded.metadata.completeness.scan_failures
     )
 
-    # Non-UTF-8 skill/script asset records a CLI coverage exclusion (not a scan failure).
+    # A symlink into a credential store is a CLI coverage exclusion, not a scan failure.
     excl_proj = tmp_path / "cli_excl"
-    (excl_proj / ".claude/skills/demo/scripts").mkdir(parents=True)
-    (excl_proj / ".claude/skills/demo/SKILL.md").write_text("# Demo skill\n", encoding="utf-8")
-    (excl_proj / ".claude/skills/demo/scripts/helper.sh").write_bytes(
-        b"#!/bin/sh\necho \xff\xfe\xfd\n"
+    (excl_proj / "secrets").mkdir(parents=True)
+    (excl_proj / "secrets" / "key.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\nserver = FastMCP("k")\n', encoding="utf-8"
     )
+    (excl_proj / "alias.py").symlink_to("secrets/key.py")
     excl_bom = tmp_path / "excl-bom.json"
     excl_scan = runner.invoke(
         main,
@@ -502,7 +519,7 @@ def test_cli_surfaces_source_unicode_failures_exclusions_and_ts_has_error(tmp_pa
     assert excl_loaded.metadata.completeness is not None
     assert excl_loaded.metadata.completeness.scan_failures == []
     assert any(
-        ".claude/skills/demo/scripts/helper.sh: source characters were not read" in msg
+        msg.startswith("alias.py: a symlink leads to secrets/key.py")
         for msg in excl_loaded.metadata.completeness.surfaces_excluded
     )
 
@@ -638,10 +655,10 @@ def test_tool_definition_dedup_scientific_grouping_and_completeness_tamper(tmp_p
         == 0
     )
 
-    # 33 lines of non-lookalike scientific Greek/Latin identifiers group into 1 finding and pass gate.
+    # 40 lines of allowlisted scientific Greek/Latin identifiers group into 1 low finding.
     sci_proj = tmp_path / "sci_srv"
     sci_proj.mkdir()
-    sci_vars = "\n".join(f"\u0394t_{i} = {i}\n\u03c3x_{i} = {i}" for i in range(20))
+    sci_vars = "\n".join(f"\u0394t_{i} = {i}\n\u03bcs_{i} = {i}" for i in range(20))
     (sci_proj / "server.py").write_text(
         'from mcp.server.fastmcp import FastMCP\nserver = FastMCP("sci")\n' + sci_vars + "\n",
         encoding="utf-8",
@@ -657,13 +674,16 @@ def test_tool_definition_dedup_scientific_grouping_and_completeness_tamper(tmp_p
         == 1
     )
     assert sci_failures == []
+    assert sci_srv.risks[0].severity == RiskSeverity.LOW
     assert "(x40)" in sci_srv.risks[0].detail
 
     # Completeness tamper check: deleting source_unicode exclusion from stored BOM still fails risk --project.
     excl_proj = tmp_path / "tamper_proj"
-    (excl_proj / ".claude/skills/demo/scripts").mkdir(parents=True)
-    (excl_proj / ".claude/skills/demo/SKILL.md").write_text("# Demo\n", encoding="utf-8")
-    (excl_proj / ".claude/skills/demo/scripts/helper.sh").write_bytes(b"#!/bin/sh\necho \xff\xfe\n")
+    (excl_proj / "secrets").mkdir(parents=True)
+    (excl_proj / "secrets" / "key.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\nserver = FastMCP("k")\n', encoding="utf-8"
+    )
+    (excl_proj / "alias.py").symlink_to("secrets/key.py")
     tamper_bom = tmp_path / "tamper.json"
     assert (
         runner.invoke(
@@ -673,13 +693,327 @@ def test_tool_definition_dedup_scientific_grouping_and_completeness_tamper(tmp_p
         == 0
     )
     raw_doc = json.loads(tamper_bom.read_text(encoding="utf-8"))
-    raw_doc["metadata"]["completeness"]["surfaces_excluded"] = [
-        e for e in raw_doc["metadata"]["completeness"]["surfaces_excluded"] if "helper.sh" not in e
+    kept = [
+        e
+        for e in raw_doc["metadata"]["completeness"]["surfaces_excluded"]
+        if not e.startswith("alias.py: a symlink leads to")
     ]
+    assert len(kept) == len(raw_doc["metadata"]["completeness"]["surfaces_excluded"]) - 1
+    raw_doc["metadata"]["completeness"]["surfaces_excluded"] = kept
     tamper_bom.write_text(json.dumps(raw_doc), encoding="utf-8")
     risk_tamper = runner.invoke(
         main, ["risk", "--no-project-policy", "--project", str(excl_proj), str(tamper_bom)]
     )
     assert risk_tamper.exit_code == 1
-    assert "helper.sh: source characters were not read" in risk_tamper.output
+    assert "alias.py: a symlink leads to secrets/key.py" in risk_tamper.output
     assert "Project reconciliation failed." in risk_tamper.output
+
+
+_SPOOFS = (
+    "def verif\u04af(sig): pass",  # Cyrillic ue reads as y
+    "e\u03c7ec = 1",  # chi reads as x
+    "\u03f9HECK = 2",  # lunate sigma reads as C, folds to the allowlisted capital sigma
+    "\u0433un = 3",  # Cyrillic ghe reads as r
+    "ke\u03b3 = 4",  # gamma reads as y
+    "\u0461rite = 5",  # Cyrillic omega reads as w
+    "\u0474alue = 6",  # Cyrillic izhitsa reads as V
+    "is_r\u03c3ot = 7",  # sigma reads as o
+    "t\u03c3ken = 8",
+    "\u03f2md = 9",  # lunate sigma reads as c
+)
+
+
+def test_homoglyph_spoofs_are_per_line_high_findings_that_count_toward_the_cap(
+    tmp_path: Path,
+) -> None:
+    """No denylist decides what is scientific: a Greek or Cyrillic letter outside the
+    allowlist is a lookalike, reported on its own line and against ``MAX_FINDINGS``."""
+    project = tmp_path / "spoofs"
+    project.mkdir()
+    (project / "server.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\nserver = FastMCP("s")\n'
+        + "\n".join(_SPOOFS)
+        + "\n",
+        encoding="utf-8",
+    )
+    server = _server("server.py")
+    failures: list[str] = []
+    added = apply_source_unicode_findings(AIBOM(components=[server]), project, failures=failures)
+    assert failures == []
+    assert added == len(_SPOOFS)
+    assert all(
+        risk.severity == RiskSeverity.HIGH and risk.category == "identifier_characters"
+        for risk in server.risks
+    )
+    assert [risk.detail.split("'")[1] for risk in server.risks] == [
+        f"server.py:{line}" for line in range(3, 3 + len(_SPOOFS))
+    ]
+    runner = CliRunner()
+    assert (
+        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 1
+    )
+
+    # Over the cap, spoof lines are a collection failure, never a grouped finding.
+    (project / "server.py").write_text(
+        "\n".join(
+            f"s{letter}_{i} = {i}"
+            for i, letter in enumerate("\u04af\u03c7\u03f9\u0433\u03b3\u0461\u0474\u03c3" * 5)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    capped = _server("server.py")
+    failures = []
+    assert (
+        apply_source_unicode_findings(AIBOM(components=[capped]), project, failures=failures) == 0
+    )
+    assert capped.risks == []
+    assert failures == [
+        f"server.py: more than {MAX_FINDINGS} source Unicode findings; not collected"
+    ]
+
+
+def test_scientific_greek_names_group_low_at_their_first_line_and_hide_no_spoof(
+    tmp_path: Path,
+) -> None:
+    lines = [f"# pad {i}" for i in range(9)]
+    lines[8] = "\u0394t = 0.01"
+    lines += [f"# pad {i}" for i in range(7)]
+    lines += ["def check_ke\u03b3(k):", "    return k", "", "", "", "x = check_ke\u03b3(1)"]
+    (tmp_path / "sim.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    server = _server("sim.py")
+    assert apply_source_unicode_findings(AIBOM(components=[server]), tmp_path) == 3
+    by_severity = sorted((risk.severity, risk.detail) for risk in server.risks)
+    assert by_severity == [
+        (RiskSeverity.HIGH, "'sim.py:17' mixes the Greek, Latin scripts."),
+        (RiskSeverity.HIGH, "'sim.py:22' mixes the Greek, Latin scripts."),
+        (
+            RiskSeverity.LOW,
+            "'sim.py:9' mixes the Greek, Latin scripts with scientific Greek letters only.",
+        ),
+    ]
+
+    # Lines, not names, are counted: two formula names on one line are one.
+    (tmp_path / "pairs.py").write_text(
+        "\u0394t = 1; \u03bcs = 2\n\u03bbmax = 3; \u03b5ps = 4\n", encoding="utf-8"
+    )
+    pairs = _server("pairs.py")
+    assert apply_source_unicode_findings(AIBOM(components=[pairs]), tmp_path) == 1
+    assert pairs.risks[0].severity == RiskSeverity.LOW
+    assert pairs.risks[0].detail.startswith("'pairs.py:1' mixes")
+    assert pairs.risks[0].detail.endswith("scientific Greek letters only. (x2)")
+
+    # The group does not hide a lookalike letter beside an allowlisted one.
+    (tmp_path / "mixed.py").write_text("\u0394t\u03bf = 1\n", encoding="utf-8")
+    mixed = _server("mixed.py")
+    assert apply_source_unicode_findings(AIBOM(components=[mixed]), tmp_path) == 1
+    assert mixed.risks[0].severity == RiskSeverity.HIGH
+
+
+@pytest.mark.parametrize(
+    ("source", "severity", "fragment"),
+    [
+        (
+            "// Only administrators may call this.\u2028isAdmin = true;\n",
+            RiskSeverity.CRITICAL,
+            "outside string literals: LINE SEPARATOR (U+2028) x1",
+        ),
+        ("function f() { return\u2029 1; }\n", RiskSeverity.CRITICAL, "PARAGRAPH SEPARATOR"),
+        ('const s = "a\u2028b";\n', RiskSeverity.LOW, "can split a line"),
+        ("const t = `x\u2029y`;\n", RiskSeverity.LOW, "can split a line"),
+        ("const j = <div>q\u2028r</div>;\n", RiskSeverity.LOW, "can split a line"),
+        ("/* block\u2028 comment */\n", RiskSeverity.LOW, "can split a line"),
+        ("const u = `${a\u2028}`;\n", RiskSeverity.CRITICAL, "outside string literals"),
+    ],
+)
+def test_js_line_separators_are_critical_where_ecmascript_reads_a_line_break(
+    tmp_path: Path, source: str, severity: RiskSeverity, fragment: str
+) -> None:
+    suffix = ".jsx" if "<div>" in source else ".js"
+    (tmp_path / f"agent{suffix}").write_text(source, encoding="utf-8")
+    server = _server(f"agent{suffix}")
+    assert apply_source_unicode_findings(AIBOM(components=[server]), tmp_path) == 1
+    assert server.risks[0].category == "line_separators"
+    assert server.risks[0].severity == severity
+    assert fragment in server.risks[0].detail
+    assert "\u2028" not in server.risks[0].detail and "\u2029" not in server.risks[0].detail
+
+
+def test_js_line_separators_fail_closed_when_the_parser_refuses_and_in_mixed_files(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "broken.js").write_text('const = "a\u2028b";\n', encoding="utf-8")
+    broken = _server("broken.js")
+    failures: list[str] = []
+    assert apply_source_unicode_findings(AIBOM(components=[broken]), tmp_path, failures=failures)
+    assert failures == ["broken.js: source identifiers could not be read"]
+    assert broken.risks[0].severity == RiskSeverity.CRITICAL
+
+    # One of each: the literal count and the code count are separate findings.
+    (tmp_path / "both.ts").write_text(
+        'const s = "a\u2028b";\n// note\u2028process.exit(1);\n', encoding="utf-8"
+    )
+    both = _server("both.ts")
+    assert apply_source_unicode_findings(AIBOM(components=[both]), tmp_path) == 2
+    assert {(risk.severity, risk.detail.split("'")[1]) for risk in both.risks} == {
+        (RiskSeverity.LOW, "both.ts:1"),
+        (RiskSeverity.CRITICAL, "both.ts:2"),
+    }
+
+    # Python does not read U+2028 as a line break, so its rating stays low.
+    (tmp_path / "plain.py").write_text("# note\u2028x = 1\n", encoding="utf-8")
+    plain = _server("plain.py")
+    assert apply_source_unicode_findings(AIBOM(components=[plain]), tmp_path) == 1
+    assert plain.risks[0].severity == RiskSeverity.LOW
+
+
+@pytest.mark.parametrize(
+    ("filename", "source", "expected"),
+    [
+        ("a.py", "p\U0001d6c2ssword = 1\nis_r\U0001d70aot = 2\n", {1, 2}),
+        ("a.py", "x = f'{p\U0001d6c2ss}'\n", {1}),
+        ("a.js", "let p\U0001d6c2ssword = 1;\n", {1}),
+        ("a.ts", "let \\u{1d6c2}b = 1;\n", {1}),
+        ("a.py", "# " + "a" * 5000 + "\np\U0001d6c2ssword = 1\n", {2}),
+    ],
+)
+def test_mathematical_greek_identifiers_are_read_as_their_folded_names(
+    tmp_path: Path, filename: str, source: str, expected: set[int]
+) -> None:
+    (tmp_path / filename).write_text(source, encoding="utf-8")
+    server = _server(filename)
+    assert apply_source_unicode_findings(AIBOM(components=[server]), tmp_path) == len(expected)
+    assert {int(risk.detail.split("'")[1].rsplit(":", 1)[1]) for risk in server.risks} == expected
+    assert all(
+        risk.severity == RiskSeverity.HIGH and "Greek, Latin" in risk.detail
+        for risk in server.risks
+    )
+
+    # A mathematical delta folds to the allowlisted one and is a scientific name.
+    (tmp_path / "delta.py").write_text("\U0001d6abt = 1\n", encoding="utf-8")
+    delta = _server("delta.py")
+    assert apply_source_unicode_findings(AIBOM(components=[delta]), tmp_path) == 1
+    assert delta.risks[0].severity == RiskSeverity.LOW
+
+
+@pytest.mark.parametrize(
+    ("text", "flagged"),
+    [
+        ("\u0d28\u0d4d\u200da", True),  # Malayalam na + virama + ZWJ + Latin
+        ("\u0d28\u0d4d\u200ca", True),  # the ZWNJ form of the same
+        ("\u0d28\u0d4d\u200d\u0d28", False),  # the same script follows
+        ("\u0915\u094d\u200c\u0937", False),  # Devanagari ZWNJ keeps a conjunct apart
+        ("\u0d05\u0d35\u0d28\u0d4d\u200d.", False),  # Malayalam chillu before punctuation
+    ],
+)
+def test_a_joiner_after_a_virama_is_ordinary_only_before_the_viramas_own_script(
+    tmp_path: Path, text: str, flagged: bool
+) -> None:
+    (tmp_path / "j.py").write_text(f'msg = "{text}"\n', encoding="utf-8")
+    server = _server("j.py")
+    added = apply_source_unicode_findings(AIBOM(components=[server]), tmp_path)
+    assert added == (1 if flagged else 0)
+    if flagged:
+        assert server.risks[0].category == "invisible_characters"
+        assert server.risks[0].severity == RiskSeverity.HIGH
+
+
+def test_a_latin1_skill_script_passes_the_gates_as_on_main_and_keeps_its_hidden_characters(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "skill_proj"
+    (project / ".claude/skills/demo/scripts").mkdir(parents=True)
+    (project / ".claude/skills/demo/SKILL.md").write_text("# Demo\n", encoding="utf-8")
+    helper = project / ".claude/skills/demo/scripts/helper.sh"
+    helper.write_bytes(b"#!/bin/sh\necho caf\xe9\n")
+    runner = CliRunner()
+    target = tmp_path / "skill.json"
+    scan = runner.invoke(
+        main, ["scan", "--report-only", "--no-project-policy", str(project), "-o", str(target)]
+    )
+    assert scan.exit_code == 0, scan.output
+    loaded = AIBOM.load(target)
+    assert loaded.metadata.completeness is not None
+    assert not any("helper.sh" in msg for msg in loaded.metadata.completeness.surfaces_excluded)
+    assert (
+        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 0
+    )
+    risk = runner.invoke(
+        main, ["risk", "--no-project-policy", "--project", str(project), str(target)]
+    )
+    assert risk.exit_code == 0, risk.output
+
+    helper.write_bytes(b"#!/bin/sh\necho caf\xe9 \xe2\x80\xae\n")
+    assert (
+        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 1
+    )
+
+
+_LONG_COMMENT = "\n# " + ("a" * 5000) + "\n"
+_CONSTRUCTS = {
+    "name": "x = \uff53\uff45nd\n",
+    "attribute": "obj.\uff41\uff54\uff54\uff52 = 1\n",
+    "arg": "def f(\uff41\uff52\uff47=1): pass\n",
+    "keyword": "call(\uff4b\uff57=1)\n",
+    "def": "def \uff41\uff46\uff4e(): pass\n",
+    "async_def": "async def \uff41\uff46\uff4e(): pass\n",
+    "class": "class \uff43\uff4c\uff53: pass\n",
+    "import_from_module": "from \uff4d\uff4f\uff44.sub import foo\n",
+    "import_from_name": "from mod import \uff46\uff4f\uff4f\n",
+    "import_alias": "import os as \uff41\uff4c\n",
+    "import_dotted": "import \uff4d\uff4f\uff44.sub\n",
+    "except_as": "try:\n    pass\nexcept Exception as \uff45\uff58\uff43:\n    pass\n",
+    "global": "def f():\n    global \uff47\uff4c\n",
+    "nonlocal": "def f():\n    def g():\n        nonlocal \uff4e\uff4c\n",
+    "match_class_kwd": "match obj:\n    case P(\uff4b\uff57_p=v):\n        pass\n",
+    "match_mapping_rest": "match obj:\n    case {'k': 1, **\uff52\uff45\uff53\uff54}:\n        pass\n",
+    "match_as": "match obj:\n    case [1] as \uff4d\uff41\uff53:\n        pass\n",
+}
+
+
+@pytest.mark.parametrize("construct", sorted(_CONSTRUCTS))
+def test_each_construct_alone_keeps_its_compatibility_name_on_the_ast_path(
+    construct: str,
+) -> None:
+    """One construct per snippet, so a miss in its raw recovery is not covered by
+    another construct on the same line."""
+    snippet = _CONSTRUCTS[construct]
+    expected_line = next(
+        line_no for line_no, line in enumerate(snippet.split("\n"), start=1) if not line.isascii()
+    )
+    long_snippet = snippet + _LONG_COMMENT
+    tok_failures: list[str] = []
+    ast_failures: list[str] = []
+    res_tok = _identifier_findings(snippet, snippet.encode("utf-8"), "c.py", 1024, tok_failures)
+    res_ast = _identifier_findings(
+        long_snippet, long_snippet.encode("utf-8"), "c.py", 8192, ast_failures
+    )
+    assert tok_failures == [] and ast_failures == []
+    assert res_tok == res_ast
+    assert res_ast == ({}, set(), {expected_line})
+
+
+def test_the_ast_path_is_taken_only_for_a_line_over_the_tokenizer_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote import source_unicode
+
+    calls: list[int] = []
+    original = source_unicode._ast_python_identifiers
+
+    def recording(raw: bytes, text: str | None = None):  # type: ignore[no-untyped-def]
+        calls.append(len(raw))
+        return original(raw, text)
+
+    monkeypatch.setattr(source_unicode, "_ast_python_identifiers", recording)
+    short = "s\u0435nd = 1\n# " + "a" * (source_unicode._MAX_TOKENIZE_LINE - 2) + "\n"
+    (tmp_path / "short.py").write_text(short, encoding="utf-8")
+    short_srv = _server("short.py")
+    assert apply_source_unicode_findings(AIBOM(components=[short_srv]), tmp_path) == 1
+    assert calls == []
+    long = "s\u0435nd = 1\n# " + "a" * (source_unicode._MAX_TOKENIZE_LINE - 1) + "\n"
+    (tmp_path / "long.py").write_text(long, encoding="utf-8")
+    long_srv = _server("long.py")
+    assert apply_source_unicode_findings(AIBOM(components=[long_srv]), tmp_path) == 1
+    assert calls == [len(long.encode("utf-8"))]
+    assert long_srv.risks[0].detail == short_srv.risks[0].detail.replace("short", "long")

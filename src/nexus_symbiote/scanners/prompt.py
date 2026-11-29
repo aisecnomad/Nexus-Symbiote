@@ -181,18 +181,22 @@ def _line_separator_counts(content: str) -> dict[str, int]:
     return {char: content.count(char) for char in _LINE_SEPARATORS if char in content}
 
 
-def _line_separator_risks(counts: dict[str, int], source_name: str) -> list[RiskAssessment]:
-    if not counts:
-        return []
+def _shown_separators(counts: dict[str, int]) -> str:
     names = {
         "\u0085": "NEXT LINE",
         "\u2028": "LINE SEPARATOR",
         "\u2029": "PARAGRAPH SEPARATOR",
     }
-    shown = ", ".join(
+    return ", ".join(
         f"{names[char]} (U+{ord(char):04X}) x{count}"
         for char, count in sorted(counts.items(), key=lambda item: ord(item[0]))
     )
+
+
+def _line_separator_risks(counts: dict[str, int], source_name: str) -> list[RiskAssessment]:
+    if not counts:
+        return []
+    shown = _shown_separators(counts)
     return [
         RiskAssessment(
             severity=RiskSeverity.LOW,
