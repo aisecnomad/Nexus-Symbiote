@@ -146,11 +146,11 @@ $ nexus-symbiote scan ci/work/second -o second.json 2>/dev/null
 $ cmp first.json second.json && echo identical
 identical
 $ nexus-symbiote digest first.json
-file_sha256: sha256:e8f93b6a16e2e5f81b76c6d7ade0b59d5bb8562c3202266b8fa61729653090a2
-canonical_digest: sha256:0b0e7717ef4a93113a6b5e6f121bf71bb855a012b39210b3bdf3df299d693443
-content_digest: sha256:bc26815126bdb9db4b6fe47326d0c6b0b555e22a7a75c59d880bf0345364dcea
+file_sha256: sha256:f2fb394b86ffdb0276a0492dce5abeb358ba434deb773a7a9c6ff2583a0bf13d
+canonical_digest: sha256:6c06c3634c3f3079e082524fcc7668fc571e6b64023f999cdb4e10c7c73b4311
+content_digest: sha256:d2ae8cc1587396d82eb698a59b6099f467e876bead934b12b5e4514fa88c0d44
 content_profile: nexus-symbiote/inventory-content/v1
-spec_version: 1.1.0
+spec_version: 1.2.0
 components: 11
 ```
 
@@ -164,10 +164,10 @@ $ nexus-symbiote scan "$demo" -o now.json 2>/dev/null
 $ cmp -s first.json now.json || echo different
 different
 $ nexus-symbiote digest now.json --json-output | grep content_digest
-  "content_digest": "sha256:bc26815126bdb9db4b6fe47326d0c6b0b555e22a7a75c59d880bf0345364dcea",
+  "content_digest": "sha256:d2ae8cc1587396d82eb698a59b6099f467e876bead934b12b5e4514fa88c0d44",
 $ grep serial_number first.json now.json
-first.json:    "serial_number": "urn:uuid:1d14059c-655f-56cc-8ede-30d30f691821",
-now.json:    "serial_number": "urn:uuid:1d14059c-655f-56cc-8ede-30d30f691821",
+first.json:    "serial_number": "urn:uuid:9ac697f3-4270-50bc-85a2-5b3ec7900c26",
+now.json:    "serial_number": "urn:uuid:9ac697f3-4270-50bc-85a2-5b3ec7900c26",
 $ nexus-symbiote scan "$demo" -o again.json 2>/dev/null
 $ cmp now.json again.json && echo identical
 identical
