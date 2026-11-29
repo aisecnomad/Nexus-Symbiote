@@ -81,9 +81,9 @@ provider does not serve local weights (`ollama`) is `hosted`, which `trace-diff`
 `unobserved` when no trace names it; `trace-diff` reads a provider's other spellings,
 such as LiteLLM's `bedrock`, as OpenTelemetry's.
 Any `trust_remote_code` but a false literal, given to a call or in a dict of its options,
-such as `model_kwargs`, records that the model may run its own code. The model collector
-reads a `./` or `../` path, a weight file and, in a call without it, a root-relative
-directory of weights.
+such as `model_kwargs`, records that the model may run its own code. Without it, the model
+collector reads a `./` or `../` path, a weight file and a weight loader's directory of
+recorded weights.
 
 What the reader knows is there and cannot read is a coverage gap:
 
@@ -101,7 +101,8 @@ What the reader knows is there and cannot read is a coverage gap:
   than once or to two names at once, or given as options to a call that is not an
   SDK's; `**options` without a model; a starred positional argument; a path on a host,
   behind a routing prefix or not; a name of the module that the file also imports, or
-  that an import with `*` may bind; and text that is no identifier, or a default a
+  that an import with `*` may bind; a path or placeholder a call lets run its own code;
+  and text that is no identifier, or a default a
   variable that cannot be named may override;
 - a model that only an environment variable sets, once for each file that reads it so,
   as when its default names no model, such as `None`, `""` or `"default"`;
