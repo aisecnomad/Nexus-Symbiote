@@ -372,7 +372,7 @@ def _declaration(observation: PinnedObservation) -> _Declaration:
     from nexus_symbiote.text_poisoning import scan_live_server_surfaces
 
     try:
-        checked_hello = check_server_hello(observation.hello)
+        checked_hello = check_server_hello(observation.hello, scan_poisoning=False)
         version, server_info, capabilities, instructions, identity = checked_hello
     except DiscoveryError as exc:
         raise _RefusedError("protocol") from exc
@@ -383,13 +383,7 @@ def _declaration(observation: PinnedObservation) -> _Declaration:
         {},
         identity,
     )
-    declaration.text_risks.extend(
-        risk
-        for risk in checked_hello.text_risks
-        if risk.category not in {"tool_description_poisoning", "instruction_injection"}
-    )
-    if checked_hello.scan_failures:
-        raise _RefusedError("invalid-descriptor")
+    declaration.text_risks.extend(checked_hello.text_risks)
     if instructions is not None:
         declaration.shown["instructions"] = redact_text(instructions)
         declaration.shown["instructions_hash"] = hash_canonical({"instructions": instructions})
@@ -408,15 +402,10 @@ def _declaration(observation: PinnedObservation) -> _Declaration:
         shown = []
         raw_tuples: list[tuple[str, str, dict[str, Any]]] = []
         for raw in items:
-            item = check_listed_item(raw, identity_field)
-            if item.scan_failures:
-                raise _RefusedError("invalid-descriptor")
+            item = check_listed_item(raw, identity_field, scan_poisoning=False)
             digests[item.identity] = item.digest
             declaration.text_risks.extend(
-                RiskAssessment.model_validate(risk)
-                for risk in item.text_risks
-                if risk.get("category")
-                not in {"tool_description_poisoning", "instruction_injection"}
+                RiskAssessment.model_validate(risk) for risk in item.text_risks
             )
             redacted_id = redact_text(item.identity)
             raw_tuples.append((redacted_id, item.digest, raw))

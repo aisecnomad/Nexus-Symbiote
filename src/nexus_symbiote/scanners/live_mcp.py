@@ -1093,7 +1093,13 @@ def check_served_tool(raw: Any, secrets: Iterable[str] = ()) -> CheckedDescripto
     )
 
 
-def check_listed_item(raw: Any, identity: str, secrets: Iterable[str] = ()) -> ObservedItem:
+def check_listed_item(
+    raw: Any,
+    identity: str,
+    secrets: Iterable[str] = (),
+    *,
+    scan_poisoning: bool = True,
+) -> ObservedItem:
     """Validate one prompts/list or resources/templates/list entry and digest it whole."""
     secrets = tuple(secrets)
     value = raw.get(identity) if isinstance(raw, dict) else None
@@ -1106,13 +1112,16 @@ def check_listed_item(raw: Any, identity: str, secrets: Iterable[str] = ()) -> O
     except (ValueError, TypeError, RecursionError) as exc:
         raise DiscoveryError("MCP list entry exceeds the validation budget") from exc
     shown_id = redact_text(value, secrets)
-    surface_label = "resourceTemplates" if identity == "uriTemplate" else "prompts"
-    poison_risks, poison_failures = scan_live_listed_item(
-        raw,
-        surface_label=surface_label,
-        shown_id=shown_id,
-        secrets=secrets,
-    )
+    poison_risks: list[RiskAssessment] = []
+    poison_failures: list[str] = []
+    if scan_poisoning:
+        surface_label = "resourceTemplates" if identity == "uriTemplate" else "prompts"
+        poison_risks, poison_failures = scan_live_listed_item(
+            raw,
+            surface_label=surface_label,
+            shown_id=shown_id,
+            secrets=secrets,
+        )
     item_risks = [
         risk.model_dump(mode="json")
         for risk in (
@@ -1126,7 +1135,7 @@ def check_listed_item(raw: Any, identity: str, secrets: Iterable[str] = ()) -> O
         digest=digest,
         text_risks=item_risks,
         scan_failures=poison_failures,
-        poisoning_scanned=True,
+        poisoning_scanned=scan_poisoning,
     )
 
 
@@ -1191,7 +1200,11 @@ class ServerHello:
 
 
 def check_server_hello(
-    hello: dict[str, Any], secrets: Iterable[str] = (), *, surface: str | None = None
+    hello: dict[str, Any],
+    secrets: Iterable[str] = (),
+    *,
+    surface: str | None = None,
+    scan_poisoning: bool = True,
 ) -> ServerHello:
     """Validate an initialize result within the descriptor budget."""
     secrets = tuple(secrets)
@@ -1237,12 +1250,15 @@ def check_server_hello(
         hidden_risks.extend(
             definition_text_risks({"instructions": instructions}, "served server instructions")
         )
-    poison_risks, poison_failures = scan_live_server_surfaces(
-        origin=surface or shown_info.get("name", "mcp-server"),
-        server_info=server_info,
-        instructions=instructions,
-        secrets=secrets,
-    )
+    poison_risks: list[RiskAssessment] = []
+    poison_failures: list[str] = []
+    if scan_poisoning:
+        poison_risks, poison_failures = scan_live_server_surfaces(
+            origin=surface or shown_info.get("name", "mcp-server"),
+            server_info=server_info,
+            instructions=instructions,
+            secrets=secrets,
+        )
     return ServerHello(
         negotiated,
         shown_info,
@@ -1528,7 +1544,7 @@ def discover_tools(
 
         secrets = [bearer_token] if bearer_token else []
         refuse_session(hello)
-        checked_hello = check_server_hello(hello, secrets, surface=origin)
+        checked_hello = check_server_hello(hello, secrets, surface=origin, scan_poisoning=False)
         negotiated, server_info, capabilities, instructions, identity = checked_hello
         result.protocol_version, result.identity_hash = negotiated, identity
         result.server_info, result.server_capabilities = server_info, capabilities
@@ -1585,7 +1601,7 @@ def discover_tools(
             for raw_item in raw_items:
                 check_deadline()
                 refuse_session(raw_item)
-                item = check_listed_item(raw_item, identity, secrets)
+                item = check_listed_item(raw_item, identity, secrets, scan_poisoning=False)
                 if item.identity in digests:
                     raise DiscoveryError("duplicate list entry identity")
                 digests[item.identity] = item.digest

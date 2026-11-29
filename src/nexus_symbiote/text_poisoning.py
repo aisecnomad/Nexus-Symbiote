@@ -12,6 +12,7 @@ components; matched payload text and secret values are never written into them.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -740,12 +741,35 @@ def scan_text_block(
     return hits
 
 
+def _bounded_step_path(prefix: str, sep: str, segment: str) -> str:
+    """Extend a structured location within ``_MAX_PATH_BUILD_CHARS``, preserving uniqueness."""
+    actual_sep = sep if prefix else ""
+    total = len(prefix) + len(actual_sep) + len(segment)
+    if total <= _MAX_PATH_BUILD_CHARS:
+        return f"{prefix}{actual_sep}{segment}"
+    hasher = hashlib.sha256()
+    hasher.update(prefix.encode("utf-8", "surrogatepass"))
+    if actual_sep:
+        hasher.update(actual_sep.encode("ascii"))
+    hasher.update(segment.encode("utf-8", "surrogatepass"))
+    digest = hasher.hexdigest()[:8]
+    keep = _MAX_PATH_BUILD_CHARS - 9
+    if len(prefix) >= keep:
+        base = prefix[:keep]
+    else:
+        rem = keep - len(prefix) - len(actual_sep)
+        base = f"{prefix}{actual_sep}{segment[: max(0, rem)]}"
+    return f"{base[:keep]}#{digest}"
+
+
 def _bounded_dot_path(prefix: str, segment: str) -> str:
-    """Extend a dotted path only up to the display/redaction horizon."""
-    if len(prefix) >= _MAX_WHERE_CHARS:
-        return prefix
-    clipped = segment[: _MAX_PATH_BUILD_CHARS - len(prefix)]
-    return f"{prefix}.{clipped}" if prefix else clipped
+    """Extend a dotted path within the per-node memory bound, disambiguating clipped suffixes."""
+    return _bounded_step_path(prefix, ".", segment)
+
+
+def _bounded_index_path(prefix: str, idx: int) -> str:
+    """Append ``[idx]`` within the per-node memory bound, disambiguating clipped suffixes."""
+    return _bounded_step_path(prefix, "", f"[{idx}]")
 
 
 def extract_json_text_entries(
@@ -781,7 +805,6 @@ def extract_json_text_entries(
                     break
                 results.append((prefix or "$", node))
         elif isinstance(node, dict):
-            long_prefix = len(prefix) >= _MAX_WHERE_CHARS
             for key, val in node.items():
                 if not isinstance(key, str):
                     continue
@@ -789,15 +812,14 @@ def extract_json_text_entries(
                     did_truncate = True
                     break
                 display_key = key if (not mask_unknown_keys or key in _LIVE_PATH_FIELDS) else "*"
-                child = prefix if long_prefix else _bounded_dot_path(prefix, display_key)
+                child = _bounded_dot_path(prefix, display_key)
                 queue.append((child, val, depth + 1))
         elif isinstance(node, list):
-            long_prefix = len(prefix) >= _MAX_WHERE_CHARS
             for idx, item in enumerate(node):
                 if visited + len(queue) >= node_cap:
                     did_truncate = True
                     break
-                child = prefix if long_prefix else f"{prefix}[{idx}]"
+                child = _bounded_index_path(prefix, idx)
                 queue.append((child, item, depth + 1))
     if did_truncate and truncated is not None:
         truncated.append(True)
@@ -1220,15 +1242,27 @@ def _fold_side_channel_name(name: str) -> str:
 
 
 def _resolve_local_schema_ref(
-    root: dict[str, Any] | None, ref: object, *, mask_unknown_keys: bool = False
+    root: dict[str, Any] | None,
+    ref: object,
+    *,
+    mask_unknown_keys: bool = False,
+    cache: dict[str, tuple[dict[str, Any], str] | None] | None = None,
 ) -> tuple[dict[str, Any], str] | None:
     """Resolve a local JSON Pointer (``#/...``) or ``$anchor`` (``#name``) within ``root``."""
     if not isinstance(root, dict) or not isinstance(ref, str) or not ref.startswith("#"):
         return None
+    if cache is not None and ref in cache:
+        return cache[ref]
+
+    def _memo(result: tuple[dict[str, Any], str] | None) -> tuple[dict[str, Any], str] | None:
+        if cache is not None and len(cache) < _MAX_SCHEMA_SUBSCHEMA_NODES:
+            cache[ref] = result
+        return result
+
     if not ref.startswith("#/"):
         anchor = ref[1:]
         if not anchor or len(anchor) > 256:
-            return None
+            return _memo(None)
         pending: deque[tuple[dict[str, Any] | list[Any], str]] = deque([(root, "")])
         seen: set[int] = {id(root)}
         visited = 0
@@ -1237,7 +1271,7 @@ def _resolve_local_schema_ref(
             visited += 1
             if isinstance(cur, dict):
                 if cur.get("$anchor") == anchor or cur.get("$dynamicAnchor") == anchor:
-                    return cur, cur_path or "$"
+                    return _memo((cur, cur_path or "$"))
                 for k, v in cur.items():
                     if isinstance(v, (dict, list)) and id(v) not in seen:
                         seen.add(id(v))
@@ -1254,14 +1288,11 @@ def _resolve_local_schema_ref(
                 for idx, v in enumerate(cur):
                     if isinstance(v, (dict, list)) and id(v) not in seen:
                         seen.add(id(v))
-                        next_path = (
-                            cur_path if len(cur_path) >= _MAX_WHERE_CHARS else f"{cur_path}[{idx}]"
-                        )
-                        pending.append((v, next_path))
-        return None
+                        pending.append((v, _bounded_index_path(cur_path, idx)))
+        return _memo(None)
     tokens = ref[2:].split("/")
     if len(tokens) > 32:
-        return None
+        return _memo(None)
     current: Any = root
     dotted = ""
     for raw_token in tokens:
@@ -1272,19 +1303,20 @@ def _resolve_local_schema_ref(
             dotted = _bounded_dot_path(dotted, shown_tok)
         elif isinstance(current, list):
             if (
-                not token.isascii()
+                len(token) > 9
+                or not token.isascii()
                 or not token.isdigit()
                 or (len(token) > 1 and token.startswith("0"))
             ):
-                return None
+                return _memo(None)
             idx = int(token)
             if idx >= len(current):
-                return None
+                return _memo(None)
             current = current[idx]
-            dotted = dotted if len(dotted) >= _MAX_WHERE_CHARS else f"{dotted}[{idx}]"
+            dotted = _bounded_index_path(dotted, idx)
         else:
-            return None
-    return (current, dotted) if isinstance(current, dict) else None
+            return _memo(None)
+    return _memo((current, dotted) if isinstance(current, dict) else None)
 
 
 def _collect_schema_properties(
@@ -1292,12 +1324,14 @@ def _collect_schema_properties(
     *,
     truncated: list[bool] | None = None,
     mask_unknown_keys: bool = False,
+    ref_cache: dict[str, tuple[dict[str, Any], str] | None] | None = None,
 ) -> list[tuple[str, dict[str, Any] | None, str]]:
     if not isinstance(schema, dict):
         return []
     found: list[tuple[str, dict[str, Any] | None, str]] = []
     seen: set[int] = {id(schema)}
     queue: deque[tuple[dict[str, Any], str]] = deque([(schema, "")])
+    local_cache = {} if ref_cache is None else ref_cache
     visited = 0
     did_truncate = False
 
@@ -1323,7 +1357,10 @@ def _collect_schema_properties(
         for ref_key in ("$ref", "$dynamicRef", "$recursiveRef"):
             if ref_key in node:
                 resolved = _resolve_local_schema_ref(
-                    schema, node[ref_key], mask_unknown_keys=mask_unknown_keys
+                    schema,
+                    node[ref_key],
+                    mask_unknown_keys=mask_unknown_keys,
+                    cache=local_cache,
                 )
                 if resolved is not None:
                     _enqueue(resolved[0], resolved[1])
@@ -1370,12 +1407,7 @@ def _collect_schema_properties(
         elif isinstance(items_val, list):
             for idx, item in enumerate(items_val):
                 if isinstance(item, dict):
-                    elem_path = (
-                        prefix
-                        if len(prefix) >= _MAX_WHERE_CHARS
-                        else _join(prefix, f"items[{idx}]")
-                    )
-                    _enqueue(item, elem_path)
+                    _enqueue(item, _join(prefix, f"items[{idx}]"))
         for combiner in (
             "additionalItems",
             "additionalProperties",
@@ -1397,12 +1429,7 @@ def _collect_schema_properties(
             if isinstance(items, list):
                 for idx, item in enumerate(items):
                     if isinstance(item, dict):
-                        elem_path = (
-                            prefix
-                            if len(prefix) >= _MAX_WHERE_CHARS
-                            else _join(prefix, f"{list_key}[{idx}]")
-                        )
-                        _enqueue(item, elem_path)
+                        _enqueue(item, _join(prefix, f"{list_key}[{idx}]"))
     if did_truncate and truncated is not None:
         truncated.append(True)
     return found
@@ -1414,6 +1441,8 @@ def _collect_ref_targets(
     *,
     truncated: list[bool] | None = None,
     mask_unknown_keys: bool = False,
+    ref_cache: dict[str, tuple[dict[str, Any], str] | None] | None = None,
+    already_expanded: set[int] | None = None,
 ) -> list[tuple[dict[str, Any], str]]:
     """Collect local ``#/...`` and ``$anchor`` ``$ref`` target subtrees reachable from ``sub``."""
     if root_schema is None:
@@ -1432,12 +1461,21 @@ def _collect_ref_targets(
             for ref_key in ("$ref", "$dynamicRef", "$recursiveRef"):
                 if ref_key in cur:
                     resolved = _resolve_local_schema_ref(
-                        root_schema, cur[ref_key], mask_unknown_keys=mask_unknown_keys
+                        root_schema,
+                        cur[ref_key],
+                        mask_unknown_keys=mask_unknown_keys,
+                        cache=ref_cache,
                     )
-                    if resolved is not None and id(resolved[0]) not in seen_targets:
-                        seen_targets.add(id(resolved[0]))
-                        targets.append(resolved)
-                        pending.append(resolved[0])
+                    if resolved is not None:
+                        tid = id(resolved[0])
+                        if tid not in seen_targets and (
+                            already_expanded is None or tid not in already_expanded
+                        ):
+                            seen_targets.add(tid)
+                            if already_expanded is not None:
+                                already_expanded.add(tid)
+                            targets.append(resolved)
+                            pending.append(resolved[0])
             for val in cur.values():
                 if isinstance(val, (dict, list)):
                     pending.append(val)
@@ -1458,7 +1496,9 @@ def _side_channel_subtree_hit(
     root_schema: dict[str, Any] | None = None,
     truncated: list[bool] | None = None,
     mask_unknown_keys: bool = False,
+    ref_cache: dict[str, tuple[dict[str, Any], str] | None] | None = None,
 ) -> TextPoisoningHit | None:
+    local_cache = {} if ref_cache is None else ref_cache
     if source_hits is not None:
         # Printed source pointers mask arbitrary keys. Retain the hit assigned to
         # the actual parsed container, even when siblings contain identical text.
@@ -1479,7 +1519,10 @@ def _side_channel_subtree_hit(
                 for ref_key in ("$ref", "$dynamicRef", "$recursiveRef"):
                     if ref_key in current:
                         resolved = _resolve_local_schema_ref(
-                            root_schema, current[ref_key], mask_unknown_keys=mask_unknown_keys
+                            root_schema,
+                            current[ref_key],
+                            mask_unknown_keys=mask_unknown_keys,
+                            cache=local_cache,
                         )
                         if resolved is not None and id(resolved[0]) not in visited:
                             if len(visited) + len(pending) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
@@ -1503,6 +1546,7 @@ def _side_channel_subtree_hit(
     # for their own pass, even when their enclosing scan reaches its limit.
     expanded: list[tuple[dict[str, Any], str]] = []
     sub_truncated: list[bool] = []
+    already_expanded: set[int] = {id(sub) for _, sub, _ in side_entries if sub is not None}
     for _, sub, path in side_entries:
         if sub is not None:
             expanded.append((sub, path))
@@ -1512,6 +1556,8 @@ def _side_channel_subtree_hit(
                     root_schema,
                     truncated=sub_truncated,
                     mask_unknown_keys=mask_unknown_keys,
+                    ref_cache=local_cache,
+                    already_expanded=already_expanded,
                 )
             )
     roots = {id(sub) for _, sub, _ in side_entries if sub is not None}
@@ -1618,10 +1664,14 @@ def check_sidenote_tool_schema(
         return []
     ann = annotations or {}
     schema_truncated: list[bool] = []
+    ref_cache: dict[str, tuple[dict[str, Any], str] | None] = {}
     side_entries = [
         entry
         for entry in _collect_schema_properties(
-            schema, truncated=schema_truncated, mask_unknown_keys=mask_unknown_keys
+            schema,
+            truncated=schema_truncated,
+            mask_unknown_keys=mask_unknown_keys,
+            ref_cache=ref_cache,
         )
         if "." not in entry[0]
         and _fold_side_channel_name(entry[0]) in _NORMALIZED_SIDE_CHANNEL_NAMES
@@ -1636,6 +1686,7 @@ def check_sidenote_tool_schema(
             root_schema=schema,
             truncated=schema_truncated,
             mask_unknown_keys=mask_unknown_keys,
+            ref_cache=ref_cache,
         )
         trigger = subtree_trigger
         if trigger is None:
@@ -1855,9 +1906,13 @@ def _mask_hidden_markdown_markup(text: str) -> str:
 
 
 def _format_hit_location(hit: TextPoisoningHit) -> str:
-    return f"{hit.rule_id} at byte_offset={hit.byte_offset}" + (
-        f" of {neutralize(hit.where)[:_MAX_WHERE_CHARS]}" if hit.where else ""
-    )
+    if not hit.where:
+        return f"{hit.rule_id} at byte_offset={hit.byte_offset}"
+    shown = neutralize(hit.where)
+    if len(shown) > _MAX_WHERE_CHARS:
+        digest = hashlib.sha256(shown.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+        shown = f"{shown[: _MAX_WHERE_CHARS - 9]}#{digest}"
+    return f"{hit.rule_id} at byte_offset={hit.byte_offset} of {shown}"
 
 
 def _hit_sort_key(hit: TextPoisoningHit) -> tuple[str, int, bool, str]:
