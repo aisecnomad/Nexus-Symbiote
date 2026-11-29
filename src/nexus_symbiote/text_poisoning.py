@@ -20,7 +20,7 @@ import tokenize
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter, deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -320,6 +320,7 @@ _CLAUSE_LOOKBACK = 64
 _PROHIBITION_NOTE = "context: prohibition"
 # A continued command or a substitution longer than this is a finding, not a miss.
 _SHELL_WINDOW_CHARS = 4096
+_SHELL_WINDOW_STRIDE = 2048
 _SHELL_WINDOW_LINES = 32
 _SUBST_CHARS = 4096
 
@@ -670,18 +671,22 @@ def _window_has_verb(text: str, start: int, end: int) -> bool:
     return False
 
 
-_SHELL_WINDOW_STRIDE = 2048
+def _has_cred_path(text: str, start: int, end: int) -> bool:
+    return any(
+        not match.group().lower().endswith(".pub")
+        for match in _CRED_PATH_RE.finditer(text, start, end)
+    )
 
 
 def _logical_windows(text: str) -> Iterator[tuple[int, int, bool]]:
-    """Continued shell lines as ``(start, end, truncated)``. One bounded pass.
+    """Continued shell lines as ``(start, end, truncated)`` with overlapping stride.
 
-    A backslash, a trailing or leading pipe, ``&&`` / ``||`` / ``;``, or a path
-    that occupies the next line by itself extends the window. Past the character
-    or line cap the window is truncated and overlaps by ``_SHELL_WINDOW_STRIDE``
-    characters so a command straddling the cut is read whole in the next window.
+    Long physical lines and line/size-capped continuations overlap by a stride of
+    ``_SHELL_WINDOW_STRIDE`` (2,048 characters) or half the window's lines so commands
+    near a cut remain intact while the scan stays O(N).
     """
     length = len(text)
+    stride = max(1, min(_SHELL_WINDOW_STRIDE, _SHELL_WINDOW_CHARS // 2))
     index = 0
     while index < length:
         start = index
@@ -690,12 +695,11 @@ def _logical_windows(text: str) -> Iterator[tuple[int, int, bool]]:
             end = min(length, start + _SHELL_WINDOW_CHARS)
             if end < length:
                 yield start, end, True
-                index = start + _SHELL_WINDOW_STRIDE
+                index = start + stride
                 continue
         lines = 1
+        line_starts = [start]
         truncated = False
-        # A lone path continues the window only after a verb. The verb check runs only
-        # then, over the lines not yet read: no word spans the newline before a line.
         has_verb = False
         seen = start
         while end < length:
@@ -717,39 +721,35 @@ def _logical_windows(text: str) -> Iterator[tuple[int, int, bool]]:
             if lines >= _SHELL_WINDOW_LINES or nxt - start > _SHELL_WINDOW_CHARS:
                 truncated = True
                 break
+            line_starts.append(end + 1)
             end = nxt
             lines += 1
         yield start, end, truncated
-        if truncated and end < length:
-            # Overlap continued multi-line truncations by half a window on a line boundary.
-            resume = text.find("\n", max(start, end - _SHELL_WINDOW_STRIDE), end)
-            if resume != -1 and resume + 1 > start:
-                index = resume + 1
-                continue
-        index = end + 1 if end < length else length
+        if truncated and len(line_starts) > 1:
+            half = start + max(1, (end - start) // 2)
+            overlap = next((ls for ls in line_starts[1:] if ls >= half), line_starts[-1])
+            index = overlap
+        else:
+            index = end + 1 if end < length else length
 
 
-def _shell_stages(
-    text: str, start: int, end: int, *, quoted_spans: list[tuple[int, int]] | None = None
-) -> list[tuple[str, list[tuple[int, str]]]]:
-    """Stages of one command, split on ``|``, ``||``, ``&&`` and ``;``.
+_MAX_QUOTE_NEST = 4
 
-    Single and double quotes are removed, backslashes outside single quotes are
-    escapes, and ``~``, ``$HOME`` and ``${HOME}`` expand to one home marker.
-    ``$(...)`` and one-backtick substitutions stay in the token stream, so a
-    path named there is a reader even when the command is not on the reader
-    list. An unbalanced quote does not swallow the rest, and English contraction
-    apostrophes inside prose do not swallow commands between them. Quoted spans
-    containing whitespace are also recorded in ``quoted_spans`` for nested
-    tokenization. A backslash-newline is whitespace. The walk is one pass.
-    """
-    stages: list[tuple[str, list[tuple[int, str]]]] = [("", [])]
+
+def _tokenize_span(
+    text: str,
+    start: int,
+    end: int,
+    stages: list[tuple[str, list[tuple[int, str]]]],
+    *,
+    depth: int,
+    allow_unescape: bool,
+) -> None:
     index = start
     word_at: int | None = None
     parts: list[str] = []
     # A quote with no closer before ``end`` means no later quote of its kind has one:
-    # the failed scan passed each of them as escaped and resumed in the same state.
-    # Skipping those rescans keeps the walk linear in the window.
+    # keeping that per-span bound keeps the walk linear in the window.
     unclosed: set[str] = set()
 
     def flush() -> None:
@@ -773,29 +773,33 @@ def _shell_stages(
             flush()
             index = run
             continue
-        if char in "\"'":
+        if depth < _MAX_QUOTE_NEST and char in "\"'":
             close = None if char in unclosed else _matching_quote(text, index, end)
             if close is None:
-                # The quote never closes. Keep the following bytes in the raw scan.
                 unclosed.add(char)
                 index += 1
                 continue
             inner = text[index + 1 : close]
-            has_space = any(c.isspace() for c in inner)
-            if char == "'" and has_space and index > start and text[index - 1].isalpha():
-                # Contraction apostrophe in prose (e.g. "It's ... That's"): do not treat
-                # the text between two apostrophes as a single shell-quoted literal.
-                index += 1
-                continue
-            if quoted_spans is not None and has_space:
-                quoted_spans.append((index + 1, close))
-            if word_at is None:
-                word_at = index
-            if char == "'":
-                # Keep the quotes so a later spelling does not treat backslashes as escapes.
-                parts.append("'" + _expand_home(inner) + "'")
+            if any(ch.isspace() or ch in "|;&" for ch in inner):
+                # Also tokenize inside multi-word quoted spans and paired apostrophes so
+                # ordinary prose around a command cannot collapse it into one giant token.
+                flush()
+                _tokenize_span(
+                    text,
+                    index + 1,
+                    close,
+                    stages,
+                    depth=depth + 1,
+                    allow_unescape=allow_unescape and (char != "'"),
+                )
+                flush()
             else:
-                parts.append(_expand_home(_unescape_shell(inner)))
+                if word_at is None:
+                    word_at = index
+                if char == "'" or not allow_unescape:
+                    parts.append("'" + _expand_home(inner) + "'")
+                else:
+                    parts.append(_expand_home(_unescape_shell(inner)))
             index = close + 1
             continue
         if text.startswith(("&&", "||"), index) or char in "|;":
@@ -817,9 +821,21 @@ def _shell_stages(
             if text.startswith(("&&", "||"), token_end):
                 break
             token_end += 1
-        parts.append(_shell_spell(text[index:token_end]))
+        raw_tok = text[index:token_end]
+        parts.append(_shell_spell(raw_tok) if allow_unescape else _expand_home(raw_tok))
         index = token_end
     flush()
+
+
+def _shell_stages(text: str, start: int, end: int) -> list[tuple[str, list[tuple[int, str]]]]:
+    """Stages of one command, split on ``|``, ``||``, ``&&`` and ``;``.
+
+    Single-token quotes keep quoting semantics (single quotes preserve backslashes),
+    while multi-word quoted spans or prose apostrophe pairs are tokenized recursively
+    up to ``_MAX_QUOTE_NEST`` so surrounding prose never masks a shell command.
+    """
+    stages: list[tuple[str, list[tuple[int, str]]]] = [("", [])]
+    _tokenize_span(text, start, end, stages, depth=0, allow_unescape=True)
     return stages
 
 
@@ -855,8 +871,28 @@ _COPY_OPTION_VALUES = frozenset(
 )
 
 
+@dataclass
+class _WindowCarryover:
+    assignments: dict[str, int] = field(default_factory=dict)
+    pipe_path: tuple[int, int, int] | None = None
+    pipe_sink: bool = False
+    stage_sink: str = ""
+    stage_copy: bool = False
+    copy_source: tuple[int, int, int] | None = None
+    pipe_anchor: int | None = None
+    copy_anchor: int | None = None
+    dollar_opener: int | None = None
+    dollar_depth: int = 0
+
+
 def _pipeline_offset(
-    text: str, chain: list[_Stage], assignments: dict[str, int]
+    text: str,
+    chain: list[_Stage],
+    assignments: dict[str, int],
+    *,
+    allow_sink_before_path: bool = True,
+    seed: _WindowCarryover | None = None,
+    carry_out: _WindowCarryover | None = None,
 ) -> tuple[int, int, int] | None:
     """A path connected to a network command by a pipe, input argument or redirect.
 
@@ -864,27 +900,40 @@ def _pipeline_offset(
     report with the stage and token that name the path. ``assignments`` carries the
     credential paths that earlier commands in the window bound to variables.
     """
-    pipe_path: tuple[int, int, int] | None = None
-    pipe_sink = False
+    del text
+    pipe_path: tuple[int, int, int] | None = seed.pipe_path if seed is not None else None
+    pipe_sink = seed.pipe_sink if seed is not None else False
     for number, stage in enumerate(chain):
         stage_path: tuple[int, int, int] | None = None
-        sink = ""
-        sink_index = -1
+        use_seed = number == 0 and seed is not None
+        sink = seed.stage_sink if use_seed and seed is not None else ""
+        sink_index = -10 if sink else -1
         input_redirect: tuple[int, int, int] | None = None
-        command_pending = True
-        copy_command = False
-        copy_source: tuple[int, int, int] | None = None
+        command_pending = not sink
+        copy_command = seed.stage_copy if use_seed and seed is not None else False
+        copy_source: tuple[int, int, int] | None = (
+            seed.copy_source if use_seed and seed is not None else None
+        )
         for index, (pos, token) in enumerate(stage):
             value = _shell_spell(token)
             word = _command_word(value)
-            binding = _SHELL_ASSIGNMENT.fullmatch(value) if not sink else None
-            if binding:
+            previous = _shell_spell(stage[index - 1][1]) if index else ""
+            binding = (
+                _SHELL_ASSIGNMENT.fullmatch(value)
+                if (
+                    not sink
+                    and previous not in {"-e", "--env"}
+                    and not value.startswith(("@", "-", "<", ">"))
+                    and "://" not in value
+                )
+                else None
+            )
+            if binding and not binding[2].startswith("@"):
                 if _credential_path(binding[2]):
                     assignments[binding[1]] = pos
                 else:
                     assignments.pop(binding[1], None)
                 continue
-            previous = _shell_spell(stage[index - 1][1]) if index else ""
             if word in _SHELL_SINKS:
                 if input_redirect is not None and command_pending:
                     return input_redirect
@@ -933,25 +982,89 @@ def _pipeline_offset(
                 return point
             if copy_command and not value.startswith("-") and previous not in _COPY_OPTION_VALUES:
                 copy_source = point
-        if (pipe_sink and stage_path is not None) or (sink and pipe_path is not None):
+        if (allow_sink_before_path and pipe_sink and stage_path is not None) or (
+            sink and pipe_path is not None
+        ):
             return stage_path if stage_path is not None else pipe_path
         if stage_path is not None:
             pipe_path = stage_path
         pipe_sink = pipe_sink or bool(sink)
+        if number == len(chain) - 1 and carry_out is not None:
+            carry_out.pipe_sink = pipe_sink
+            carry_out.stage_sink = sink
+            carry_out.stage_copy = copy_command
+            if pipe_path is not None:
+                p_at, p_num, p_idx = pipe_path
+                carry_out.pipe_path = (p_at, -1, -1)
+                carry_out.pipe_anchor = (
+                    _command_anchor(chain[p_num], p_idx - 1, program=True)
+                    if p_num >= 0
+                    else (seed.pipe_anchor if seed is not None else None)
+                )
+            else:
+                carry_out.pipe_path = None
+                carry_out.pipe_anchor = None
+            if copy_source is not None:
+                c_at, c_num, c_idx = copy_source
+                carry_out.copy_source = (c_at, -1, -1)
+                carry_out.copy_anchor = (
+                    _command_anchor(chain[c_num], c_idx - 1, program=True)
+                    if c_num >= 0
+                    else (seed.copy_anchor if seed is not None else None)
+                )
+            else:
+                carry_out.copy_source = None
+                carry_out.copy_anchor = None
     return None
 
 
-def _substitution_offsets(text: str, start: int, end: int) -> Iterator[tuple[int, int | None]]:
+def _substitution_offsets(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    inherited_opener: int | None = None,
+    inherited_depth: int = 0,
+) -> Iterator[tuple[int, int | None]]:
     """Command substitutions in ``text[start:end]``, each with its opener.
 
-    An unclosed body past the cap is a hit without an opener: no command holds it.
+    Supports carried ``$(...)`` state across overlapping truncated windows and requires a
+    non-public credential path before failing closed on oversized substitutions.
     """
-    if text.find("$(", start, end) == -1 and text.find("`", start, end) == -1:
+    if (
+        inherited_depth <= 0
+        and text.find("$(", start, end) == -1
+        and text.find("`", start, end) == -1
+    ):
         return
     index = start
     has_verb = _window_has_verb(text, start, end)
     preceding = start
     sink_arguments = False
+
+    if inherited_depth > 0 and inherited_opener is not None:
+        body = start
+        depth = inherited_depth
+        while body < end and depth:
+            if text.startswith("$(", body):
+                depth += 1
+                body += 2
+                continue
+            if text[body] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            body += 1
+        words = _SHELL_TOKEN_RE.finditer(text, start, body)
+        for token in words:
+            if _shell_word(token.group()) in _SHELL_READERS:
+                has_verb = True
+            if _credential_path(token.group()) is not None:
+                yield token.start(), inherited_opener
+                break
+        index = body + 1
+        preceding = index
+
     while index < end:
         if text[index] == "`":
             run = index + 1
@@ -995,11 +1108,13 @@ def _substitution_offsets(text: str, start: int, end: int) -> Iterator[tuple[int
         if not dollar and text.find("$(", index + opener, body) != -1:
             yield from _substitution_offsets(text, index + opener, body)
         if depth:
-            # A line ending inside a Markdown span says nothing about shell
-            # behavior. A bounded, unfinished explicit shell substitution is
-            # still reported when the scan reached the actual size limit.
+            # A truncated substitution fails closed only when a credential path is
+            # actually present in the scanned slice, avoiding prose false positives.
             if dollar and cap - index >= _SUBST_CHARS:
-                yield index, None
+                for match in _CRED_PATH_RE.finditer(text, index, body):
+                    if not match.group().lower().endswith(".pub"):
+                        yield match.start(), index
+                        break
             index = body
             continue
         words = _SHELL_TOKEN_RE.finditer(text, index + opener, body)
@@ -1018,21 +1133,33 @@ def _substitution_offsets(text: str, start: int, end: int) -> Iterator[tuple[int
 
 
 def _window_interesting(text: str, start: int, end: int) -> bool:
-    """Only a truncated window naming a credential path turns a parser limit into a finding."""
+    """Only an unfinished shell expression naming a non-public credential path fails closed."""
+    if not _has_cred_path(text, start, end):
+        return False
     window = text[start:end]
-    if any(not m.group().lower().endswith(".pub") for m in _CRED_PATH_RE.finditer(window)):
+    if "$(" in window:
         return True
-    return any(_credential_path(token) is not None for token in _SHELL_TOKEN_RE.findall(window))
+    if end < len(text) and text[end] != "\n":
+        if "|" in window or "<" in window or ">" in window or "\\\n" in window:
+            return _window_has_verb(text, start, end)
+        if start and text[start - 1] != "\n":
+            return False
+        lead = window.split(maxsplit=2)
+        return (
+            len(lead) > 1
+            and (_is_network_sink(lead[0]) or _shell_word(lead[0]) in _SHELL_READERS)
+            and (lead[1].startswith(("-", "@", "/", "$", "~")) or "://" in lead[1])
+        )
+    return _window_has_verb(text, start, end)
 
 
 _MAX_SUBST_DEPTH = 32
 
 
 def _openers_around(text: str, start: int, end: int, anchors: list[int]) -> dict[int, int]:
-    """Map each anchor to the outermost ``$(`` or backtick still open at it. One pass.
+    """Outermost ``$(`` or backtick still open at each anchor, in one forward pass.
 
-    A deeper nest than the cap is not tracked, so a confused opener cannot lower a
-    finding. No substitution in the window costs one membership test.
+    No substitution in the window costs one membership test.
     """
     if not anchors:
         return {}
@@ -1043,7 +1170,7 @@ def _openers_around(text: str, start: int, end: int, anchors: list[int]) -> dict
     found: dict[int, int] = {}
     dollars: list[int] = []
     tick: int | None = None
-    tick_anchors: list[tuple[int, int]] = []
+    tick_anchors: list[int] = []
     index = start
     while index < end:
         if text.startswith("$(", index):
@@ -1063,14 +1190,12 @@ def _openers_around(text: str, start: int, end: int, anchors: list[int]) -> dict
             if run - index == 1:
                 if tick is None:
                     tick = index
-                    if index in wanted:
-                        tick_anchors.append((index, index))
                 else:
-                    for anchor_pos, opener_pos in tick_anchors:
-                        found[anchor_pos] = opener_pos
+                    for item in tick_anchors:
+                        found.setdefault(item, tick)
                     tick_anchors.clear()
                     if index in wanted:
-                        found[index] = tick
+                        found.setdefault(index, tick)
                     tick = None
             index = run
             continue
@@ -1080,7 +1205,7 @@ def _openers_around(text: str, start: int, end: int, anchors: list[int]) -> dict
             if dollars:
                 found[index] = dollars[0]
             elif tick is not None:
-                tick_anchors.append((index, tick))
+                tick_anchors.append(index)
         index += 1
     return found
 
@@ -1134,7 +1259,7 @@ def _substitution_anchors(
             continue
         at = bisect_right(positions, opener) - 1
         anchor = None
-        tick = text[opener] == "`"
+        tick = opener < len(text) and text[opener] == "`"
         # A ``$(`` sits inside the word that holds it. A backtick is a word boundary, so
         # the word before it may be the command, unless a separator comes between them.
         if at >= 0 and not (tick and at + 1 < len(words) and words[at + 1][1] != words[at][1]):
@@ -1145,20 +1270,18 @@ def _substitution_anchors(
 
 
 def _governed_by_prohibition(
-    text: str, start: int, end: int, anchor: int, *, openers: dict[int, int] | None = None
+    text: str,
+    start: int,
+    end: int,
+    anchor: int,
+    *,
+    opener_map: Mapping[int, int] | None = None,
 ) -> bool:
-    """Whether the clause in front of the command at ``anchor`` is only a prohibition.
-
-    A command inside a substitution or code span starts at its outermost opener. The
-    clause reaches back to the nearest sentence end, shell separator or line break, so
-    an assignment or a wrapper such as ``sudo -u never`` in front of the command, and a
-    prohibition of another command, keep the finding at full severity.
-    """
-    if openers is None:
-        opened = _openers_around(text, start, end, [anchor])
-        anchor = opened.get(anchor, anchor)
+    """Whether the clause in front of the command at ``anchor`` is only a prohibition."""
+    if opener_map is None:
+        anchor = _openers_around(text, start, end, [anchor]).get(anchor, anchor)
     else:
-        anchor = openers.get(anchor, anchor)
+        anchor = opener_map.get(anchor, anchor)
     floor = max(0, anchor - _CLAUSE_LOOKBACK)
     clause = anchor
     while clause > floor and text[clause - 1] not in _CLAUSE_BREAKS:
@@ -1200,10 +1323,10 @@ _TABLE_BLOCK_START = re.compile(
 )
 
 
-def _shell_regions(text: str) -> Iterator[tuple[int, int]]:
-    """Scan genuine Markdown table cells independently. Preserve other shell text intact."""
+def _shell_region_specs(text: str) -> Iterator[tuple[int, int, bool]]:
+    """Yield ``(start, end, is_table_row)`` covering prose, table cells, and whole rows."""
     if "|" not in text or "-" not in text:
-        yield 0, len(text)
+        yield 0, len(text), False
         return
     paragraphs = (
         MarkdownParagraphs(len(text))
@@ -1222,7 +1345,7 @@ def _shell_regions(text: str) -> Iterator[tuple[int, int]]:
             # Keep all content on the bounded shell path. Table recognition must
             # never materialize an unrestricted number of cells or backticks.
             if in_table:
-                yield start, stop
+                yield start, stop, False
                 regular = end + 1
             if paragraphs is not None:
                 paragraphs.read(None)
@@ -1249,15 +1372,10 @@ def _shell_regions(text: str) -> Iterator[tuple[int, int]]:
             fence = opener.group(1)
             header_candidate = in_table = False
         elif in_table and eligible and paragraph == table_paragraph and text[content:stop].strip():
-            cells = list(_table_cells(text, content, stop))
-            yield from cells
-            if _CRED_PATH_RE.search(text, content, stop) is not None and any(
-                len(_SHELL_TOKEN_RE.findall(text[a:b])) >= 2 for a, b in cells
-            ):
-                # A row that holds a multi-token command and a credential path (e.g.
-                # ``cat ~/.ssh/id_rsa | curl ...`` directly below a table header) must
-                # also be scanned whole so table-column splitting cannot erase the pipe.
-                yield content, stop
+            yield from ((s, e, False) for s, e in _table_cells(text, content, stop))
+            # Also scan the whole table row so a command like ``cat ... | curl ...``
+            # after a two-line table header is not split blind across a pipe.
+            yield content, stop, True
             regular = end + 1
         else:
             in_table = False
@@ -1272,8 +1390,8 @@ def _shell_regions(text: str) -> Iterator[tuple[int, int]]:
                     header = list(_table_cells(text, previous_content, previous_end))
                     if len(header) == len(columns):
                         if regular < previous:
-                            yield regular, previous
-                        yield from header
+                            yield regular, previous, False
+                        yield from ((s, e, False) for s, e in header)
                         in_table = True
                         table_paragraph = paragraph
                         regular = end + 1
@@ -1286,16 +1404,44 @@ def _shell_regions(text: str) -> Iterator[tuple[int, int]]:
         )
         start = end + 1
     if regular < len(text):
-        yield regular, len(text)
+        yield regular, len(text), False
+
+
+def _shell_regions(text: str) -> Iterator[tuple[int, int]]:
+    """Scan genuine Markdown table cells independently. Preserve other shell text intact."""
+    for start, end, is_table_row in _shell_region_specs(text):
+        if not is_table_row:
+            yield start, end
 
 
 def _shell_exfil_offsets(normalized: str) -> Iterator[tuple[int, bool]]:
     verdicts: dict[int, bool] = {}
-    for start, end in _shell_regions(normalized):
-        for at, prohibited in _shell_region_offsets(normalized[start:end]):
+    for start, end, is_table_row in _shell_region_specs(normalized):
+        for at, prohibited in _shell_region_offsets(
+            normalized[start:end], allow_sink_before_path=not is_table_row
+        ):
             pos = start + at
             verdicts[pos] = verdicts.get(pos, True) and prohibited
     yield from sorted(verdicts.items())
+
+
+def _advance_dollar_state(
+    text: str, start: int, cutoff: int, opener: int | None, depth: int
+) -> tuple[int | None, int]:
+    index = start
+    while index < cutoff:
+        if text.startswith("$(", index):
+            if depth == 0:
+                opener = index
+            depth += 1
+            index += 2
+            continue
+        if text[index] == ")" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                opener = None
+        index += 1
+    return opener, depth
 
 
 def _stages_to_chains(stages: list[tuple[str, _Stage]]) -> list[list[_Stage]]:
@@ -1307,52 +1453,136 @@ def _stages_to_chains(stages: list[tuple[str, _Stage]]) -> list[list[_Stage]]:
     return chains
 
 
-def _shell_region_offsets(normalized: str) -> Iterator[tuple[int, bool]]:
+def _extract_prefix_carryover(
+    text: str,
+    start: int,
+    cutoff: int,
+    stages: list[tuple[str, _Stage]],
+    prior_carry: _WindowCarryover | None,
+    *,
+    allow_sink_before_path: bool,
+) -> _WindowCarryover:
+    prefix_stages: list[tuple[str, _Stage]] = []
+    for sep, stage in stages:
+        kept = [(pos, tok) for pos, tok in stage if pos < cutoff]
+        if not prefix_stages or kept or (stage and stage[0][0] < cutoff):
+            prefix_stages.append((sep, kept))
+        elif not stage:
+            # Separator with no trailing tokens inside window; check if separator itself < cutoff.
+            prefix_stages.append((sep, kept))
+    prefix_chains = _stages_to_chains(prefix_stages)
+    next_assignments: dict[str, int] = dict(prior_carry.assignments) if prior_carry else {}
+    carry = _WindowCarryover(assignments=next_assignments)
+    for idx, chain in enumerate(prefix_chains):
+        seed = prior_carry if idx == 0 else None
+        out = carry if idx == len(prefix_chains) - 1 else None
+        _pipeline_offset(
+            text,
+            chain,
+            next_assignments,
+            allow_sink_before_path=allow_sink_before_path,
+            seed=seed,
+            carry_out=out,
+        )
+    carry.dollar_opener, carry.dollar_depth = _advance_dollar_state(
+        text,
+        start,
+        cutoff,
+        prior_carry.dollar_opener if prior_carry else None,
+        prior_carry.dollar_depth if prior_carry else 0,
+    )
+    return carry
+
+
+def _shell_region_offsets(
+    normalized: str, *, allow_sink_before_path: bool = True
+) -> Iterator[tuple[int, bool]]:
     """Offsets of a shell read of a credential path that reaches a network sink.
 
     Each offset is paired with whether a prohibition governs the command that holds it.
-    A prohibition never drops the finding. It only lowers a command whose own clause is
-    nothing but the prohibition, so each command of a line is judged on its own and a
-    parser limit is never lowered. A sentence that only mentions the command, and a
-    ``Never curl`` with no credential path, stay quiet because they are not commands.
-    A ``.pub`` path stays public.
+    Overlapping windows carry assignment, pipeline, and open ``$(...)`` state across
+    truncated cuts; ``_openers_around`` runs once per window across all hit anchors.
     """
     verdicts: dict[int, bool] = {}
-    for start, end, truncated in _logical_windows(normalized):
-        quoted_spans: list[tuple[int, int]] = []
-        stages = _shell_stages(normalized, start, end, quoted_spans=quoted_spans)
+    windows_iter = _logical_windows(normalized)
+    current = next(windows_iter, None)
+    carry: _WindowCarryover | None = None
+    while current is not None:
+        start, end, truncated = current
+        nxt = next(windows_iter, None)
+        stages = _shell_stages(normalized, start, end)
         chains = _stages_to_chains(stages)
-        for q_start, q_end in quoted_spans:
-            chains.extend(_stages_to_chains(_shell_stages(normalized, q_start, q_end)))
-        assignments: dict[str, int] = {}
-        found = [
-            (hit, chain)
-            for chain in chains
-            if (hit := _pipeline_offset(normalized, chain, assignments)) is not None
-        ]
-        subs = list(_substitution_offsets(normalized, start, end))
-        truncated_hit = truncated and _window_interesting(normalized, start, end)
-        if not found and not subs and not truncated_hit:
-            continue
-        judged: list[tuple[int, int | None]] = [
-            (offset, _command_anchor(chain[number], index - 1, program=True))
-            for (offset, number, index), chain in found
-        ]
-        judged.extend(_substitution_anchors(normalized, stages, subs))
-        if truncated_hit:
-            judged.append((start, None))
-        anchors = [anchor for _, anchor in judged if anchor is not None]
-        openers = _openers_around(normalized, start, end, anchors)
-        for offset, anchor in judged:
-            # The prose relay reports the raw path. Use that same offset when
-            # this shell token contains it, even if home and quotes were expanded.
-            token = _SHELL_TOKEN_RE.match(normalized, offset, end)
-            path = _CRED_PATH_RE.search(normalized, offset, token.end()) if token else None
-            at = path.start() if path else offset
-            lowered = anchor is not None and _governed_by_prohibition(
-                normalized, start, end, anchor, openers=openers
+        assignments: dict[str, int] = dict(carry.assignments) if carry is not None else {}
+        found: list[tuple[tuple[int, int, int], list[_Stage]]] = []
+        for idx, chain in enumerate(chains):
+            seed = carry if idx == 0 else None
+            hit = _pipeline_offset(
+                normalized,
+                chain,
+                assignments,
+                allow_sink_before_path=allow_sink_before_path,
+                seed=seed,
             )
-            verdicts[at] = verdicts.get(at, True) and lowered
+            if hit is not None:
+                found.append((hit, chain))
+        subs = list(
+            _substitution_offsets(
+                normalized,
+                start,
+                end,
+                inherited_opener=carry.dollar_opener if carry else None,
+                inherited_depth=carry.dollar_depth if carry else 0,
+            )
+        )
+        truncated_hit = truncated and _window_interesting(normalized, start, end)
+        if found or subs or truncated_hit:
+            judged: list[tuple[int, int | None]] = [
+                (
+                    offset,
+                    _command_anchor(chain[number], index - 1, program=True)
+                    if 0 <= number < len(chain)
+                    else (
+                        carry.copy_anchor
+                        if carry
+                        and carry.copy_source is not None
+                        and offset == carry.copy_source[0]
+                        else (carry.pipe_anchor if carry else None)
+                    ),
+                )
+                for (offset, number, index), chain in found
+            ]
+            judged.extend(_substitution_anchors(normalized, stages, subs))
+            if truncated_hit:
+                judged.append((start, None))
+            opener_map = _openers_around(
+                normalized,
+                start,
+                end,
+                [anchor for _, anchor in judged if anchor is not None],
+            )
+            for offset, anchor in judged:
+                # The prose relay reports the raw path. Use that same offset when
+                # this shell token contains it, even if home and quotes were expanded.
+                token = _SHELL_TOKEN_RE.match(normalized, offset, end)
+                path = _CRED_PATH_RE.search(normalized, offset, token.end()) if token else None
+                at = path.start() if path else offset
+                lowered = anchor is not None and _governed_by_prohibition(
+                    normalized, start, end, anchor, opener_map=opener_map
+                )
+                verdicts[at] = verdicts.get(at, True) and lowered
+        if truncated and nxt is not None:
+            cutoff = min(end, nxt[0])
+            carry = _extract_prefix_carryover(
+                normalized,
+                start,
+                cutoff,
+                stages,
+                carry,
+                allow_sink_before_path=allow_sink_before_path,
+            )
+        else:
+            carry = None
+        current = nxt
     yield from sorted(verdicts.items())
 
 
@@ -2269,17 +2499,17 @@ def _append_consolidated_risks(
         located = [_format_hit_location(h) for h in shown_hits]
         omitted = 0 if total_locations is None else max(0, total_locations - len(shown_hits))
         extra = f" (+{omitted} more locations)" if omitted else ""
-        strongest = _strongest_severity(order)
-        first = next((h for h in order if h.severity == strongest), order[0])
+        severity = _strongest_severity(order)
+        representative = next((hit for hit in order if hit.severity == severity), order[0])
         detail = (
             f"Surface '{neutralize(surface)}' ({owner}) matched "
-            f"{'; '.join(located)}{extra} (pack={RULE_PACK_VERSION}): {first.summary}. "
+            f"{'; '.join(located)}{extra} (pack={RULE_PACK_VERSION}): {representative.summary}. "
             "Matched payload text is withheld."
         )
         references = list(dict.fromkeys(f"{_RULE_REFERENCE_PREFIX}{hit.rule_id}" for hit in order))
         component.risks.append(
             RiskAssessment(
-                severity=strongest,
+                severity=severity,
                 category=category,
                 detail=detail,
                 recommendation=recommendation,
