@@ -48,6 +48,7 @@ from nexus_symbiote.reporting import (
 )
 from nexus_symbiote.runtime_cli import register_runtime_commands
 from nexus_symbiote.sbom_cli import register_sbom_commands
+from nexus_symbiote.security_graph_cli import register_security_graph_commands
 from nexus_symbiote.source_unicode import apply_source_unicode_findings
 from nexus_symbiote.supply_chain_cli import STAGED_INVENTORY, register_supply_chain_commands
 from nexus_symbiote.text_poisoning import apply_text_poisoning_rules
@@ -69,7 +70,7 @@ if TYPE_CHECKING:
     from nexus_symbiote.utils.crypto import SigstoreArtifactPolicy
 
 DEBUG_KEY = "nexus_symbiote.debug"
-BUILTIN_SCANNERS = "mcp, model, prompt, rag, registry, a2a, ide_agents, shadowscan"
+BUILTIN_SCANNERS = "mcp, model, prompt, rag, registry, a2a, ide_agents, shadowscan, source"
 # Gate reports name the agent manifest and the graph check like collectors.
 MANIFEST = "agent.yaml"
 
@@ -558,6 +559,7 @@ def _get_scanners() -> dict[str, type]:
         from nexus_symbiote.scanners.rag import RAGScanner
         from nexus_symbiote.scanners.registry import RegistryScanner
         from nexus_symbiote.scanners.shadowscan import ShadowScanImporter
+        from nexus_symbiote.scanners.source import SourceScanner
 
         SCANNER_REGISTRY.update(
             {
@@ -569,6 +571,7 @@ def _get_scanners() -> dict[str, type]:
                 "registry": RegistryScanner,
                 "a2a": A2AScanner,
                 "ide_agents": IDEAgentScanner,
+                "source": SourceScanner,
             }
         )
     return SCANNER_REGISTRY
@@ -784,6 +787,31 @@ def _operator_policy_options(func: _F) -> _F:
             help="Maximum attestation age in days when --operator-policy-attestation is verified (0 disables).",
         ),
     )
+
+
+def _project_replay_options(func: _F) -> _F:
+    return _apply_options(
+        func,
+        click.option(
+            "--all-packages",
+            is_flag=True,
+            help="Recollect every supported package and image declaration. Requires --project.",
+        ),
+        click.option(
+            "--advisory-db",
+            type=click.Path(exists=True, path_type=Path),
+            help="Recheck findings against an offline OSV bundle outside the checkout. Requires --project.",
+        ),
+    )
+
+
+def _require_project_replay(
+    project: str | Path | None, *, all_packages: bool, advisory_db: Path | None
+) -> None:
+    if project is None:
+        for option, supplied in (("--all-packages", all_packages), ("--advisory-db", advisory_db)):
+            if supplied:
+                raise click.BadParameter(f"{option} requires --project", param_hint=option)
 
 
 def _step_summary_path(
@@ -1131,6 +1159,25 @@ def _render_aibom(
         "required in CI."
     ),
 )
+@click.option(
+    "--all-packages",
+    is_flag=True,
+    help=(
+        "Include PyPI, npm and image declarations outside the AI catalog in supported root "
+        "manifests. Lockfiles resolve declared packages. Lockfile-only dependencies are out of scope."
+    ),
+)
+@click.option(
+    "--advisory-db",
+    type=click.Path(exists=True, path_type=Path),
+    help=(
+        "Offline OSV bundle (a JSON file or a flat directory of OSV records) matched against "
+        "every exact PyPI/npm pin in the inventory during the scan; matches are recorded as "
+        "known_vulnerability findings on the package and exported as CycloneDX vulnerabilities. "
+        "Without --all-packages, registry packages outside the AI catalog are not checked and "
+        "coverage is recorded as partial. No network I/O."
+    ),
+)
 @_exit_code_options
 def scan(
     project_path: str,
@@ -1153,6 +1200,8 @@ def scan(
     allow_unsigned_discovery: bool = False,
     detailed_exit_codes: bool = False,
     legacy_exit_codes: bool = False,
+    all_packages: bool = False,
+    advisory_db: Path | None = None,
 ) -> tuple[Path, Policy, list[SigstoreArtifactPolicy]] | None:
     """Scan a project and generate an AIBOM."""
     detailed = _apply_exit_code_flags(detailed_exit_codes, legacy_exit_codes)
@@ -1194,6 +1243,10 @@ def scan(
     output_format = output_format or policy.output.default_format
     all_scanners = _get_scanners()
     selected = scanners or tuple(policy.scan.scanners)
+    if all_packages and "registry" not in selected:
+        echo_line(
+            "  --all-packages has no effect: the registry collector is not selected", err=True
+        )
     unknown = set(selected) - set(all_scanners)
     if unknown:
         raise click.BadParameter(
@@ -1244,11 +1297,14 @@ def scan(
     # tools, so index what this loop adds instead of searching for each component.
     collected: dict[str, Any] = {}
     for name in selected:
-        scanner = (
-            all_scanners[name](signature_policies=signature_policies)
-            if name == "model"
-            else all_scanners[name]()
-        )
+        if name == "model":
+            scanner = all_scanners[name](signature_policies=signature_policies)
+        elif name == "registry" and all_packages:
+            from nexus_symbiote.scanners.registry import AllPackagesRegistryScanner
+
+            scanner = AllPackagesRegistryScanner()
+        else:
+            scanner = all_scanners[name]()
         echo_line("  Running ", name, " scanner...", err=True)
         failure_count = len(scan_failures)
         try:
@@ -1352,6 +1408,37 @@ def scan(
     scan_failures.extend(graph_failures)
     if graph_failures:
         failures_by["graph"] = graph_failures
+    advisory_unobserved: list[str] = []
+    if advisory_db is not None:
+        from nexus_symbiote.scan_advisories import attach_offline_advisories
+
+        registry_packages = (
+            ("all-supported" if all_packages else "ai-catalog")
+            if "registry" in selected
+            else "not-collected"
+        )
+        if registry_packages == "ai-catalog":
+            echo_line(
+                "  --advisory-db checks only AI-catalog registry packages without "
+                "--all-packages; advisory coverage is recorded as partial",
+                err=True,
+            )
+        elif registry_packages == "not-collected":
+            echo_line(
+                "  --advisory-db checks no registry packages: the registry collector is not "
+                "selected; advisory coverage is recorded as partial",
+                err=True,
+            )
+        attachment = attach_offline_advisories(
+            aibom, advisory_db, root, registry_packages=registry_packages
+        )
+        if attachment.failures:
+            scan_failures.extend(attachment.failures)
+            failures_by["advisories"] = attachment.failures
+        if attachment.surface is not None:
+            surfaces_scanned.append(attachment.surface)
+        if attachment.unobserved_surface is not None:
+            advisory_unobserved.append(attachment.unobserved_surface)
     aibom.metadata.completeness = CompletenessClaim(
         scope="repository+shadowscan" if source_report_digest else "repository",
         source_report_digest=source_report_digest,
@@ -1384,6 +1471,7 @@ def scan(
             }
         ),
         unobserved_surfaces=[
+            *advisory_unobserved,
             *(f"accepted default exclusion: {name}" for name in sorted(accepted_default_names)),
             *(
                 f"accepted default exclusion path: {path}"
@@ -2074,6 +2162,7 @@ def _attestation_collection_failed(attestation_report: Mapping[str, object] | No
     type=click.Path(exists=True, file_okay=False),
     help="Project root for cross-validation; the only source of a project policy",
 )
+@_project_replay_options
 @click.option(
     "--signature-policy",
     type=click.Path(exists=True, path_type=Path),
@@ -2163,6 +2252,8 @@ def validate(
     attestation_max_age_days: int | None = None,
     detailed_exit_codes: bool = False,
     legacy_exit_codes: bool = False,
+    all_packages: bool = False,
+    advisory_db: Path | None = None,
 ) -> None:
     """Validate an AIBOM for completeness and integrity.
 
@@ -2173,6 +2264,7 @@ def validate(
     detailed = _apply_exit_code_flags(detailed_exit_codes, legacy_exit_codes)
     effective_format = _resolve_report_format(json_output, report_format)
     _unsigned_discovery_flags(fail_on_unsigned_discovery, allow_unsigned_discovery)
+    _require_project_replay(project, all_packages=all_packages, advisory_db=advisory_db)
     if require_discovery_signature and not project:
         raise click.BadParameter(
             "--require-discovery-signature requires --project",
@@ -2231,9 +2323,10 @@ def validate(
     # Only the reconciliation below may claim that the inventory was compared with the project.
     basis = "project-not-reconciled" if root is not None else "supplied-bom"
     bound_imports: frozenset[str] = frozenset()
+    bound_references: frozenset[str] = frozenset()
     supplier_observed: frozenset[str] = frozenset()
     completeness: dict[str, Any] = {"status": "skipped", "skipped_by": "policy"}
-    if policy.validation.require_completeness:
+    if policy.validation.require_completeness or all_packages or advisory_db is not None:
         cv = CompletenessValidator()
         c_report = (
             cv.validate_against_project(
@@ -2242,12 +2335,16 @@ def validate(
                 exclude_paths=policy.scan.exclude_paths,
                 signature_policies=signature_policies,
                 accept_default_excludes=accept_default_excludes or accept_default_exclude,
+                all_packages=all_packages,
+                advisory_db=advisory_db,
+                inventory_path=Path(aibom_path),
             )
             if root is not None
             else cv.validate(bom)
         )
         completeness = {"status": "pass" if c_report.is_complete else "fail", **c_report.to_dict()}
         bound_imports = c_report.bound_imports
+        bound_references = c_report.bound_references
         supplier_observed = c_report.supplier_observed
         if root is not None:
             # The risk command's vocabulary: reconciled, with supplier claims, or failed.
@@ -2257,7 +2354,11 @@ def validate(
     if not skip_integrity:
         if policy.validation.require_integrity:
             i_report = IntegrityValidator(signature_policies=signature_policies).validate(
-                bom, root, exclude_paths=policy.scan.exclude_paths, bound_imports=bound_imports
+                bom,
+                root,
+                exclude_paths=policy.scan.exclude_paths,
+                bound_imports=bound_imports,
+                bound_references=bound_references,
             )
             integrity = i_report.to_dict()
             passed = passed and i_report.is_valid
@@ -2368,6 +2469,7 @@ def validate(
         "the only source of a project policy."
     ),
 )
+@_project_replay_options
 @click.option(
     "--signature-policy",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
@@ -2455,11 +2557,14 @@ def risk(
     attestation_max_age_days: int | None = None,
     detailed_exit_codes: bool = False,
     legacy_exit_codes: bool = False,
+    all_packages: bool = False,
+    advisory_db: Path | None = None,
 ) -> None:
     """Score supply-chain risks in an AIBOM."""
     detailed = _apply_exit_code_flags(detailed_exit_codes, legacy_exit_codes)
     effective_format = _resolve_report_format(json_output, report_format)
     _unsigned_discovery_flags(fail_on_unsigned_discovery, allow_unsigned_discovery)
+    _require_project_replay(project, all_packages=all_packages, advisory_db=advisory_db)
     if no_score_threshold and threshold is not None:
         raise click.UsageError("--threshold and --no-score-threshold cannot be combined")
     if require_discovery_signature and project is None:
@@ -2563,6 +2668,9 @@ def risk(
             exclude_paths=policy.scan.exclude_paths,
             signature_policies=signature_policies,
             accept_default_excludes=accept_default_excludes or accept_default_exclude,
+            all_packages=all_packages,
+            advisory_db=advisory_db,
+            inventory_path=Path(aibom_path),
         )
         discovery: list[str] = []
         if discovery_signature_required(
@@ -2793,15 +2901,57 @@ def summary(aibom_path: str, json_output: bool = False) -> None:
 @click.argument("aibom_path", type=click.Path(exists=True))
 @click.argument("component_ref")
 @click.option("--json-output", is_flag=True, help="Output as JSON")
-def blast_radius_command(aibom_path: str, component_ref: str, json_output: bool) -> None:
+@click.option(
+    "--advisories",
+    "advisories_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Optional advisory report JSON to correlate against the blast radius.",
+)
+@click.option(
+    "--allow-partial-advisories",
+    is_flag=True,
+    help="Accept an advisory report with partial or empty coverage.",
+)
+def blast_radius_command(
+    aibom_path: str,
+    component_ref: str,
+    json_output: bool,
+    advisories_path: Path | None,
+    allow_partial_advisories: bool,
+) -> None:
     """Show repository dependencies potentially affected by a component compromise."""
+    from nexus_symbiote.core.hashing import hash_bytes
     from nexus_symbiote.graph import blast_radius
 
-    bom = _load_bom(aibom_path)
+    bom, raw_bom = _load_bom_with_bytes(aibom_path)
     try:
         result = blast_radius(bom, component_ref)
     except ValueError as exc:
         raise _failure(exc) from exc
+    if advisories_path is not None:
+        from nexus_symbiote.security_graph import build_security_graph
+        from nexus_symbiote.vex_decisions import VEXDecisionError, load_advisory_report
+
+        inv_sha = hash_bytes(raw_bom)
+        try:
+            adv_report = load_advisory_report(
+                advisories_path,
+                expected_inventory_sha256=inv_sha,
+                allow_partial=allow_partial_advisories,
+            )
+        except (OSError, VEXDecisionError, ValueError, RecursionError) as exc:
+            raise _failure(exc) from exc
+        correlated = build_security_graph(
+            bom,
+            advisory_report=adv_report,
+            inventory_sha256=inv_sha,
+            subject_refs=set(result["reachable_components"]) | {component_ref},
+        )
+        result["correlated_chains"] = [chain.to_dict() for chain in correlated.chains]
+        result["correlation_traversal_complete"] = correlated.traversal_complete
+        result["correlated_chains_omitted"] = correlated.chains_omitted
+        result["limitations"].extend(correlated.limitations)
     if json_output:
         click.echo(json_text(json.dumps(result, indent=2)))
         return
@@ -2814,6 +2964,19 @@ def blast_radius_command(aibom_path: str, component_ref: str, json_output: bool)
             (safe_line("  Agents: ", ", ".join(result["affected_agents"])), None),
             (safe_line("  Dependents: ", ", ".join(result["dependent_components"])), None),
             (safe_line("  Components: ", ", ".join(result["reachable_components"])), None),
+            *(
+                [
+                    (
+                        safe_line(
+                            "  Correlated chains: ",
+                            str(len(result["correlated_chains"])),
+                        ),
+                        None,
+                    )
+                ]
+                if "correlated_chains" in result
+                else []
+            ),
             *((safe_line("  Note: ", note), None) for note in result["limitations"][1:]),
         ]
     )
@@ -2880,6 +3043,7 @@ register_export_standard_commands(main)
 register_control_plane_commands(main)
 register_instruction_diff_commands(main)
 register_sbom_commands(main)
+register_security_graph_commands(main)
 
 if __name__ == "__main__":
     main()
