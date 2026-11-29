@@ -26,9 +26,11 @@ BENCH = ROOT / "benchmarks" / "agent-bom-fixture"
 SENTINELS = tuple(f"SYMBIOTE_PUBLIC_SYNTHETIC_SECRET_SENTINEL_0{n}" for n in (1, 2, 3))
 # Categories main collects completely or nearly so; a regression in any of them fails.
 FLOORS = {"mcp_server": 17, "prompt": 12, "skill": 3, "framework": 10}
-# The one coverage gap main records today, a known limitation; any other gap is new.
+# The coverage gaps main plus the literal-only source collector record today; any other gap is new.
 KNOWN_GAPS = {
-    "acme_agents/billing.py: MCP server launched from application code; launcher not inventoried"
+    "acme_agents/billing.py: MCP server launched from application code; launcher not inventoried",
+    "acme_support/intent.py:13: 2 model arguments are bound to a value the collector cannot read as a model; not inventoried",
+    "training/train_intent.py:11: 2 model arguments are bound to a value the collector cannot read as a model; not inventoried",
 }
 
 
