@@ -395,15 +395,21 @@ def _feed_bound(entries: Any, feeds: frozenset[str]) -> Any:
     Each entry records the digest of the whole bundle, so any refresh rewrites every entry
     although the receipt diff already reports the bundle. What the exports depend on is
     the binding: an entry no receipt records leaves the CycloneDX and VEX exports.
+
+    Every item is wrapped, and only a string digest yields the ``bound`` form, so no JSON
+    an inventory carries (a ``true`` digest, a forged wrapper) can pass for a bound entry.
     """
     if not isinstance(entries, list):
         return entries
     return [
-        {**entry, "db_sha256": entry["db_sha256"] in feeds}
+        {
+            "bound": entry["db_sha256"] in feeds,
+            "entry": {key: value for key, value in entry.items() if key != "db_sha256"},
+        }
         if isinstance(entry, dict)
         and entry.get("source") == "osv-offline"
         and isinstance(entry.get("db_sha256"), str)
-        else entry
+        else {"raw": entry}
         for entry in entries
     ]
 

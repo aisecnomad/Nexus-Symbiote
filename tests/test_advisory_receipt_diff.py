@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from nexus_symbiote.cli import main
+from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.offline_advisories import load_offline_advisory_db
+from nexus_symbiote.scan_advisories import recorded_advisories
 
 _MODIFIED = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -133,6 +138,49 @@ def test_an_advisory_no_receipt_records_still_alerts(tmp_path: Path) -> None:
     assert code == 1, report
     assert any(
         "properties.advisories changed" in alert["alert"] for alert in report["security_alerts"]
+    ), report["security_alerts"]
+
+
+@pytest.mark.parametrize(
+    "forge",
+    [
+        pytest.param(lambda entry: {**entry, "db_sha256": True}, id="digest-true"),
+        pytest.param(lambda entry: {**entry, "db_sha256": 1}, id="digest-one"),
+        pytest.param(lambda entry: {**entry, "db_sha256": None}, id="digest-null"),
+        pytest.param(
+            lambda entry: {**entry, "db_sha256": {"receipt_bound": True}}, id="digest-object"
+        ),
+        pytest.param(
+            lambda entry: {
+                "bound": True,
+                "entry": {key: value for key, value in entry.items() if key != "db_sha256"},
+            },
+            id="forged-wrapper",
+        ),
+    ],
+)
+def test_a_non_string_feed_digest_cannot_pass_for_a_bound_advisory(
+    tmp_path: Path, forge: Callable[[dict[str, Any]], Any]
+) -> None:
+    # recorded_advisories() exports only entries with a string digest a receipt records, so
+    # each forged entry leaves the CycloneDX and VEX exports and must not compare as bound.
+    project = _project(tmp_path, "pillow==9.0.0\n")
+    feed = _write_feed(tmp_path / "feed" / "osv.json", [_record("PYSEC-1", version="9.0.0")])
+    old = _scan(project, tmp_path / "old.json", "--all-packages", "--advisory-db", str(feed))
+    document = json.loads(old.read_text(encoding="utf-8"))
+    for component in document["components"]:
+        properties = component.get("properties", {})
+        if "advisories" in properties:
+            properties["advisories"] = [forge(entry) for entry in properties["advisories"]]
+    new = tmp_path / "new.json"
+    new.write_text(json.dumps(document), encoding="utf-8")
+    assert recorded_advisories(AIBOM.model_validate_json(old.read_text(encoding="utf-8")))
+    assert not recorded_advisories(AIBOM.model_validate_json(new.read_text(encoding="utf-8")))
+    code, report = _diff(old, new)
+    assert code == 1, report
+    assert any(
+        "properties.advisories changed" in alert["alert"] and alert["severity"] == "high"
+        for alert in report["security_alerts"]
     ), report["security_alerts"]
 
 
