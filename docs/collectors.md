@@ -41,8 +41,8 @@ project at `declared` assurance. Its `source_reference` claim names the file and
 line of the argument, up to 16 places, and `references_unlisted` counts the rest. The
 identifier is kept as written, routing prefix and all, and no provider is recorded. Any
 `trust_remote_code` but a false literal, given to a call or in a dict of its options, such as
-`model_kwargs`, records that the model may run its own code. The model collector reads a `./`
-or `../` path, a weight file and, in a call without it, a root-relative directory of weights.
+`model_kwargs`, records that the model may run its own code. Without it, the model collector
+reads a `./` or `../` path, a weight file and a weight loader's directory of recorded weights.
 
 What the reader knows is there and cannot read is a coverage gap:
 
@@ -55,7 +55,8 @@ What the reader knows is there and cannot read is a coverage gap:
 - a model argument that is not a literal, unless it is an object an SDK makes rather
   than text or a path one returns: a name, an attribute, a parameter, a call of another
   library, joined text, `**options` without a model, a starred positional argument, a
-  path on a host, behind a routing prefix or not, or text that is no identifier;
+  path on a host, behind a routing prefix or not, text that is no identifier, or a path or
+  placeholder a call lets run its own code;
 - options that a library loading a model here is given and the reader cannot read, such
   as `model_kwargs=options` or `**options`, which may let the model run its own code (a
   hosted endpoint, a hub client and a GGUF or ONNX runtime run none);

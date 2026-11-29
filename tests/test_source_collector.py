@@ -2386,3 +2386,191 @@ def test_global_callee_is_resolved_in_the_module(tmp_path: Path):
     )
     assert set(models(result)) == {"sample-model"}
     assert not result.surfaces_excluded
+
+
+# -- the review of a0c2f4c4: weights directories, remote code, starred and boto3 values ----
+
+HOSTED = "import openai\n\nopenai.OpenAI().chat.completions.create(model='gpt-4o')\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "files", "recorded"),
+    [
+        pytest.param(
+            TRANSFORMERS + "AutoModel.from_pretrained('models/tiny')\n",
+            {"models/tiny/.safetensors": ""},
+            "models/tiny",
+            id="dotfile-the-model-collector-ignores",
+        ),
+        pytest.param(
+            TRANSFORMERS + "AutoModel.from_pretrained('models/tiny')\n",
+            {"models/tiny/x_saved_model.pb": ""},
+            "models/tiny",
+            id="name-that-only-ends-like-a-model-file",
+        ),
+        pytest.param(HOSTED, {"gpt-4o/.safetensors": ""}, "gpt-4o", id="hosted-beside-a-dotfile"),
+        pytest.param(
+            HOSTED, {"gpt-4o/model.safetensors": None}, "gpt-4o", id="hosted-beside-weights"
+        ),
+        pytest.param(
+            HOSTED + TRANSFORMERS + "AutoModel.from_pretrained('gpt-4o')\n",
+            {"gpt-4o/model.safetensors": None},
+            "gpt-4o",
+            id="hosted-and-loaded-beside-weights",
+        ),
+    ],
+)
+def test_only_what_the_model_collector_records_hides_only_a_weight_loaders_name(
+    runner, tmp_path: Path, source: str, files: dict[str, str | None], recorded: str
+):
+    # A file the model collector does not record leaves the name unaccounted for, and a
+    # hosted call never reads a directory of the project, whatever that directory holds.
+    root = write(tmp_path / "project", {k: v for k, v in files.items() if v is not None})
+    with_weights(root, *(name for name, text in files.items() if text is None))
+    result = scan(root, {"app.py": source})
+    assert (list(models(result)), list(result.surfaces_excluded)) == ([recorded], [])
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    assert source_references.model_ref(recorded) in {c.bom_ref for c in bom.components}
+    assert code == 1
+    assert errors == ["minimum observed assurance not attained (1 declared component)"]
+
+
+def test_a_pickle_family_file_the_model_collector_records_is_a_directory_of_weights(
+    tmp_path: Path,
+):
+    root = write(tmp_path, {"tiny/weights.pkl.gz": ""})
+    result = scan(root, {"app.py": TRANSFORMERS + "AutoModel.from_pretrained('tiny')\n"})
+    assert (models(result), list(result.surfaces_excluded)) == ({}, [])
+
+
+def test_the_project_root_is_no_directory_of_weights(tmp_path: Path):
+    root = with_weights(tmp_path, "a/b/model.safetensors")
+    result = scan(root, {"app.py": TRANSFORMERS + "AutoModel.from_pretrained('.')\n"})
+    assert list(result.surfaces_excluded) == [unread("app.py", 3)]
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "'./models/tiny', trust_remote_code=True",
+        "'../models/tiny', trust_remote_code=True",
+        "'evil/model.py', trust_remote_code=True",
+        "'weights.safetensors', trust_remote_code=True",
+        "'default', trust_remote_code=True",
+        "'./models/tiny', model_kwargs={'trust_remote_code': True}",
+    ],
+)
+def test_a_path_a_call_lets_run_its_code_is_a_gap_not_a_placeholder(
+    runner, tmp_path: Path, argument: str
+):
+    # What the path holds is code the call may run; with no record of it, it is a gap.
+    files = {"app.py": TRANSFORMERS + f"AutoModel.from_pretrained({argument})\n"}
+    result = scan(tmp_path / "project", files)
+    assert (models(result), list(result.surfaces_excluded)) == ({}, [unread("app.py", 3)])
+    bom, _ = run_scan(runner, tmp_path / "project")
+    assert bom.metadata.completeness.scanner_status["source"] == "partial"
+
+
+@pytest.mark.parametrize(
+    "argument", ["'./models/tiny'", "'./models/tiny', trust_remote_code=False", "'w.safetensors'"]
+)
+def test_a_path_a_call_runs_no_code_from_is_still_left_to_the_model_collector(
+    tmp_path: Path, argument: str
+):
+    files = {"app.py": TRANSFORMERS + f"AutoModel.from_pretrained({argument})\n"}
+    result = scan(tmp_path, files)
+    assert (models(result), list(result.surfaces_excluded)) == ({}, [])
+
+
+ASYNC = "import asyncio\nfrom openai import OpenAI\n\n\nasync def run(args, chosen):\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "recorded", "gaps"),
+    [
+        pytest.param(
+            "    await asyncio.to_thread(*args, model='gpt-4o')\n", ["gpt-4o"], [], id="literal"
+        ),
+        pytest.param(
+            "    await asyncio.to_thread(*args, model=chosen)\n",
+            [],
+            [unread("app.py", 6)],
+            id="parameter",
+        ),
+        pytest.param(
+            "    await asyncio.to_thread(*args, **chosen)\n",
+            [],
+            [unread("app.py", 6)],
+            id="spread-options",
+        ),
+        pytest.param("    await asyncio.to_thread(*args)\n", [], [], id="no-model-argument"),
+    ],
+)
+def test_a_starred_callee_of_a_forwarder_is_an_unknown_callee(
+    tmp_path: Path, body: str, recorded: list[str], gaps: list[str]
+):
+    result = scan(tmp_path, {"app.py": ASYNC + body})
+    assert (list(models(result)), list(result.surfaces_excluded)) == (recorded, gaps)
+
+
+PEFT = "from peft import PeftModel\n\n\ndef load(base, pair):\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "recorded", "gaps"),
+    [
+        pytest.param("    PeftModel.from_pretrained(*pair)\n", [], [unread("app.py", 5)], id="one"),
+        pytest.param(
+            "    PeftModel.from_pretrained(base, *pair)\n", [], [unread("app.py", 5)], id="second"
+        ),
+        pytest.param(
+            "    PeftModel.from_pretrained(base, 'org/adapter')\n", ["org/adapter"], [], id="both"
+        ),
+        pytest.param("    PeftModel.from_pretrained(base)\n", [], [], id="no-model-argument"),
+    ],
+)
+def test_a_starred_argument_where_a_model_may_be_is_a_gap_however_few_are_given(
+    tmp_path: Path, body: str, recorded: list[str], gaps: list[str]
+):
+    result = scan(tmp_path, {"app.py": PEFT + body})
+    assert (list(models(result)), list(result.surfaces_excluded)) == (recorded, gaps)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "boto3.client('bedrock-runtime').invoke_model(modelId=chosen, body='{}')",
+        "openai.OpenAI().chat.completions.create(model=chosen)",
+    ],
+)
+def test_what_a_boto3_call_returns_may_be_text_not_a_model_object(tmp_path: Path, call: str):
+    # A parameter store or a secrets manager returns the name of a model, not a model.
+    source = (
+        "import boto3\nimport openai\n\n"
+        "chosen = boto3.client('ssm').get_parameter(Name='/prod/model')\n" + call + "\n"
+    )
+    result = scan(tmp_path, {"app.py": source})
+    assert (models(result), list(result.surfaces_excluded)) == ({}, [unread("app.py", 5)])
+
+
+def test_an_object_another_sdk_makes_is_still_no_gap(tmp_path: Path):
+    source = (
+        "from pydantic_ai import Agent\nfrom pydantic_ai.models.openai import OpenAIChatModel\n\n"
+        "Agent(model=OpenAIChatModel('gpt-4o'))\n"
+    )
+    result = scan(tmp_path, {"app.py": source})
+    assert (list(models(result)), list(result.surfaces_excluded)) == (["gpt-4o"], [])
+
+
+@pytest.mark.parametrize(
+    ("path", "read"),
+    [
+        ("conftest.py_prod.py", True),
+        ("conftest.py.py", True),
+        ("conftest_helpers.py", True),
+        ("conftest.py", False),
+        ("app/conftest.py", False),
+    ],
+)
+def test_only_a_file_named_conftest_py_is_pytest_configuration(path: str, read: bool):
+    assert eligible(PurePosixPath(path)) is read

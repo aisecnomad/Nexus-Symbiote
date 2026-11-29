@@ -111,7 +111,7 @@ class Declarations:
         self._full = False
         self._path = ""
         self._lines: set[tuple[str, int]] = set()
-        # Directories holding weights: a name of one is a path, unless the model may run its code.
+        # Directories below the root that hold weights; a loader running no model code reads them.
         self.local: set[str] = set()
 
     def gap(self, path: str, line: int, reason: str) -> None:
@@ -171,8 +171,6 @@ class Declarations:
     def components(self) -> list[AnyComponent]:
         built: list[AnyComponent] = []
         for name, model in sorted(self._models.items()):
-            if not model.remote_code and name.rstrip("/") in self.local:
-                continue
             listed = [f"{path}:{line}" for path, line in sorted(model.locations)]
             first = min(model.locations)
             method = sorted(model.methods)[0]

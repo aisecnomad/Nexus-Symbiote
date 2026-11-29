@@ -23,9 +23,10 @@ from nexus_symbiote.scanners.mcp_sources import (
     _python_text,
     _UnreadableError,
 )
+from nexus_symbiote.scanners.model import model_format
 from nexus_symbiote.scanners.source_python import PythonReader
 from nexus_symbiote.scanners.source_python_tables import SDK_IMPORT, SDK_WORD
-from nexus_symbiote.scanners.source_references import MODEL_FILES, Declarations
+from nexus_symbiote.scanners.source_references import Declarations
 from nexus_symbiote.utils.confined import ConfinedCollection
 
 SKIPPED_DIRECTORIES = frozenset(
@@ -33,14 +34,13 @@ SKIPPED_DIRECTORIES = frozenset(
 )
 SURFACE = "source: declarations in application source (static)"
 SKIPPED_SURFACE = "source: tests, documentation, examples, benchmarks and build output are not read"
-_PYTHON_TESTS = ("test_", "conftest.py")
 
 
 def _skipped(path: PurePosixPath) -> bool:
     """Whether a path is a test, documentation, an example, a benchmark or build output."""
-    if SKIPPED_DIRECTORIES.intersection(path.parts[:-1]):
+    if SKIPPED_DIRECTORIES.intersection(path.parts[:-1]) or path.name == "conftest.py":
         return True
-    return path.name.startswith(_PYTHON_TESTS) or path.name.endswith("_test.py")
+    return path.name.startswith("test_") or path.name.endswith("_test.py")
 
 
 def eligible(path: PurePosixPath) -> bool:
@@ -75,8 +75,8 @@ class SourceScanner(Scanner):
             for path in files.iter_files():
                 if path.suffix.lower() == ".py":
                     modules.add(path.as_posix())
-                elif path.name.lower().endswith(MODEL_FILES):
-                    found.local.update(parent.as_posix() for parent in path.parents)
+                elif model_format(path) is not None:
+                    found.local.update(parent.as_posix() for parent in path.parents[:-1])
                 if eligible(PurePosixPath(path.as_posix())):
                     selected.append(path)
             python = PythonReader(found, frozenset(modules))
