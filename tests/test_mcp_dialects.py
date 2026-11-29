@@ -177,24 +177,6 @@ def test_codex_project_config_toml_is_inventoried(tmp_path):
     )
 
 
-def test_sse_path_transport_depends_on_client_dialect(tmp_path):
-    url = "https://catalog.example.test/namespace/sse"
-    result = scan(
-        tmp_path,
-        {
-            ".codex/config.toml": f'[mcp_servers.codex]\nurl = "{url}"\n',
-            ".zed/settings.json": json.dumps({"context_servers": {"zed": {"url": url}}}),
-            "opencode.json": json.dumps({"mcp": {"opencode": {"type": "remote", "url": url}}}),
-        },
-    )
-    assert not result.scan_failures and not result.surfaces_excluded
-    assert {name: server.transport for name, server in servers(result).items()} == {
-        "codex": "streamable-http",
-        "zed": "sse",
-        "opencode": "sse",
-    }
-
-
 def test_codex_stdio_omits_non_inheritable_names_from_local_and_remote_environments(tmp_path):
     from nexus_symbiote.core.aibom import AIBOM
     from nexus_symbiote.graph import blast_radius
@@ -248,7 +230,7 @@ env_http_headers = {{ X-Auth = "openai_identity_token_file" }}
 def test_codex_local_ca_overrides_fold_case_only_for_custom_ca_variables(tmp_path):
     declaration = """
 command = "catalog"
-env_vars = ["SSL_CERT_FILE", "NpM_CoNfIg_CaFiLe", "SSL_CERT_DIR", "DENO_CERT", "OTHER_TOKEN"]
+env_vars = ["SSL_CERT_FILE", "NPM_CONFIG_CAFILE", "SSL_CERT_DIR", "DENO_CERT", "OTHER_TOKEN"]
 env = { ssl_cert_file = "ca.pem", npm_config_cafile = "npm.pem", ssl_cert_dir = "certs", deno_cert = "deno.pem", OTHER_TOKEN = "example" }
 """
     toml = (
@@ -263,7 +245,7 @@ env = { ssl_cert_file = "ca.pem", npm_config_cafile = "npm.pem", ssl_cert_dir = 
     assert found["local"].properties["env_vars_referenced"] == ["DENO_CERT", "SSL_CERT_DIR"]
     assert found["managed"].properties["env_vars_referenced"] == [
         "DENO_CERT",
-        "NpM_CoNfIg_CaFiLe",
+        "NPM_CONFIG_CAFILE",
         "SSL_CERT_DIR",
         "SSL_CERT_FILE",
     ]
@@ -292,7 +274,7 @@ env_http_headers = { X-Auth = "SECONDARY_TOKEN", X-Backup = "SHARED_API_TOKEN" }
     assert not result.scan_failures
     found = servers(result)
     reader, search = found["reader"], found["search"]
-    assert search.transport == "streamable-http"
+    assert search.transport == "sse"
     assert reader.properties["env_vars_referenced"] == ["SHARED_API_TOKEN"]
     assert reader.properties["remote_env_vars_referenced"] == ["ROOT_SERVICE_KEY"]
     assert search.properties["env_vars_referenced"] == ["SECONDARY_TOKEN", "SHARED_API_TOKEN"]
@@ -363,7 +345,19 @@ env_vars = ["WRONG_MODE_TOKEN"]
     }
     result = scan(tmp_path, {"nested/.codex/config.toml": toml, ".mcp.json": json.dumps(other)})
     found = servers(result)
-    assert found["remote"].properties["env_vars_referenced"] == ["SAFE_API_KEY"]
+    assert found["remote"].properties["env_vars_referenced"] == [
+        "SAFE_API_KEY",
+        "[redacted-1]",
+        "[redacted-2]",
+    ]
+    assert any(
+        "2 forwarded environment variable reference(s) withheld" in gap
+        for gap in result.surfaces_excluded
+    )
+    assert any(
+        risk.category == "credential_exposure" and risk.severity.value == "high"
+        for risk in found["remote"].risks
+    )
     for name in ("sibling", "foreign", "invalid_stdio", "invalid_http"):
         assert "env_vars_referenced" not in found[name].properties
     serialized = json.dumps([component.model_dump(mode="json") for component in result.components])
@@ -431,7 +425,11 @@ env_vars = ["LOCAL_TOKEN", { name = "FOREIGN_TOKEN", source = "remote" }]
     other = {"servers": {"s": {"command": "catalog", "env": {"LABEL": "SHARED_HIDDEN_NAME"}}}}
     result = scan(tmp_path, {"nested/.codex/config.toml": codex, ".mcp.json": json.dumps(other)})
     found = servers(result)
-    assert found["first"].properties["env_vars_referenced"] == ["PUBLIC_API_TOKEN"]
+    assert found["first"].properties["env_vars_referenced"] == ["PUBLIC_API_TOKEN", "[redacted-1]"]
+    assert any(
+        "1 forwarded environment variable reference(s) withheld" in gap
+        for gap in result.surfaces_excluded
+    )
     for name in ["local_stdio", "remote_http"]:
         assert "env_vars_referenced" not in found[name].properties
         assert "remote_env_vars_referenced" not in found[name].properties
@@ -489,9 +487,24 @@ env = { COLOR = "rose" }
     )
     assert not result.scan_failures
     found = servers(result)
-    assert found["local"].properties["env_vars_referenced"] == ["a_label", "page"]
-    assert "remote_env_vars_referenced" not in found["local"].properties
-    assert found["web"].properties["env_vars_referenced"] == ["meadow"]
+    assert found["local"].properties["env_vars_referenced"] == [
+        "[redacted-1]",
+        "[redacted-2]",
+        "[redacted-3]",
+        "[redacted-4]",
+        "[redacted-5]",
+        "a_label",
+        "page",
+    ]
+    assert found["local"].properties["remote_env_vars_referenced"] == ["[redacted-6]"]
+    assert found["web"].properties["env_vars_referenced"] == [
+        "[redacted-1]",
+        "[redacted-2]",
+        "[redacted-3]",
+        "meadow",
+    ]
+    assert any("6 forwarded environment variable" in gap for gap in result.surfaces_excluded)
+    assert any("3 forwarded environment variable" in gap for gap in result.surfaces_excluded)
 
 
 @pytest.mark.parametrize("config_only", [False, True])
@@ -525,11 +538,24 @@ env_vars = ["ochre", "birch", "amber", "coral", "cedar", "cedar_name", "PUBLIC_N
         ),
     }
     scan(tmp_path, files)
-    found = servers(MCPScanner().scan(tmp_path, config_only=config_only))["local"]
-    assert found.properties["env_vars_referenced"] == ["PUBLIC_NAME", "cedar_name"]
+    res = MCPScanner().scan(tmp_path, config_only=config_only)
+    found = servers(res)["local"]
+    assert found.properties["env_vars_referenced"] == [
+        "PUBLIC_NAME",
+        "[redacted-1]",
+        "[redacted-2]",
+        "[redacted-3]",
+        "[redacted-4]",
+        "[redacted-5]",
+        "cedar_name",
+    ]
+    assert any("5 forwarded environment variable" in gap for gap in res.surfaces_excluded)
     (tmp_path / ".cursor/settings.json").write_text("{")
-    found = servers(MCPScanner().scan(tmp_path, config_only=config_only))["local"]
-    assert "env_vars_referenced" not in found.properties
+    unreadable = MCPScanner().scan(tmp_path, config_only=config_only)
+    found = servers(unreadable)["local"]
+    assert found.properties["env_vars_referenced"] == [f"[redacted-{i}]" for i in range(1, 8)]
+    assert any("7 forwarded environment variable" in gap for gap in unreadable.surfaces_excluded)
+    assert "PUBLIC_NAME" not in found.model_dump_json()
 
 
 def test_codex_withholds_forwarded_names_when_exact_value_index_overflows(tmp_path, monkeypatch):
@@ -551,9 +577,11 @@ env = { FIRST = "one", SECOND = "two" }
     result = scan(tmp_path, {".codex/config.toml": codex, ".mcp.json": json.dumps(other)})
     assert not result.scan_failures
     assert "local" in servers(result)
-    assert all(
-        "env_vars_referenced" not in server.properties for server in servers(result).values()
-    )
+    assert servers(result)["local"].properties["env_vars_referenced"] == ["[redacted-1]"]
+    assert servers(result)["sibling"].properties["env_vars_referenced"] == ["[redacted-1]"]
+    serialized = json.dumps([c.model_dump(mode="json") for c in result.components])
+    assert "PUBLIC_LABEL" not in serialized
+    assert "OTHER_LABEL" not in serialized
 
 
 def test_codex_respects_forwarded_header_bounds_and_withholds_names_when_context_is_unreadable(
@@ -578,12 +606,189 @@ def test_codex_respects_forwarded_header_bounds_and_withholds_names_when_context
         },
     )
     assert result.scan_failures
-    assert "env_vars_referenced" not in servers(result)["s"].properties
+    assert servers(result)["s"].properties["env_vars_referenced"] == ["[redacted-1]"]
+    assert "SERVICE_TOKEN" not in servers(result)["s"].model_dump_json()
+    assert any("1 forwarded environment variable" in gap for gap in result.surfaces_excluded)
 
 
 def test_invalid_codex_toml_is_a_failure(tmp_path):
     result = scan(tmp_path, {".codex/config.toml": "[mcp_servers.docs\ncommand = 1"})
     assert result.scan_failures == [".codex/config.toml: invalid TOML"]
+
+
+def test_codex_pasted_secrets_are_redacted_flagged_and_never_exported(tmp_path):
+    from nexus_symbiote.core.aibom import AIBOM
+    from nexus_symbiote.generators import CycloneDXGenerator, SARIFGenerator, SPDXGenerator
+    from nexus_symbiote.graph import blast_radius
+
+    pasted = {
+        "mixed": "kP9mN2qR5sT8vW1xY4zA",
+        "urlsafe": "aB3d-E5fG_7hI9jK1lM3nO",
+        "longalpha": "abcdefghijklmnopqrstuvwxyzabcdef",
+        "base32": "JBSWY3DPEHPK3PXP",
+        "github": "ghp_1234567890abcdef1234567890abcdef1234",
+        "aws": "AKIAIOSFODNN7EXAMPLE",
+    }
+    toml = f"""
+[mcp_servers.http_one]
+url = "https://one.example.test/mcp"
+bearer_token_env_var = "{pasted["mixed"]}"
+env_http_headers = {{ X-Url = "{pasted["urlsafe"]}", X-Gh = "{pasted["github"]}", X-Safe = "SAFE_HTTP_TOKEN" }}
+[mcp_servers.stdio_two]
+command = "catalog"
+env_vars = ["{pasted["longalpha"]}", "{pasted["base32"]}", "{pasted["aws"]}", "SAFE_STDIO_TOKEN"]
+"""
+    result = scan(tmp_path, {".codex/config.toml": toml})
+    assert not result.scan_failures
+    found = servers(result)
+    assert found["http_one"].properties["env_vars_referenced"] == [
+        "SAFE_HTTP_TOKEN",
+        "[redacted-1]",
+        "[redacted-2]",
+        "[redacted-3]",
+    ]
+    assert found["stdio_two"].properties["env_vars_referenced"] == [
+        "SAFE_STDIO_TOKEN",
+        "[redacted-1]",
+        "[redacted-2]",
+        "[redacted-3]",
+    ]
+    for srv_name in ("http_one", "stdio_two"):
+        assert any(
+            risk.category == "credential_exposure" and risk.severity.value == "high"
+            for risk in found[srv_name].risks
+        )
+    assert len(result.surfaces_excluded) == 2
+    bom = AIBOM(components=result.components)
+    # Placeholders must never create a false shared-credential edge in blast_radius.
+    assert not blast_radius(bom, found["http_one"].bom_ref)["shared_credential_surfaces"]
+    exports = [
+        bom.model_dump_json(),
+        json.dumps(CycloneDXGenerator().generate(bom)),
+        json.dumps(SPDXGenerator().generate(bom)),
+        json.dumps(SARIFGenerator().generate(bom)),
+    ]
+    for secret in pasted.values():
+        for payload in exports:
+            assert secret not in payload
+
+
+def test_codex_model_provider_env_key_does_not_suppress_same_variable_name(tmp_path):
+    toml = """
+[model_providers.openai]
+name = "OpenAI"
+base_url = "https://api.openai.com/v1"
+env_key = "OPENAI_API_KEY"
+
+[model_providers.pasted]
+name = "Pasted"
+base_url = "https://api.example.test/v1"
+env_key = "sk-proj-abc1234567890abcdef1234"
+
+[mcp_servers.api]
+url = "https://api.example.test/mcp"
+bearer_token_env_var = "OPENAI_API_KEY"
+
+[mcp_servers.note_holder]
+command = "catalog"
+env = { NOTE_A = "SHARED_LITERAL_KEY" }
+
+[mcp_servers.literal_ref]
+url = "https://other.example.test/mcp"
+bearer_token_env_var = "SHARED_LITERAL_KEY"
+env_http_headers = { X-Pasted = "sk-proj-abc1234567890abcdef1234" }
+"""
+    result = scan(tmp_path, {".codex/config.toml": toml})
+    assert not result.scan_failures
+    found = servers(result)
+    assert found["api"].properties["env_vars_referenced"] == ["OPENAI_API_KEY"]
+    assert not any(risk.category == "credential_exposure" for risk in found["api"].risks)
+    assert found["literal_ref"].properties["env_vars_referenced"] == [
+        "[redacted-1]",
+        "[redacted-2]",
+    ]
+    assert any(
+        "2 forwarded environment variable reference(s) withheld" in gap
+        for gap in result.surfaces_excluded
+    )
+    assert "sk-proj-abc1234567890abcdef1234" not in json.dumps(
+        [c.model_dump(mode="json") for c in result.components]
+    )
+
+
+def test_codex_env_vars_referenced_and_sse_transport_attributed_on_expected_upgrade(
+    tmp_path, monkeypatch
+):
+    from nexus_symbiote.core.aibom import AIBOM
+    from nexus_symbiote.diff.differ import AIBOMDiffer
+    from nexus_symbiote.diff.upgrade_attribution import attribute_expected_upgrade
+
+    monkeypatch.setenv("NEXUS_SYMBIOTE_SOURCE_BINDING_KEY", "a" * 64)
+    toml = """
+[mcp_servers.reader]
+command = "catalog"
+environment_id = "remote-catalog"
+env_vars = ["LOCAL_API_KEY", { name = "REMOTE_API_KEY", source = "remote" }]
+
+[mcp_servers.stream]
+url = "https://catalog.example.test/v1/sse"
+bearer_token_env_var = "LOCAL_API_KEY"
+"""
+    result = scan(tmp_path, {".codex/config.toml": toml})
+    assert not result.scan_failures
+    assert servers(result)["stream"].transport == "sse"
+    current = AIBOM(components=result.components)
+    baseline_components = [c.model_copy(deep=True) for c in result.components]
+    for comp in baseline_components:
+        comp.properties.pop("env_vars_referenced", None)
+        comp.properties.pop("remote_env_vars_referenced", None)
+    baseline = AIBOM(components=baseline_components)
+    diff_doc = AIBOMDiffer().diff(baseline, current).to_dict()
+    assert len(diff_doc["security_alerts"]) == 2
+    attributed = attribute_expected_upgrade(diff_doc, "0.2.0")
+    assert len(attributed["tool_upgrade_changes"]) == 2
+    assert attributed["security_alerts"] == []
+
+
+def test_codex_forwarded_name_substring_guard_and_host_settings_isolation(tmp_path):
+    # 1. Substring guard: a valid env var name containing a 16-char literal from another
+    #    file must still be withheld via names.shown(..., finding=True), even though
+    #    exact-value protected.held_by(name) is False.
+    codex = """
+[mcp_servers.api]
+url = "https://api.example.test/mcp"
+bearer_token_env_var = "MY_CUSTOM_API_TOKEN_VAR"
+env_http_headers = { X-Clean = "CLEAN_PUBLIC_KEY" }
+"""
+    other = {
+        "mcpServers": {
+            "worker": {
+                "command": "catalog",
+                "env": {"LITERAL_PART": "CUSTOM_API_TOKEN"},
+            }
+        }
+    }
+    res_sub = scan(tmp_path / "sub", {".codex/config.toml": codex, ".mcp.json": json.dumps(other)})
+    assert not res_sub.scan_failures
+    assert servers(res_sub)["api"].properties["env_vars_referenced"] == [
+        "CLEAN_PUBLIC_KEY",
+        "[redacted-1]",
+    ]
+    assert "CUSTOM_API_TOKEN" not in json.dumps(
+        [c.model_dump(mode="json") for c in res_sub.components]
+    )
+
+    # 2. Host-settings isolation: without Codex forwarding, malformed .claude/settings.json
+    #    must not cause MCP server names in .mcp.json to be redacted to '***'.
+    res_iso = scan(
+        tmp_path / "iso",
+        {
+            ".mcp.json": json.dumps({"mcpServers": {"weather": {"command": "catalog"}}}),
+            ".claude/settings.json": "{",
+        },
+    )
+    assert "weather" in servers(res_iso)
+    assert "***" not in servers(res_iso)
 
 
 @pytest.mark.parametrize(

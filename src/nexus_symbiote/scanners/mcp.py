@@ -2481,7 +2481,14 @@ _LIST_FIELDS = _names(
 )
 _MAP_FIELDS = frozenset({"env", "headers", "http_headers", "env_http_headers"})
 _CODEX_FORWARDING_FIELDS = frozenset({"env_vars", "env_http_headers", "bearer_token_env_var"})
+_CODEX_NAME_DECLARING_FIELDS = frozenset(
+    {"env_key", "bearer_token_env_var", "experimental_bearer_token_env_var"}
+)
 _CODEX_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+# Conventional single-case env-var shape: rejects mixed-case and high-digit pasted secrets.
+_CODEX_ENV_SINGLE_CASE = re.compile(r"[A-Z_][A-Z0-9_]{0,63}|[a-z_][a-z0-9_]{0,63}")
+_CODEX_ENV_SEG_LETTERS = 20
+_CODEX_ENV_SEG_DIGITS = 4
 # http::HeaderName::from_bytes accepts ASCII field-name tokens up to 65,535 bytes.
 _CODEX_HTTP_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~A-Za-z0-9-]{1,65535}")
 # Codex's NON_INHERITABLE_ENV_VARS, pinned in docs/collectors.md.
@@ -2866,10 +2873,37 @@ def _codex_stdio_override_key(name: str, remote_host: bool) -> str:
     return name
 
 
+def _codex_env_name_like(name: str) -> bool:
+    """Conventional single-case environment variable name; rejects pasted tokens."""
+    if _CODEX_ENV_SINGLE_CASE.fullmatch(name) is None:
+        return False
+    has_letter = False
+    for segment in name.split("_"):
+        if not segment:
+            continue
+        letters = sum(char.isalpha() for char in segment)
+        digits = len(segment) - letters
+        if letters > _CODEX_ENV_SEG_LETTERS or digits > _CODEX_ENV_SEG_DIGITS:
+            return False
+        if len(segment) >= 10 and letters and digits:
+            transitions = sum(
+                a.isdigit() != b.isdigit() for a, b in zip(segment, segment[1:], strict=False)
+            )
+            if transitions >= 2:
+                return False
+        if letters:
+            has_letter = True
+    return has_letter
+
+
+def _is_codex_name_field(field: str) -> bool:
+    return field in _CODEX_NAME_DECLARING_FIELDS or field.endswith(("_env_var", "_env_key"))
+
+
 def _codex_env_references(
     config: dict[str, Any], transport: str, names: _Names, protected: KnownValues
-) -> dict[str, Any]:
-    """Declared variable names by source. No lookup or interpolation takes place."""
+) -> tuple[dict[str, Any], int, int]:
+    """Declared variable names by source, plus counts of withheld and value-shaped entries."""
     local: set[str] = set()
     remote: set[str] = set()
     remote_host = config.get("environment_id", "local") != "local"
@@ -2888,24 +2922,24 @@ def _codex_env_references(
                 "auth",
             )
         ):
-            return {}
+            return {}, 0, 0
         overrides = {_codex_stdio_override_key(k, remote_host) for k in config.get("env", {})}
         for entry in config.get("env_vars", ()):
             name = entry if isinstance(entry, str) else entry["name"]
             remote_source = isinstance(entry, dict) and entry.get("source") == "remote"
             if remote_source and not remote_host:
                 # Codex checks source declarations before applying literal overrides.
-                return {}
+                return {}, 0, 0
             override_key = _codex_stdio_override_key(name, remote_host)
             if override_key not in overrides and not _codex_stdio_blocks(name):
                 (remote if remote_source else local).add(name)
-    elif transport == "streamable-http" and config.get("url"):
+    elif transport in ("streamable-http", "sse") and config.get("url"):
         if any(k in config for k in ("command", "args", "env", "env_vars", "cwd", "bearer_token")):
-            return {}
+            return {}, 0, 0
         if remote_host:
             # The Codex config does not establish where a remote HTTP connector reads
             # these variables. Avoid associating it with a local host credential.
-            return {}
+            return {}, 0, 0
         if "bearer_token_env_var" in config:
             local.add(config["bearer_token_env_var"])
         local.update(
@@ -2913,20 +2947,27 @@ def _codex_env_references(
             for header, name in config.get("env_http_headers", {}).items()
             if _CODEX_HTTP_HEADER_NAME.fullmatch(header)
         )
-    # These fields take arbitrary strings. Export identifier-shaped names only, using
-    # the same scan-wide literal and token checks that protect names in findings.
-    properties = {}
+    # These fields take arbitrary strings. Export conventional single-case variable names
+    # only, replacing every withheld name with a counted placeholder and flagging
+    # value-shaped entries as suspected pasted credentials.
+    properties: dict[str, Any] = {}
+    withheld = 0
+    suspected_secrets = 0
     for key, candidates in (("env_vars_referenced", local), ("remote_env_vars_referenced", remote)):
-        shown = sorted(
-            name
-            for name in candidates
-            if _CODEX_ENV_NAME.fullmatch(name)
-            and names.shown(name, finding=True)
-            and not protected.held_by(name)
-        )
+        shown: list[str] = []
+        for name in sorted(candidates):
+            if not _codex_env_name_like(name) or not _exportable_name(name):
+                withheld += 1
+                suspected_secrets += 1
+                shown.append(f"[redacted-{withheld}]")
+            elif not names.shown(name, finding=True) or protected.held_by(name):
+                withheld += 1
+                shown.append(f"[redacted-{withheld}]")
+            else:
+                shown.append(name)
         if shown:
-            properties[key] = shown
-    return properties
+            properties[key] = sorted(shown)
+    return properties, withheld, suspected_secrets
 
 
 def _field_names(config: dict[str, Any], shape: str, names: _Names | None = None) -> list[str]:
@@ -3919,8 +3960,20 @@ def _configured_values(
         key, node = pending.pop()
         if isinstance(node, dict):
             if id(node) in declarations:
+                node = {k: v for k, v in node.items() if k not in _CODEX_FORWARDING_FIELDS}
+            if forwarding_shape == "codex":
+                # Never index name-declaring fields (such as model-provider env_key) as
+                # protected values when they hold a conventional variable name; pasted
+                # secrets in those fields are still indexed as protected values.
                 node = {
-                    key: value for key, value in node.items() if key not in _CODEX_FORWARDING_FIELDS
+                    k: v
+                    for k, v in node.items()
+                    if not (
+                        _is_codex_name_field(k)
+                        and isinstance(v, str)
+                        and _codex_env_name_like(v)
+                        and _exportable_name(v)
+                    )
                 }
             values.extend(secret_values(node))
             if forwarded is not None:
@@ -4025,6 +4078,7 @@ class MCPScanner(Scanner):
                 f"{path}: {_DIRECTORY_GAP}" for path in sorted(directory_gaps)
             )
             if known is not None:
+                self._read_host_settings(files, sources, links, known, None)
                 self._scan_code_mcp_clients(
                     result, sources, known, [*links, *skipped], walk_complete, launched
                 )
@@ -4168,10 +4222,8 @@ class MCPScanner(Scanner):
             )
             for dialect, _, read, _, _ in collected
         )
-        if known is not None or has_forwarding:
-            self._read_host_settings(
-                files, sources, links, known, protected if has_forwarding else None
-            )
+        if has_forwarding:
+            self._read_host_settings(files, sources, links, None, protected)
         if has_forwarding:
             for dialect, data, _, scrubber, _hits in collected:
                 protected.add(scrubber.values)
@@ -4897,6 +4949,33 @@ class MCPScanner(Scanner):
         effective_env = env
         if dialect.shape == "codex" and transport == "stdio":
             effective_env = {k: v for k, v in env.items() if not _codex_stdio_blocks(k)}
+        codex_ref_props: dict[str, Any] = {}
+        if dialect.shape == "codex" and protected_references is not None:
+            codex_ref_props, ref_withheld, ref_suspected = _codex_env_references(
+                config, transport, names, protected_references
+            )
+            if ref_suspected:
+                risks.append(
+                    RiskAssessment(
+                        severity=RiskSeverity.HIGH,
+                        category="credential_exposure",
+                        detail=(
+                            f"MCP server '{name}' declares {ref_suspected} value-shaped "
+                            "string(s) where Codex expects environment variable names; "
+                            "withheld from export."
+                        ),
+                        recommendation=(
+                            "Pass environment variable names (not literal tokens or secrets) "
+                            "in bearer_token_env_var, env_vars, and env_http_headers, and "
+                            "rotate any exposed credential."
+                        ),
+                    )
+                )
+            if ref_withheld:
+                gaps.append(
+                    f"had {ref_withheld} forwarded environment variable reference(s) "
+                    "withheld from export"
+                )
         server_comp = MCPServerComponent(
             bom_ref=server_ref,
             name=name,
@@ -4918,11 +4997,7 @@ class MCPScanner(Scanner):
                 "endpoint_credentials_omitted": bool(endpoint_url),
                 "declared_fields": fields,
                 **launcher_properties,
-                **(
-                    _codex_env_references(config, transport, names, protected_references)
-                    if dialect.shape == "codex" and protected_references is not None
-                    else {}
-                ),
+                **codex_ref_props,
                 "source_values_bound": key is not None,
                 "static_config_hash": source_config_hash,
                 "static_config_hash_profile": STATIC_CONFIG_HASH_PROFILE,
@@ -5216,9 +5291,6 @@ class MCPScanner(Scanner):
             if declared is None and isinstance(_declared_type(config), str)
             else None
         )
-        # Codex URL servers always use Streamable HTTP, regardless of the URL path.
-        if dialect.shape == "codex" and config.get("url") and not has_command:
-            return "streamable-http", gap
         # Gemini CLI chooses the transport from command, url and httpUrl, not a type.
         if declared is not None and not (has_command and dialect.url_transport):
             return declared, None
