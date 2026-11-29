@@ -319,10 +319,10 @@ def test_an_operator_list_applies_without_checkout_policy_and_records_each_entry
     assert scan.exit_code == 0, scan.output
     assert _credential_findings(out) == 0
     used = (
-        "operator credential allowlist entry 1 (path CLAUDE.md): "
-        "suppressed 1 vendor token finding(s) in 1 file(s)"
+        'operator credential allowlist entry 1 (path "CLAUDE.md"): '
+        "suppressed 1 distinct vendor token(s) in 1 file(s)"
     )
-    unused = "operator credential allowlist entry 2 (path docs/examples/**): unused"
+    unused = 'operator credential allowlist entry 2 (path "docs/examples/**"): unused'
     assert AIBOM.load(out).metadata.policy_weakened == [
         "operator credential allowlist",
         used,
@@ -374,7 +374,7 @@ def test_an_operator_list_replaces_the_checkout_list(tmp_path: Path) -> None:
     assert _credential_findings(out) == 1
     weakened = AIBOM.load(out).metadata.policy_weakened or []
     assert "project credential allowlist" not in weakened
-    assert weakened[-1] == "operator credential allowlist entry 1 (path docs/examples/**): unused"
+    assert weakened[-1] == 'operator credential allowlist entry 1 (path "docs/examples/**"): unused'
 
 
 def _inside_the_project(project: Path, reviewed: Path) -> Path:
@@ -488,12 +488,110 @@ def test_the_usage_record_counts_without_repeating_a_fingerprint_or_token() -> N
         assert credential_path_suppressed("deploy/.env")
         assert not credential_suppressed(_DUMMY, rel_path="src/app.py")
         lines = credential_allowlist_usage("operator")
+    entry = "operator credential allowlist entry"
     assert lines == [
-        "operator credential allowlist entry 1 (fingerprint): "
-        "suppressed 2 vendor token finding(s) in 2 file(s)",
-        "operator credential allowlist entry 2 (path deploy/.env): "
-        "suppressed 1 env file(s) in 1 file(s)",
-        "operator credential allowlist entry 3 (path docs/**): unused",
+        f"{entry} 1 (fingerprint): suppressed 2 distinct vendor token(s) in 2 file(s)",
+        f'{entry} 2 (path "deploy/.env"): suppressed 1 env file(s)',
+        f'{entry} 3 (path "docs/**"): unused',
     ]
     assert _digest(_FAKE) not in "".join(lines) and _FAKE not in "".join(lines)
     assert credential_allowlist_usage("operator") == []
+
+
+@pytest.mark.parametrize(
+    "reason", ["\u200b", "Reviewed\u200b sample.", "Reviewed\u202e sample.", "a\tb"]
+)
+def test_a_reason_with_text_a_reviewer_cannot_see_is_refused(reason: str) -> None:
+    from nexus_symbiote.credential_allowlist import AllowEntry
+
+    with pytest.raises(ValueError, match="reason must"):
+        AllowEntry(path="docs/**", reason=reason)
+
+
+def test_every_report_shows_what_the_list_suppressed(tmp_path: Path) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    out = tmp_path / "inventory.json"
+    sarif = tmp_path / "inventory.sarif"
+    runner = CliRunner()
+    listed = ["--no-project-policy", "--credential-allowlist", str(reviewed)]
+    used = (
+        'operator credential allowlist entry 1 (path "CLAUDE.md"): '
+        "suppressed 1 distinct vendor token(s) in 1 file(s)"
+    )
+
+    scan = runner.invoke(main, ["scan", str(project), "--report-only", "-o", str(out), *listed])
+    assert scan.exit_code == 0, scan.output
+    assert "WARNING: the operator credential allowlist suppresses" in scan.stderr
+    assert f"Credential allowlist: {used}" in scan.stderr
+    exported = runner.invoke(
+        main, ["scan", str(project), "--report-only", "-f", "sarif", "-o", str(sarif), *listed]
+    )
+    assert exported.exit_code == 0, exported.output
+    properties = json.loads(sarif.read_text(encoding="utf-8"))["runs"][0]["properties"]
+    assert used in properties["credentialAllowlist"]
+
+    gate = ["--project", str(project), *listed]
+    for command, extra in (("validate", []), ("risk", ["--fail-on-severity", "high"])):
+        result = runner.invoke(main, [command, str(out), *gate, *extra])
+        assert f"  - {used}" in result.stdout, result.output
+
+
+def test_a_command_that_collects_nothing_does_not_call_an_entry_unused(tmp_path: Path) -> None:
+    import json
+
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    project, reviewed = _project_with_a_documented_sample(tmp_path)
+    operator = tmp_path / "operator" / "policy.yaml"
+    operator.write_text(
+        'version: "1.0"\nvalidate:\n  require_completeness: false\n', encoding="utf-8"
+    )
+    out = tmp_path / "inventory.json"
+    runner = CliRunner()
+    listed = ["--no-project-policy", "--credential-allowlist", str(reviewed)]
+    assert (
+        runner.invoke(
+            main, ["scan", str(project), "--report-only", "-o", str(out), *listed]
+        ).exit_code
+        == 0
+    )
+    validate = runner.invoke(
+        main,
+        [
+            "validate",
+            str(out),
+            "--project",
+            str(project),
+            "--operator-policy",
+            str(operator),
+            "--allow-unsigned-operator-policy",
+            "--json-output",
+            *listed,
+        ],
+    )
+    weakened = json.loads(validate.stdout)["policy_weakened"]
+    assert "operator credential allowlist: not evaluated, nothing was collected" in weakened
+    assert not [entry for entry in weakened if "unused" in entry]
+
+
+def test_a_glob_cannot_write_a_record_line_of_its_own() -> None:
+    from nexus_symbiote.credential_allowlist import (
+        AllowEntry,
+        CredentialAllowlist,
+        credential_allowlist_usage,
+    )
+
+    forged = "x): unused; operator credential allowlist entry 2 (path y"
+    with bind_credential_allowlist(
+        CredentialAllowlist(allow=[AllowEntry(path=forged, reason="Fixture.")])
+    ):
+        lines = credential_allowlist_usage("project")
+    assert lines == [f'project credential allowlist entry 1 (path "{forged}"): unused']

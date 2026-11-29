@@ -195,6 +195,9 @@ class SARIFGenerator(Generator):
         from nexus_symbiote.validators.risk import effective_component_risks
 
         prepare(bom)
+        allowlisted = [
+            entry for entry in bom.metadata.policy_weakened or [] if "credential allowlist" in entry
+        ]
         by_ref = {component.bom_ref: component for component in bom.components}
         findings: dict[tuple[str, str], dict[str, Any]] = {}
         rules: dict[str, dict[str, Any]] = {}
@@ -284,6 +287,8 @@ class SARIFGenerator(Generator):
                     "invocations": [invocation],
                     "properties": {
                         "coverage": coverage_aggregate(claim),
+                        # A suppressed finding has no result; the record of it stays here.
+                        **({"credentialAllowlist": allowlisted} if allowlisted else {}),
                         **({OMITTED_IMPORTED_FINDINGS: omitted} if omitted else {}),
                         **(
                             {"operatorPolicyDigest": self._operator_policy_digest}

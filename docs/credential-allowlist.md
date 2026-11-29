@@ -36,11 +36,16 @@ In the Action, set the `credential-allowlist` input to a path the workflow write
 A suppressed finding leaves the inventory, so each command records what the list did in `policy_weakened`: the inventory's `metadata.policy_weakened`, and the `policy_weakened` field of the `validate` and `risk` JSON reports. The first line names the list, `project credential allowlist` or `operator credential allowlist`. Then each entry gets one line, by position and kind:
 
 ```text
-operator credential allowlist entry 1 (path CLAUDE.md): suppressed 1 vendor token finding(s) in 1 file(s)
-operator credential allowlist entry 2 (fingerprint): unused
+operator credential allowlist entry 1 (path "CLAUDE.md"): suppressed 1 distinct vendor token(s) in 1 file(s)
+operator credential allowlist entry 2 (path "deploy/.env"): suppressed 1 env file(s)
+operator credential allowlist entry 3 (fingerprint): unused
 ```
 
-A fingerprint is not repeated, and no token appears. An `unused` entry is a candidate for removal. The counts cover the collection that command ran: `scan` records its own pass, and `validate --project` and `risk --project` record the pass they repeat against the checkout.
+A glob is quoted, so its text cannot read as another line. A fingerprint is not repeated, and no token appears. A token counts once per file, however often it repeats there. An env store counts once, whatever number of its assignments the entry withheld. An `unused` entry is a candidate for removal.
+
+The counts cover the collection that command ran: `scan` records its own pass, and `validate --project` and `risk --project` record the pass they repeat against the checkout. When a command collects nothing, for instance `validate` under a policy that skips completeness, the record says `not evaluated, nothing was collected` instead of calling an entry unused.
+
+The record is shown where a person reads the result, not only in JSON: `scan` prints each line to stderr, after a warning that an operator list is applied; the `validate` and `risk` text reports list them, and so do the Action's logs; SARIF output carries them in `runs[0].properties.credentialAllowlist`.
 
 ```yaml
 allow:
@@ -85,13 +90,32 @@ underscores. Any other is shown as `a key name`.
 
 Loaders and shells do not agree on where every value ends, and a value that runs
 on puts its own text before an `=` on a later line. The reader treats these as
-values whose end is in doubt: a value written across lines without quotes, a
-backtick-quoted value, a backslash before a closing quote, text after a closing
-quote, an unquoted value that ends in a backslash or holds an unpaired quote, a
-`$(` or a `<<`. When a file has one of them, or a line that is neither blank, a
-comment nor an assignment, every finding in that file shows `a key name`. From
-that point each line that has the form of an assignment is reported on its own,
-so no assignment is hidden inside a value.
+values whose end is in doubt:
+
+- a value written across lines without quotes, or a backtick-quoted value;
+- a backslash before a closing quote, any text after a closing quote, and a `#`
+  right after it (a comment to python-dotenv, value text to a shell);
+- an unquoted value that ends in a backslash, holds a quote a shell leaves open
+  (after an escaped quote, or in bash's `$'...'`), a `$(` or a `<<`, or leaves a
+  `${` open;
+- a `$(`, `${` or backtick still open at the quote that would close a double-quoted
+  value;
+- a `#` after whitespace other than a space or tab, such as a no-break space or a
+  form feed, which python-dotenv takes for a comment and a shell does not;
+- a line whose key python-dotenv refuses, such as `BAD KEY="...`: it binds nothing on
+  that line, while a shell may read the quote on;
+- a lone carriage return anywhere in the file, which loaders take for a line end and
+  a shell does not.
+
+When a file has one of them, or a line that is neither blank, a comment nor an
+assignment, every finding in that file shows `a key name`. From that point each
+line that has the form of an assignment is reported on its own, so no assignment is
+hidden inside a value. A byte order mark at the start of a file is not part of its
+first line.
+
+A template line is checked for every vendor shape on it, matched as in collected
+source: whitespace separates words, so `Bearer sk-...` keeps its token. A shape that
+only looks like a token, or one an entry names, does not hide a later one.
 
 A symlink must point to the same kind of file. Store-to-store and
 template-to-template links inside the checkout are supported. A link that

@@ -14,7 +14,9 @@ sits outside the scanned checkout, replaces the checkout's list, and applies wit
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import unicodedata
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -66,6 +68,9 @@ class AllowEntry(BaseModel):
             raise ValueError("an entry needs a fingerprint or a path, and not both")
         if "\n" in self.reason or "\r" in self.reason:
             raise ValueError("reason must be one line")
+        if any(unicodedata.category(char) in ("Cc", "Cf") for char in self.reason):
+            # A reviewer reads the reason; text they cannot see is not a reason.
+            raise ValueError("reason must not hold control or format characters")
         if not self.reason.strip():
             raise ValueError("reason must say why the entry is allowed")
         if self.fingerprint is not None and _FINGERPRINT.fullmatch(self.fingerprint) is None:
@@ -189,14 +194,8 @@ def load_credential_allowlist(
     return loaded, None
 
 
-def load_operator_credential_allowlist(path: Path, root: Path | None) -> CredentialAllowlist:
-    """Read the list an operator names. It must sit outside the scanned checkout."""
-    from nexus_symbiote.operator_policy import OperatorPolicyError, _read_confined_operator_policy
-
-    try:
-        raw, _ = _read_confined_operator_policy(path, root, label="Credential allowlist")
-    except OperatorPolicyError as exc:
-        raise AllowlistError(str(exc)) from None
+def parse_operator_credential_allowlist(raw: bytes) -> CredentialAllowlist:
+    """The list an operator supplies, read by the caller outside the scanned checkout."""
     if len(raw) > _MAX_BYTES:
         raise AllowlistError(f"Credential allowlist exceeds {_MAX_BYTES} bytes")
     try:
@@ -223,31 +222,33 @@ def _note(index: int, rel_path: str, digest: str) -> None:
         used.setdefault(index, set()).add((rel_path, digest))
 
 
-def credential_allowlist_usage(source: str) -> list[str]:
+def credential_allowlist_usage(source: str, *, evaluated: bool = True) -> list[str]:
     """One line per entry of the bound list: what it suppressed in this run, or that it did not.
 
     A suppressed finding leaves the inventory, so this is its record. An entry is named by
-    its position and kind; a fingerprint is not repeated, and no token or digest appears.
+    its position and kind, and a glob is quoted so that it cannot read as another line; a
+    fingerprint is not repeated, and no token or digest appears. A token counts once per
+    file however often it repeats there. ``evaluated`` is false when the command collected
+    nothing, so no entry could be used.
     """
     allow, used = _ALLOW.get(), _USED.get() or {}
     if allow is None:
         return []
+    if not evaluated:
+        return [f"{source} credential allowlist: not evaluated, nothing was collected"]
     lines = []
     for index, entry in enumerate(allow.allow):
-        kind = "fingerprint" if entry.fingerprint is not None else f"path {entry.path}"
+        kind = "fingerprint" if entry.fingerprint is not None else f"path {json.dumps(entry.path)}"
         matched = used.get(index, set())
-        files = len({rel_path for rel_path, _ in matched})
+        files = len({rel_path for rel_path, digest in matched if digest})
         tokens = len({pair for pair in matched if pair[1]})
         stores = len({rel_path for rel_path, digest in matched if not digest})
-        if not matched:
-            outcome = "unused"
-        else:
-            parts = []
-            if tokens:
-                parts.append(f"{tokens} vendor token finding(s)")
-            if stores:
-                parts.append(f"{stores} env file(s)")
-            outcome = f"suppressed {' and '.join(parts)} in {files} file(s)"
+        parts = []
+        if tokens:
+            parts.append(f"{tokens} distinct vendor token(s) in {files} file(s)")
+        if stores:
+            parts.append(f"{stores} env file(s)")
+        outcome = f"suppressed {' and '.join(parts)}" if parts else "unused"
         lines.append(f"{source} credential allowlist entry {index + 1} ({kind}): {outcome}")
     return lines
 

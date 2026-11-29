@@ -219,19 +219,30 @@ def _bind_project_credential_policy(
         AllowlistError,
         bind_credential_allowlist,
         load_credential_allowlist,
-        load_operator_credential_allowlist,
+        parse_operator_credential_allowlist,
     )
+    from nexus_symbiote.operator_policy import OperatorPolicyError, _read_confined_operator_policy
 
     accepted = None
     error = None
     source = "project"
     if operator_allowlist is not None:
         try:
-            accepted = load_operator_credential_allowlist(operator_allowlist, root)
-        except AllowlistError as exc:
+            # The operator policy reader refuses a file inside the checkout or any
+            # repository holding it, symlinks and hard links.
+            raw, _ = _read_confined_operator_policy(
+                operator_allowlist, root, label="Credential allowlist"
+            )
+            accepted = parse_operator_credential_allowlist(raw)
+        except (OperatorPolicyError, AllowlistError) as exc:
             raise click.BadParameter(str(exc), param_hint="--credential-allowlist") from None
         source = "operator"
         weakened.append("operator credential allowlist")
+        echo_line(
+            "WARNING: the operator credential allowlist suppresses vendor token and env file "
+            "findings; what each entry suppressed is recorded in policy_weakened.",
+            err=True,
+        )
     if root is not None and not ignore_project:
         proposed, error = load_credential_allowlist(root, exclude_paths=policy.scan.exclude_paths)
         if proposed.allow:
@@ -261,12 +272,15 @@ def _bind_project_credential_policy(
     return error
 
 
-def _credential_allowlist_record() -> list[str]:
-    """What the bound allowlist suppressed so far, for the command's record of relaxations."""
+def _credential_allowlist_record(*, evaluated: bool = True) -> list[str]:
+    """What the bound allowlist suppressed so far, for the command's record of relaxations.
+
+    ``evaluated`` is false when the command collected nothing from the project.
+    """
     from nexus_symbiote.credential_allowlist import credential_allowlist_usage
 
     source = click.get_current_context().meta.get(_ALLOWLIST_SOURCE)
-    return credential_allowlist_usage(source) if source else []
+    return credential_allowlist_usage(source, evaluated=evaluated) if source else []
 
 
 def _policy_with_source(
@@ -1461,6 +1475,8 @@ def scan(
     if suppressed := _credential_allowlist_record():
         # A suppressed finding leaves the inventory; this is the record that it existed.
         aibom.metadata.policy_weakened = [*(aibom.metadata.policy_weakened or []), *suppressed]
+        for entry in suppressed:
+            echo_line("Credential allowlist: ", entry, err=True)
     graph_failures = validate_graph(aibom)
     scan_failures.extend(graph_failures)
     if graph_failures:
@@ -2428,7 +2444,13 @@ def validate(
         "verification_mode": "static-offline",
         "assessment_basis": basis,
         "policy_source": policy_source,
-        "policy_weakened": [*policy_weakened, *_credential_allowlist_record()],
+        "policy_weakened": [
+            *policy_weakened,
+            # Only the project reconciliation recollects, and only it applies the list.
+            *_credential_allowlist_record(
+                evaluated=root is not None and policy.validation.require_completeness
+            ),
+        ],
         "completeness": completeness,
         "integrity": integrity,
         **({"attestation": attestation_report} if attestation_report is not None else {}),

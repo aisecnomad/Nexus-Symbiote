@@ -91,4 +91,4 @@ The Action runs every command with `--no-project-policy`, so a `.nexus-symbiote-
           credential-allowlist: ${{ runner.temp }}/credential-allowlist.yaml
 ```
 
-The ownership and path rules of `signature-policy` apply, with a 64 KiB limit. The Action passes one private snapshot to collection, validation and the risk gate. Each records, in `policy_weakened`, how many findings every entry suppressed or that it was unused; the inventory in the evidence artifact keeps that record.
+The ownership and path rules of `signature-policy` apply, with a 64 KiB limit. The Action passes one private snapshot to collection, validation and the risk gate. Each records, in `policy_weakened`, what every entry suppressed or that it was unused. The validate and risk logs list those lines, the inventory in the evidence artifact keeps them, and the SARIF upload carries them in its run properties.

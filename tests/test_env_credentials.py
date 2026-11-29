@@ -547,3 +547,194 @@ def test_many_quotes_that_close_mid_line_are_read_in_linear_time(
     assert added == 30 and not failures
     # One forward search for the first open quote, then one check per later line.
     assert calls <= 3 * len(lines)
+
+
+_GHP = "ghp_" + "Q7rT2kLm9xVb4nWc8yZd3fGh6jKp1sAe5uIo"
+
+
+def _details(tmp_path: Path, files: dict[str, str], notes: PromptComponent | None = None):
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    notes = notes or _bom(tmp_path)
+    failures: list[str] = []
+    apply_env_credential_findings(AIBOM(components=[notes]), tmp_path, failures=failures)
+    return [risk.detail for risk in notes.risks], failures
+
+
+@pytest.mark.parametrize("earlier", ["sk-" + "a" * 20, "sk-proj-short"])
+def test_a_shape_that_is_not_a_token_does_not_hide_a_later_token(
+    tmp_path: Path, earlier: str
+) -> None:
+    details, failures = _details(tmp_path, {".env.example": f'KEY="{earlier}, {_GHP}"\n'})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+def test_an_allowlisted_token_does_not_hide_a_later_token_on_its_line(tmp_path: Path) -> None:
+    import hashlib
+
+    from nexus_symbiote.credential_allowlist import (
+        CredentialAllowlist,
+        credential_allowlist_usage,
+    )
+    from nexus_symbiote.scanners.mcp_credentials import normalize_credential
+
+    reviewed = hashlib.sha256(normalize_credential(_SAMPLE).encode()).hexdigest()
+    allow = CredentialAllowlist.model_validate(
+        {"allow": [{"fingerprint": reviewed, "reason": "Reviewed sample."}]}
+    )
+    (tmp_path / ".env.example").write_text(f'KEY="{_SAMPLE} {_GHP}"\n', encoding="utf-8")
+    notes = _bom(tmp_path)
+    with bind_credential_allowlist(allow):
+        assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 1
+        usage = credential_allowlist_usage("operator")
+    assert usage == [
+        "operator credential allowlist entry 1 (fingerprint): "
+        "suppressed 1 distinct vendor token(s) in 1 file(s)"
+    ]
+
+
+def test_a_token_after_a_word_is_still_a_token(tmp_path: Path) -> None:
+    # Removing every space first glued "Bearer" to the token, which then had no boundary.
+    details, _ = _details(
+        tmp_path,
+        {".env.example": f'AUTH_HEADER="Bearer {_SAMPLE}"\n', ".env": f"AUTH=Bearer {_SAMPLE}\n"},
+    )
+    assert details == [
+        ".env:1: AUTH holds an openai credential.",
+        ".env.example:1: a vendor token shape is committed (value unbound).",
+    ]
+
+
+def test_a_byte_order_mark_is_not_part_of_the_first_line(tmp_path: Path) -> None:
+    details, _ = _details(tmp_path, {".env": "\ufeff# API_KEY=placeholder\nPORT=3000\n"})
+    assert details == [".env:2: PORT holds an unspecified credential."]
+    details, _ = _details(tmp_path, {".env": f"\ufeffAPI_KEY={_GHP}\n"})
+    assert details == [".env:1: API_KEY holds a github credential."]
+
+
+def test_an_imported_component_never_records_an_env_finding(tmp_path: Path) -> None:
+    from nexus_symbiote.core.collection import IMPORTED_MODE
+    from nexus_symbiote.core.models import AgentComponent
+
+    imported = AgentComponent(bom_ref="a:imported", name="reported", autonomy_level=None)
+    imported.properties["collection_mode"] = IMPORTED_MODE
+    (tmp_path / ".env").write_text(f"API_KEY={_GHP}\n", encoding="utf-8")
+    failures: list[str] = []
+    added = apply_env_credential_findings(AIBOM(components=[imported]), tmp_path, failures=failures)
+    assert added == 0 and not imported.risks
+    assert failures == ["an env file: env credential has no component to record it"]
+
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[imported, notes]), tmp_path) == 1
+    assert not imported.risks and len(notes.risks) == 1
+
+
+def test_value_text_of_a_value_read_line_by_line_is_never_shown_as_a_label(
+    tmp_path: Path,
+) -> None:
+    # The quote closes mid-line, so the reader goes back and reads each line on its own.
+    fragment = "Zq8RmVx2LpTn5WcK7yBd"
+    details, _ = _details(
+        tmp_path,
+        {".env": f'A="{fragment}\nB=1" trailing\n', f"cfg/.env.{fragment}": "X=1\n"},
+    )
+    assert details and all(fragment not in detail for detail in details)
+    assert any(detail.startswith("an env file:1: ") for detail in details)
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"docs/.env.example": "# clean\nAPI_KEY=placeholder\n"}, "unused"),
+        (
+            {"docs/.env.example": f"API_KEY={_GHP}\nOTHER={_SAMPLE}\n"},
+            "suppressed 2 distinct vendor token(s) in 1 file(s)",
+        ),
+        ({"docs/.env": "API_KEY=1\nPORT=2\n"}, "suppressed 1 env file(s)"),
+        ({"docs/.env": "# nothing assigned\n"}, "unused"),
+    ],
+)
+def test_a_path_entry_is_recorded_only_for_findings_it_withheld(
+    tmp_path: Path, files: dict[str, str], expected: str
+) -> None:
+    from nexus_symbiote.credential_allowlist import (
+        CredentialAllowlist,
+        credential_allowlist_usage,
+    )
+
+    allow = CredentialAllowlist.model_validate(
+        {"allow": [{"path": "docs/**", "reason": "Documentation samples."}]}
+    )
+    with bind_credential_allowlist(allow):
+        details, failures = _details(tmp_path, files)
+        usage = credential_allowlist_usage("operator")
+    assert details == [] and not failures
+    assert usage == [f'operator credential allowlist entry 1 (path "docs/**"): {expected}']
+
+
+@pytest.mark.parametrize("opening", ['BAD KEY="', '="', 'A#B="', "'K'X=\"", 'export A B="'])
+def test_a_line_whose_key_dotenv_refuses_opens_no_value_over_later_lines(
+    tmp_path: Path, opening: str
+) -> None:
+    # python-dotenv refuses line 1 and binds lines 2 and 3; a shell may read the quote on.
+    text = f'{opening}start\nDB_PASSWORD=hunter2hunter2\nGITHUB_TOKEN={_GHP}\n"\n'
+    details, failures = _details(tmp_path, {".env": text})
+    assert not failures
+    assert {detail.split(": ", 1)[0] for detail in details} >= {".env:2", ".env:3"}
+    assert all("a key name holds" in detail for detail in details)
+
+
+def test_a_token_after_a_decoy_shape_in_a_template_value_is_reported(tmp_path: Path) -> None:
+    text = f'SAMPLE_CONFIG="sk-replace_with_your_own_key_here\nGITHUB_TOKEN={_GHP}\n"\n'
+    details, failures = _details(tmp_path, {".env.example": text})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+@pytest.mark.parametrize(
+    ("first", "closer"),
+    [
+        # With its closer on the next line, dash and bash both read that line as part of
+        # the same word, so its text before "=" is value text, not a name.
+        ("export PASSPHRASE='first'#\\", ""),  # "#" right after a closing quote
+        ("export PASSPHRASE=first\xa0#\\", ""),  # a no-break space starts no comment
+        ("export PASSPHRASE=first\x0c#'", "'"),  # nor does a form feed
+        ("export PASSPHRASE=x\\'y'", "'"),  # an escaped quote, then one left open
+        ('export PASSPHRASE="first"#\'', "'"),  # a quote opened after a closing quote
+        ("export PASSPHRASE=$'a\\'b'c'", "'"),  # bash reads on; dash refuses the line
+        ("export PASSPHRASE=${PASSPHRASE:-first", "}"),  # a parameter expansion left open
+        ('export PASSPHRASE="$(printf "%s" first', ')"'),  # a substitution in quotes
+    ],
+)
+def test_text_a_shell_reads_as_value_is_never_exported_as_a_key(
+    tmp_path: Path, first: str, closer: str
+) -> None:
+    text = f"{first}\nsecondhalf_of_passphrase=tail{closer}\nexport PORT=1\n"
+    details, failures = _details(tmp_path, {".envrc": text})
+    assert not failures and details
+    assert not [detail for detail in details if "secondhalf" in detail]
+    assert all("a key name holds" in detail for detail in details)
+
+
+def test_a_lone_carriage_return_withholds_every_key_name(tmp_path: Path) -> None:
+    # dotenv loaders end a line at a lone CR; a shell keeps it inside the value.
+    details, failures = _details(tmp_path, {".env": "A=first\rsecondhalf=tail\nPORT=1\n"})
+    assert not failures and details
+    assert all("a key name holds" in detail for detail in details)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["paired'quotes'here", 'a"b"c', "${HOST}:8080", '"http://${HOST}:8080"', "'a b' # note"],
+)
+def test_a_value_every_reader_ends_on_its_line_keeps_its_key_name(
+    tmp_path: Path, value: str
+) -> None:
+    details, failures = _details(tmp_path, {".env": f"SERVICE_URL={value}\nPORT=1\n"})
+    assert not failures
+    assert details == [
+        ".env:1: SERVICE_URL holds an unspecified credential.",
+        ".env:2: PORT holds an unspecified credential.",
+    ]

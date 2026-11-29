@@ -210,6 +210,21 @@ def _attestation_summary_lines(document: Mapping[str, Any]) -> list[ReportLine]:
     ]
 
 
+def credential_allowlist_lines(document: Mapping[str, Any]) -> list[ReportLine]:
+    """What each credential allowlist entry suppressed, from a report's ``policy_weakened``.
+
+    A suppressed finding is not in the report, so its record is shown beside it.
+    """
+    weakened = document.get("policy_weakened")
+    if not isinstance(weakened, list):
+        return []
+    return [
+        (safe_line("  - ", entry), "yellow")
+        for entry in weakened
+        if isinstance(entry, str) and "credential allowlist" in entry
+    ]
+
+
 def risk_report_lines(
     document: Mapping[str, Any], *, failures: Sequence[str] = ()
 ) -> list[ReportLine]:
@@ -266,6 +281,7 @@ def risk_report_lines(
     lines.extend((safe_line("  - coverage gap: ", gap), None) for gap in gaps[:LISTED])
     if len(gaps) > LISTED:
         lines.append((f"  - coverage gap: {len(gaps) - LISTED} more in --json-output", None))
+    lines.extend(credential_allowlist_lines(document))
     suppressed = document.get("suppressed_findings") or []
     if suppressed:
         lines.append(
@@ -305,6 +321,7 @@ def validation_report_lines(
     """The human-readable form of a `validate --json-output` document."""
     status_color = {"PASS": "green", "FAIL": "red", "UNKNOWN": "yellow"}
     lines: list[ReportLine] = [(safe_line("Policy: ", document.get("policy_source")), None)]
+    lines.extend(credential_allowlist_lines(document))
     basis = document.get("assessment_basis")
     compared = project if project is not None else "the project"
     if basis == "project-reconciled":

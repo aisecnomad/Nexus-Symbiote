@@ -9,20 +9,21 @@ from __future__ import annotations
 
 import io
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from nexus_symbiote.core.aibom import AIBOM
+from nexus_symbiote.core.collection import is_imported
 from nexus_symbiote.core.enums import RiskSeverity
 from nexus_symbiote.core.models import RiskAssessment
 from nexus_symbiote.credential_allowlist import credential_path_suppressed, credential_suppressed
-from nexus_symbiote.literal_credentials import MAX_LITERALS, _commitment
+from nexus_symbiote.literal_credentials import MAX_LITERALS, _commitment, _literals, _visible
 from nexus_symbiote.scanners.base import KnownValues, declared_server_name
 from nexus_symbiote.scanners.mcp_credentials import CredentialScrubber, normalize_credential
 from nexus_symbiote.utils.confined import ConfinedCollection, LimitExceededError
-from nexus_symbiote.utils.secrets import TOKEN_SHAPE, holds_token_shape, redact_text
+from nexus_symbiote.utils.secrets import TOKEN_SHAPE, redact_text
 from nexus_symbiote.utils.terminal import neutralize
 
 MAX_ENV_BYTES = 1_048_576
@@ -39,6 +40,14 @@ _WITHHELD_KEY = "a key name"
 # here-document, or a quote character left without its pair.
 _SHELL_SPANS = ("$(", "<<")
 _QUOTES = ('"', "'", "`")
+# The keys python-dotenv binds. On a line whose key it refuses it opens no quote, while a
+# shell may still read a quote on that line across lines.
+_DOTENV_KEY = re.compile(r"'[^']+'|[^'=#\s][^=#\s]*")
+_EXPORT = re.compile(r"export[^\S\r\n]+")
+# A comment starts at "#" after a space or tab for a shell, and after any whitespace for
+# python-dotenv. Where only the loader sees one, the shell reads the rest as value text.
+_SHELL_COMMENT = re.compile(r"[ \t]#")
+_LOADER_ONLY_COMMENT = re.compile(r"[^\S \t]#")
 _PREFIXES = (
     ("github_pat_", "github"),
     ("ghp_", "github"),
@@ -75,11 +84,20 @@ def _kind(name: str) -> str | None:
     return "store"
 
 
+def _tokens(value: str) -> Iterator[str]:
+    """Vendor token shapes in ``value``, matched as in collected source.
+
+    Whitespace separates words, so ``Bearer sk-...`` keeps its token; a space or mark is
+    joined only inside a token body. Each shape is normalized for fingerprints.
+    """
+    for _, literal in _literals(_visible(value)):
+        yield literal
+
+
 def _vendor(value: str) -> str:
-    token = TOKEN_SHAPE.search(normalize_credential(value))
-    if token is None:
+    spelling = next(_tokens(value), None)
+    if spelling is None:
         return "unspecified"
-    spelling = token.group()
     for prefix, label in _PREFIXES:
         if spelling.startswith(prefix):
             return label
@@ -98,40 +116,116 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool] | None:
     body = line.strip()
     if not body or body.startswith("#"):
         return None
-    if body.startswith("export ") and "=" in body:
-        body = body[7:].lstrip()
+    if "=" in body and (export := _EXPORT.match(body)):
+        body = body[export.end() :]
     if "=" not in body:
         return None
     key, _, value = body.partition("=")
     key = key.strip()
     value = value.strip()
     opened = None
-    unclear = False
-    if value.startswith(('"', "'", "`")):
+    unclear = _DOTENV_KEY.fullmatch(key) is None
+    if value.startswith(_QUOTES):
         quote = value[0]
         end = _quote_end(value, quote, 1)
         if end is None:
             opened = quote
-        elif not value[end + 1 :].strip() or value[end + 1 :].lstrip().startswith("#"):
-            # A backslash before the closing quote: loaders and shells differ on whether
-            # it escapes the quote, so one of them reads on.
-            unclear = value[end - 1] == "\\"
-            value = value[1:end]
         else:
-            # Text after the closing quote: a shell joins it, loaders differ.
-            unclear = True
+            # A backslash before the closing quote: loaders and shells differ on whether
+            # it escapes the quote, so one of them reads on. So they do after text that
+            # follows the quote, and where a shell is still inside an expansion.
+            clean = _ends_cleanly(value[end + 1 :])
+            unclear = (
+                unclear
+                or value[end - 1] == "\\"
+                or not clean
+                or (quote != "'" and _open_expansion(value[1:end]))
+            )
+            if clean:
+                value = value[1:end]
     else:
-        value = re.split(r"(?<=\s)#", value, maxsplit=1)[0].rstrip()
+        comment = _SHELL_COMMENT.search(value)
+        if comment is not None:
+            value = value[: comment.start()]
         unclear = (
-            value.endswith("\\")
+            unclear
+            or _LOADER_ONLY_COMMENT.search(value) is not None
             or any(mark in value for mark in _SHELL_SPANS)
-            or any(value.count(quote) % 2 for quote in _QUOTES)
+            or _reads_on(value)
         )
+        value = value.rstrip()
     # "=" alone after the name is the padding that ends an encoded value.
     padding = bool(value) and not value.strip("=")
     if not _name_like(key) or TOKEN_SHAPE.search(key) or padding:
         key = _WITHHELD_KEY
     return key, value, opened, unclear
+
+
+def _ends_cleanly(tail: str) -> bool:
+    """Whether only blanks, or a comment after a space or tab, follow a closing quote.
+
+    A "#" right after the quote starts a comment for python-dotenv and is value text for
+    a shell, which then joins what follows to the value.
+    """
+    rest = tail.strip(" \t")
+    return not rest or (tail[:1] in (" ", "\t") and rest.startswith("#"))
+
+
+def _open_expansion(text: str) -> bool:
+    """Whether a shell is still inside ``$(``, ``${`` or a backtick at the end of ``text``.
+
+    Inside double quotes these nest their own quoting, so the quote a loader takes for
+    the end of the value does not end it for the shell.
+    """
+    parens = braces = 0
+    backtick = False
+    index = 0
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text.startswith(("$(", "${"), index):
+            parens += text[index + 1] == "("
+            braces += text[index + 1] == "{"
+            index += 2
+            continue
+        char = text[index]
+        if char == "`":
+            backtick = not backtick
+        elif char == ")" and parens:
+            parens -= 1
+        elif char == "}" and braces:
+            braces -= 1
+        index += 1
+    return backtick or parens > 0 or braces > 0
+
+
+def _reads_on(value: str) -> bool:
+    """Whether a shell reading this unquoted value goes on past the end of its line.
+
+    Quotes are followed as a shell reads them: a backslash escapes outside single quotes,
+    ``$'...'`` escapes inside, and an expansion left open continues too.
+    """
+    quote: str | None = None
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if quote == "'":
+            quote = None if char == "'" else quote
+        elif char == "\\":
+            index += 2
+            continue
+        elif quote is not None:
+            quote = None if char == quote[-1] else quote
+        elif value.startswith("$'", index):
+            quote = "$'"
+            index += 2
+            continue
+        elif char in _QUOTES:
+            quote = char
+        index += 1
+    # Past the end: a backslash escaped the line break.
+    return quote is not None or index > len(value) or _open_expansion(value)
 
 
 def _not_dotenv(line: str) -> bool:
@@ -158,15 +252,15 @@ def _quote_end(text: str, quote: str, start: int = 0) -> int | None:
 
 
 def _owner(components: list[Any], path: str) -> Any | None:
-    named = [
+    # An imported component restates a discovery report; a local finding on it would make
+    # that evidence disagree with its report.
+    local = [
         component
         for component in components
-        if getattr(component, "source_path", None) == path
-        and isinstance(getattr(component, "risks", None), list)
+        if isinstance(getattr(component, "risks", None), list) and not is_imported(component)
     ]
-    pool = named or [
-        component for component in components if isinstance(getattr(component, "risks", None), list)
-    ]
+    named = [component for component in local if getattr(component, "source_path", None) == path]
+    pool = named or local
     if not pool:
         return None
     return min(pool, key=lambda component: str(getattr(component, "bom_ref", "")))
@@ -259,7 +353,9 @@ def apply_env_credential_findings(
             if raw is None:
                 continue
             try:
-                text = raw.decode("utf-8")
+                # A byte order mark is not part of the first line: read as key text it
+                # turned a comment into an assignment and hid the first key's name.
+                text = raw.decode("utf-8").removeprefix("\ufeff")
             except UnicodeDecodeError:
                 read_failures.append("env credentials were not read (not UTF-8)")
                 continue
@@ -273,7 +369,11 @@ def apply_env_credential_findings(
             if component is None:
                 read_failures.append("env credential has no component to record it")
                 continue
-            findings = _line_findings(rel_path, lines, kind == "template", read_failures, known)
+            # A shell keeps a lone carriage return inside the line; loaders end it there.
+            lone_return = "\r" in text.replace("\r\n", "")
+            findings = _line_findings(
+                rel_path, lines, kind == "template", read_failures, known, unclear=lone_return
+            )
             if findings:
                 pending.append((component, rel_path, findings))
     # A location or key can contain an assignment from a later file, including an
@@ -332,14 +432,15 @@ def _line_findings(
     template: bool,
     failures: list[str],
     known: _EnvValues,
+    *,
+    unclear: bool = False,
 ) -> list[_EnvFinding] | None:
-    path_allowed = credential_path_suppressed(rel_path)
     found: list[_EnvFinding] = []
     # Set when loaders can disagree on where a value ends. A line this reader takes for
     # an assignment may then be value text, so no key name from the file is exported,
     # and a line it would take for value text may be an assignment, so from then on
     # every line is read on its own. That also keeps the reading linear.
-    spans_lines = False
+    spans_lines = unclear
     index = 0
     while index < len(lines):
         line_no = index + 1
@@ -367,33 +468,47 @@ def _line_findings(
             if end is None:
                 failures.append("env file has an unterminated quoted value; not collected")
                 return None
-            rest = lines[index][end + 1 :].strip()
-            if lines[index][end - 1 : end] == "\\" or (rest and not rest.startswith("#")):
+            closing = lines[index]
+            if (
+                closing[end - 1 : end] == "\\"
+                or not _ends_cleanly(closing[end + 1 :])
+                or (quote != "'" and _open_expansion("\n".join([*parts, closing[:end]])))
+            ):
                 # A quote that closes mid-line, or after a backslash: some loaders end
                 # the value on its first line. Read the spanned lines as assignments
                 # too, so that a credential after the quote is still reported.
                 spans_lines = True
+                # A loader that reads on hands over the whole span, one that stops hands
+                # over the first line: both are value text a label must not show.
+                known.add("\n".join([*parts, closing[:end]]))
+                value = value[1:]
                 index = first
             else:
                 parts.append(lines[index][:end])
                 index += 1
                 value = "\n".join(parts)
         known.add(value)
-        if path_allowed:
-            continue
         if template:
-            normalized = normalize_credential(value)
-            match = TOKEN_SHAPE.search(normalized)
-            if (
-                match is None
-                or not holds_token_shape(match.group())
-                or credential_suppressed(match.group(), rel_path=rel_path)
-            ):
+            # Every shape on the line is a candidate: one that is allowlisted, or that only
+            # looks like a token, must not hide a later one.
+            token = next(
+                (
+                    literal
+                    for literal in _tokens(value)
+                    if not credential_suppressed(literal, rel_path=rel_path)
+                ),
+                None,
+            )
+            if token is None:
                 continue
             finding = _EnvFinding(
-                line_no, None, f"is committed ({_commitment(rel_path, line_no, match.group())})."
+                line_no, None, f"is committed ({_commitment(rel_path, line_no, token)})."
             )
         else:
+            # A store is allowlisted by path only, so none of its values is hashed. It is
+            # asked only for an assignment it would report, so the record counts real use.
+            if credential_path_suppressed(rel_path):
+                continue
             vendor = _vendor(value)
             article = "an" if vendor[:1] in "aeiou" else "a"
             finding = _EnvFinding(line_no, key, f"holds {article} {vendor} credential.")
