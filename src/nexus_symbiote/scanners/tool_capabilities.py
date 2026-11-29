@@ -1830,11 +1830,9 @@ def classify_typescript(
         imports = names.handler(handler, skip)
     except _TooManyTargetsError:
         return ToolCapabilities(unclassified=True)
-    local = frozenset(imports.hidden)
     tainted = set(parameters)
     if not _ts_tainted(handler, tainted, skip):
         return ToolCapabilities(unclassified=True)
-    shadowed = parameters | local
     stack = [handler]
     visited = 0
     while stack:
@@ -1844,19 +1842,18 @@ def classify_typescript(
             return ToolCapabilities(unclassified=True)
         if node.type == "call_expression":
             try:
-                _ts_call(node, imports, shadowed, parameters, seen, tainted)
+                _ts_call(node, imports, parameters, seen, tainted)
             except _TooManyTargetsError:
                 return ToolCapabilities(unclassified=True)
         elif node.type == "new_expression":
             constructor = _ts_chain(node.child_by_field_name("constructor"))
-            if (
-                constructor[-1:] == ["Function"]
-                and (
-                    len(constructor) == 1 or len(constructor) == 2 and constructor[0] in _TS_GLOBALS
-                )
-                and constructor[0] not in imports
-                and constructor[0] not in shadowed
-            ):
+            if constructor and constructor[0] in _TS_GLOBALS and imports.is_global(constructor[0]):
+                while len(constructor) > 1 and constructor[0] in _TS_GLOBALS:
+                    constructor = constructor[1:]
+                if constructor == ["Function"]:
+                    seen.add(CapabilityClass.EXECUTE)
+                    seen.execute = True
+            elif constructor == ["Function"] and imports.is_global("Function"):
                 seen.add(CapabilityClass.EXECUTE)
                 seen.execute = True
         elif node.type in {"member_expression", "subscript_expression"}:
@@ -1887,7 +1884,6 @@ def classify_typescript(
 def _ts_call(
     node: Node,
     imports: _View,
-    shadowed: frozenset[str],
     parameters: frozenset[str],
     seen: _Observed,
     tainted: set[str],
@@ -1897,16 +1893,22 @@ def _ts_call(
     if not chain:
         return
     head, last = chain[0], chain[-1]
-    if head in _TS_GLOBALS and head not in shadowed and len(chain) > 1:
-        chain, head = chain[1:], chain[1]
+    via_global = False
+    if head in _TS_GLOBALS and imports.is_global(head) and len(chain) > 1:
+        via_global = True
+        while len(chain) > 1 and chain[0] in _TS_GLOBALS:
+            chain = chain[1:]
+        head = chain[0]
     candidates: tuple[tuple[str, str], ...]
-    if head.startswith(_MODULE_HEAD):
+    if via_global:
+        candidates = ()
+    elif head.startswith(_MODULE_HEAD):
         candidates = ((head.removeprefix(_MODULE_HEAD), ""),)
     else:
         candidates = imports.get(head, ())
     if len(candidates) > _MAX_TARGETS:
         raise _TooManyTargetsError
-    unbound_global = not candidates and head not in shadowed
+    unbound_global = via_global or (not candidates and imports.is_global(head))
     arguments = node.child_by_field_name("arguments")
     values = (
         [child for child in arguments.named_children if child.type != "comment"]
@@ -1943,7 +1945,9 @@ def _ts_call(
         seen.add(CapabilityClass.NETWORK)
         seen.write()
     # A receiver named stripe, such as ``this.stripe``, unless the chain starts at a parameter.
-    named = any(part.lower() == "stripe" for part in chain[:-2]) and head not in parameters
+    named = any(part.lower() == "stripe" for part in chain[:-2]) and (
+        via_global or head not in parameters
+    )
     if (
         (stripe_bound or named)
         and len(chain) >= 3

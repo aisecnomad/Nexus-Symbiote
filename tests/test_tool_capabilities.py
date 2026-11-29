@@ -2813,3 +2813,30 @@ def test_local_string_function_does_not_prove_sql_argument_provenance(tmp_path):
         "(title: string) => { function String(_: string) { return 'SELECT 1'; } return db.query(String(title)); }",
     )
     assert not _caps(tool) and not tool.risks
+
+
+@pytest.mark.parametrize(
+    ("header", "handler", "expected"),
+    [
+        ("", "(Function, x) => globalThis.Function(x)()", {E.EXECUTE}),
+        ("", "(eval, x) => globalThis.eval(x)", {E.EXECUTE}),
+        ("", "(x) => { const eval = () => {}; return globalThis.eval(x); }", {E.EXECUTE}),
+        ("import { eval } from './safe';", "(x) => globalThis.eval(x)", {E.EXECUTE}),
+        ("", "(fetch, u) => globalThis.fetch(u)", {E.NETWORK}),
+        ("", "(fetch, u) => globalThis.fetch(u, { method: 'POST' })", {E.NETWORK, E.WRITE}),
+        ("", "(eval, x) => globalThis.globalThis.eval(x)", {E.EXECUTE}),
+        ("", "(Function, x) => new globalThis.globalThis.Function(x)()", {E.EXECUTE}),
+        ("", "(globalThis, x) => globalThis.eval(x)", set()),
+        ("import { globalThis } from './safe';", "(x) => globalThis.eval(x)", set()),
+        ("const globalThis = { eval: (x: string) => x };", "(x) => globalThis.eval(x)", set()),
+        (
+            "const globalThis = { Function: class { constructor(_: string) {} } };",
+            "(x) => new globalThis.Function(x)",
+            set(),
+        ),
+    ],
+)
+def test_global_object_call_bypasses_local_shadowing_unless_global_itself_is_bound(
+    tmp_path: Path, header: str, handler: str, expected: set[CapabilityClass]
+) -> None:
+    assert _caps(_ts(tmp_path, handler, header + ("\n" if header else ""))) == expected
