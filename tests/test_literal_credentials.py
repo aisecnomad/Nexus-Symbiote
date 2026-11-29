@@ -1591,11 +1591,108 @@ def test_text_inside_a_python_docstring_that_opens_with_a_quote_is_quoted(
     assert _finding_lines(tmp_path, "app.py", lines) == [2]
 
 
+@pytest.mark.parametrize("line", [f'HELP = """ "{_SPLIT}" """', f"HELP = ''' '{_SPLIT}' '''"])
+def test_a_quoted_word_inside_a_one_line_triple_quoted_string_is_text(
+    tmp_path: Path, line: str
+) -> None:
+    assert _finding_lines(tmp_path, "app.py", [line]) == [1]
+
+
 def test_an_unterminated_python_string_still_joins_its_next_line(tmp_path: Path) -> None:
     # Python 3.11's tokenizer reports the string as an error token and reads on; later
     # versions stop. Either way the open quote continues the value onto the next line.
     lines = [f'key = "{_GHP[:20]}', f'{_GHP[20:]}"']
     assert _finding_lines(tmp_path, "app.py", lines) == [1]
+
+
+@pytest.mark.parametrize(
+    ("name", "lines", "line"),
+    [
+        # A glob in JSX text opens no block comment, so the quoted values after it, on its
+        # line or later ones, are still values.
+        (
+            "View.tsx",
+            ["export const Help = () => <p>Edit src/*.ts</p>;", f'const token = "{_SPLIT}";'],
+            2,
+        ),
+        ("View.tsx", [f'export const H = () => <p>Edit src/*.ts</p>; const t = "{_SPLIT}";'], 1),
+        (
+            "Docs.jsx",
+            ['const Nav = () => <a href="/docs">/docs/*</a>;', f"const apiKey = '{_SPLIT}';"],
+            2,
+        ),
+        (
+            "View.tsx",
+            ["export const G = () => <p>Match src/**/*.ts</p>;", f'const token = "{_SPLIT}";'],
+            2,
+        ),
+    ],
+)
+def test_a_glob_in_jsx_text_opens_no_block_comment(
+    tmp_path: Path, name: str, lines: list[str], line: int
+) -> None:
+    assert _finding_lines(tmp_path, name, lines) == [line]
+
+
+@pytest.mark.parametrize(
+    ("name", "lines", "line"),
+    [
+        # A quoted value assigned to a credential name, or after an Authorization scheme,
+        # is read by the assignment even where the quote state is off: in a JS comment,
+        # after an apostrophe, or after a Windows path that ends in a backslash.
+        ("client.ts", [f'// const token = "{_SPLIT}";'], 1),
+        ("client.ts", [f'// headers: {{ Authorization: "Bearer {_SPLIT}" }}'], 1),
+        ("client.ts", ["/**", " * @example", f' * new Client({{ apiKey: "{_SPLIT}" }})', " */"], 3),
+        ("README.md", [f"Use 'em like this: GITHUB_TOKEN='{_SPLIT}'"], 1),
+        (
+            "README.md",
+            ["```powershell", '$dir = "C:\\Temp\\"', f'$env:GITHUB_TOKEN = "{_SPLIT}"', "```"],
+            3,
+        ),
+    ],
+)
+def test_a_quoted_assigned_value_does_not_depend_on_the_quote_state(
+    tmp_path: Path, name: str, lines: list[str], line: int
+) -> None:
+    assert _finding_lines(tmp_path, name, lines) == [line]
+
+
+def test_a_dotted_name_with_a_public_word_still_names_its_credential(tmp_path: Path) -> None:
+    lines = ["```properties", f"pub.github.token={_SPLIT}", "```"]
+    assert _finding_lines(tmp_path, "README.md", lines) == [2]
+
+
+_ALPHA_TAIL = _GHP[:34] + " QWERTY"
+
+
+@pytest.mark.parametrize("quote", ['"', "`"])
+def test_a_quoted_or_template_value_closes_with_an_alphabetic_word(
+    tmp_path: Path, quote: str
+) -> None:
+    lines = [f"const token = {quote}{_ALPHA_TAIL}{quote};"]
+    assert _finding_lines(tmp_path, "a.ts", lines) == [1]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["T = (", f'    "{_GHP[:20]}"  # first half', f'    "{_GHP[20:]}"', ")"],
+        ["T = (", f'    "{_GHP[:20]}"', "", f'    "{_GHP[20:]}"', ")"],
+        ["T = (", f'    "{_GHP[:20]}"', "    # the rest", "", f'    "{_GHP[20:]}"', ")"],
+    ],
+)
+def test_python_joins_literals_across_a_comment_or_a_blank_line_in_brackets(
+    tmp_path: Path, lines: list[str]
+) -> None:
+    assert _finding_lines(tmp_path, "agent.py", lines) == [2]
+
+
+@pytest.mark.parametrize("first", ["# \x00", "x = 1\x0b", "y = 2\x1f"])
+def test_a_control_character_does_not_stop_the_python_tokenizer(tmp_path: Path, first: str) -> None:
+    # Python 3.12+ refuses NUL anywhere and other control characters where they stand;
+    # masked to spaces, the triple-quoted string after them is still one value.
+    lines = [first, "P = '''", f"Use {_SPLIT}", "'''"]
+    assert _finding_lines(tmp_path, "agent.py", lines) == [3]
 
 
 @pytest.mark.parametrize(

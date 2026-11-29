@@ -109,9 +109,13 @@ _TOKEN_WORD = re.compile(r"[\w-]++(?:[.=][\w-]++)*+=*+")
 # NAME:, NAME :=, NAME ?=, NAME += or NAME =>, the name quoted or not ("KEY": <value>); or
 # a Dockerfile's legacy "ENV NAME <value>", indented or not.
 _REVERSED_ASSIGNMENT = re.compile(
-    # The schemes utils/secrets.py reads after an Authorization header, JWT and OAuth.
-    r"(?:\s+(?i:reraeb|nekot|cisab|tob|yekipa|yek-ipa|swss|knulps|yekeineg|tsegid|twj"
-    r"|htuao|yek))?\s*(?:=[:?+]?|>=|:)\s*[\"']?([A-Za-z_0-9.-]+)"
+    # The value's own opening quote may come first (NAME = "<value>", Authorization:
+    # "Bearer <value>"), so a quoted assigned value does not depend on the quote state,
+    # which a comment, an apostrophe or a Windows path ending in a backslash can turn off.
+    # The schemes are those utils/secrets.py reads after an Authorization header, JWT and
+    # OAuth.
+    r"(?:[\"'`]|\s+(?i:reraeb|nekot|cisab|tob|yekipa|yek-ipa|swss|knulps|yekeineg|tsegid"
+    r"|twj|htuao|yek)[\"'`]?)?\s*(?:=[:?+]?|>=|:)\s*[\"']?([A-Za-z_0-9.-]+)"
     # An indented or ONBUILD instruction is still one.
     r"|[ \t]+([A-Za-z_0-9.-]+)[ \t]+(?i:vne)(?:[ \t]+(?i:dliubno))?[ \t]*(?![^\n])"
 )
@@ -182,7 +186,7 @@ def _assigned_to_credential(
         env_at = start - assignment.end()
         if not docker or (env_at > 0 and visible[env_at - 1] != "\n"):
             return False
-    elif not quoted and ">=" in assignment.group():
+    elif not quoted and assignment.group()[:1] not in "\"'`" and ">=" in assignment.group():
         # NAME => is a hash entry only before a quoted value; unquoted it is an arrow.
         return False
     name = (assignment[1] or assignment[2])[::-1]
@@ -192,7 +196,9 @@ def _assigned_to_credential(
         name = name.replace("-", ".").rpartition(".")[2]
         if not name or name[0].isdigit():
             return False
-    if credential_name(name):
+    # A dotted or hyphenated path names a credential by its last word too
+    # (pub.github.token): a public word earlier in the path does not make it public.
+    if credential_name(name) or credential_name(re.split(r"[.-]", name)[-1]):
         return True
     if name[-2:].lower() != "id":
         return False
@@ -207,7 +213,7 @@ def _assigned_to_credential(
 
 def _ends_assigned_value(visible: str, start: int, end: int, *, docker: bool = False) -> bool:
     """Whether this final word closes a quoted value assigned to a credential name."""
-    if not start or end >= len(visible) or visible[end] not in ("'", '"'):
+    if not start or end >= len(visible) or visible[end] not in ("'", '"', "`"):
         return False
     if visible[start - 1] != visible[end]:
         return False
@@ -524,6 +530,10 @@ _PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[rbuft]{0,2})(?P<quote>"{3}|'{3}|"|')"
 
 
 # Python 3.12 splits an f-string into start, middle and end tokens, and 3.14 a t-string.
+# NUL and the control characters other than tab, line feed, form feed and carriage
+# return stop Python 3.12+'s tokenizer, NUL anywhere in the file before the first token.
+# A space of the same width keeps every column, and no string's extent depends on them.
+_TOKENIZE_MASK = dict.fromkeys((*range(0, 9), 11, *range(14, 32), 127), " ")
 _STRING_STARTS = frozenset(
     getattr(tokenize, name)
     for name in ("FSTRING_START", "TSTRING_START")
@@ -558,7 +568,8 @@ def _python_literal_joins(
     opened: list[int] = []
     read = 0
     try:
-        for token in tokenize.generate_tokens(io.StringIO(text, newline=None).readline):
+        masked = text.translate(_TOKENIZE_MASK)
+        for token in tokenize.generate_tokens(io.StringIO(masked, newline=None).readline):
             if token.type == tokenize.ENDMARKER:
                 # Every line: more than any count of them.
                 read = len(text) + 1
@@ -568,7 +579,9 @@ def _python_literal_joins(
                 # Python 3.11 reports an unterminated string here and reads on; past it the
                 # tokens no longer say where strings are, as 3.12 and later raise instead.
                 break
-            if token.type == tokenize.NL or (token.type == tokenize.OP and token.string == "+"):
+            if token.type in (tokenize.NL, tokenize.COMMENT) or (
+                token.type == tokenize.OP and token.string == "+"
+            ):
                 continue
             opening = closing = 0
             if token.type == tokenize.STRING:
@@ -589,9 +602,13 @@ def _python_literal_joins(
                 left, right = column - length, token.start[1] + opening
                 if token.start[0] == line:
                     cuts.setdefault(line - 1, []).append((left, right))
-                elif token.start[0] == line + 1:
+                else:
+                    # Blank and comment lines between the two literals are dropped whole.
                     cuts.setdefault(line - 1, []).append((left, None))
-                    cuts.setdefault(line, []).append((0, right))
+                    for between in range(line, token.start[0] - 1):
+                        cuts.setdefault(between, []).append((0, None))
+                        joined.add(between)
+                    cuts.setdefault(token.start[0] - 1, []).append((0, right))
                     joined.add(line - 1)
             previous = (token.end[0], token.end[1], closing) if closing else None
     except (tokenize.TokenError, SyntaxError):
@@ -635,7 +652,7 @@ _JS_REGEX_START = (
 # expression. A string ends at a line break no backslash escapes, closed or not, and its
 # closing quote is captured; a regular expression ends at its line's end at the latest.
 _JS_CODE = re.compile(
-    r"""//|/\*|`"""
+    r"""//|(?<![\w*])/\*|`"""
     r"""|'(?:[^'\\\n]|\\[\s\S]?)*+(?P<single>')?|"(?:[^"\\\n]|\\[\s\S]?)*+(?P<double>")?"""
     r"|" + _JS_REGEX_START + r"(?:[^/\\\[\n]|\\.?|\[(?:[^\]\\\n]|\\.?)*+\]?)*+/?"
 )
