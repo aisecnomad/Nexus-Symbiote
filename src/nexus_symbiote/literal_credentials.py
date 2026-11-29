@@ -24,12 +24,9 @@ from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.collection import is_imported
 from nexus_symbiote.core.enums import RiskSeverity
 from nexus_symbiote.core.models import RiskAssessment
+from nexus_symbiote.credential_allowlist import credential_suppressed, staged_credential_usage
 from nexus_symbiote.scanners.credential_files import credential_gap, credential_shaped
-from nexus_symbiote.scanners.mcp_credentials import (
-    credential_name,
-    normalize_credential,
-    placeholder,
-)
+from nexus_symbiote.scanners.mcp_credentials import credential_name, normalize_credential
 from nexus_symbiote.scanners.source_binding import BindingError, value_binding
 from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.utils.secrets import TOKEN_SHAPE, holds_token_shape
@@ -472,8 +469,6 @@ def _locations(text: str, suffix: str) -> Iterator[tuple[int, str]]:
         fences=suffix in _MARKDOWN_SUFFIXES,
     ):
         for start, end, literal in _spans(normalized):
-            if placeholder(literal):
-                continue
             line_no = first_line + bisect_right(boundaries, start)
             starts.setdefault(line_no, []).append(literal)
             for later in range(line_no + 1, first_line + bisect_right(boundaries, end - 1) + 1):
@@ -523,7 +518,7 @@ def apply_literal_credential_findings(
     failures: list[str] | None = None,
     exclusions: list[str] | None = None,
 ) -> int:
-    """Append one ``credential_exposure`` per non-placeholder vendor token shape.
+    """Append one ``credential_exposure`` per vendor token shape.
 
     ``root`` is the scan root. Without a directory, nothing is read. Findings are
     added to one component that already names the file, the lowest ``bom_ref``, so
@@ -560,43 +555,50 @@ def apply_literal_credential_findings(
             found: list[tuple[int, str]] = []
             seen: set[tuple[int, str]] = set()
             refused = False
-            for location in _locations(text, PurePosixPath(rel_path).suffix.lower()):
-                if location in seen or placeholder(location[1]):
+            # A file refused below adds no finding, so the list suppressed nothing in it.
+            with staged_credential_usage() as collected:
+                for location in _locations(text, PurePosixPath(rel_path).suffix.lower()):
+                    if location in seen or credential_suppressed(location[1], rel_path=rel_path):
+                        continue
+                    seen.add(location)
+                    found.append(location)
+                    if len(found) > MAX_LITERALS:
+                        own_failures.append(
+                            f"{neutralize(rel_path)}: more than {MAX_LITERALS} vendor token "
+                            "shapes in one file; not collected"
+                        )
+                        refused = True
+                        break
+                if refused:
                     continue
-                seen.add(location)
-                found.append(location)
-                if len(found) > MAX_LITERALS:
+                if not found:
+                    collected()
+                    continue
+                component = _owner(owners[rel_path])
+                risks = getattr(component, "risks", None)
+                if not isinstance(risks, list):
                     own_failures.append(
-                        f"{neutralize(rel_path)}: more than {MAX_LITERALS} vendor token "
-                        "shapes in one file; not collected"
+                        f"{neutralize(rel_path)}: literal credential has no component to record it"
                     )
-                    refused = True
-                    break
-            if refused or not found:
-                continue
-            component = _owner(owners[rel_path])
-            risks = getattr(component, "risks", None)
-            if not isinstance(risks, list):
-                own_failures.append(
-                    f"{neutralize(rel_path)}: literal credential has no component to record it"
-                )
-                continue
-            for line_no, literal in found:
-                risks.append(
-                    RiskAssessment(
-                        severity=RiskSeverity.HIGH,
-                        category="credential_exposure",
-                        detail=(
-                            f"{neutralize(rel_path)}:{line_no}: a vendor token shape is "
-                            f"committed ({_commitment(rel_path, line_no, literal, own_failures, where=neutralize(rel_path))})."
-                        ),
-                        recommendation=(
-                            "Remove the literal, rotate the credential, and pass it by an "
-                            "environment reference."
-                        ),
+                    continue
+                where = neutralize(rel_path)
+                for line_no, literal in found:
+                    committed = _commitment(rel_path, line_no, literal, own_failures, where=where)
+                    risks.append(
+                        RiskAssessment(
+                            severity=RiskSeverity.HIGH,
+                            category="credential_exposure",
+                            detail=(
+                                f"{where}:{line_no}: a vendor token shape is committed ({committed})."
+                            ),
+                            recommendation=(
+                                "Remove the literal, rotate the credential, and pass it by an "
+                                "environment reference."
+                            ),
+                        )
                     )
-                )
-                added += 1
+                    added += 1
+                collected()
     # A file a collector already read can carry the same case-variant failure. List it once.
     for target_list, own in ((failures, own_failures), (exclusions, own_exclusions)):
         if target_list is None:
