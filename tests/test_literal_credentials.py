@@ -1530,3 +1530,61 @@ def test_template_lines_jsx_regex_quoted_keys_and_indented_env(
 )
 def test_a_backtick_in_a_js_comment_opens_no_value(tmp_path: Path, line: str) -> None:
     assert _finding_lines(tmp_path, "app.ts", [line]) == []
+
+
+_REGION_ROW = "ASIA 1180 1320 1490 1655"
+
+
+@pytest.mark.parametrize(
+    ("name", "lines"),
+    [
+        # One word per line in a triple-quoted string is a list, not a wrapped token.
+        (
+            "agent.py",
+            ["MODELS = '''", "hf_transfer", "gpt2", "llama3", "qwen2", "phi3", "gemma2", "'''"],
+        ),
+        (
+            "tools.py",
+            [
+                "SETUP_PROMPT = '''Preinstalled packages:",
+                "  - sk-video",
+                "  - html2text",
+                "  - s3fs",
+                "  - xformers",
+                "'''",
+            ],
+        ),
+        # A backtick in a comment is Markdown, not a template literal, including in the
+        # middle lines of a block comment.
+        ("report.js", [f"// The `{_REGION_ROW}` row."]),
+        ("report.ts", ["/**", f" * The `{_REGION_ROW}` row.", " */", "export const m = 1;"]),
+        # The closing backtick of a multi-line template literal opens nothing.
+        ("page.js", ["const html = `", "  <p>hi</p>", f"  `; // {_REGION_ROW}"]),
+        # ENV NAME value is a Dockerfile instruction; elsewhere "env" is a word or a command,
+        # and inside a long line it does not start one.
+        ("notes.md", [f"env key {_REGION_ROW}"]),
+        ("run.sh", [f"env TOKEN {_REGION_ROW}"]),
+        ("Dockerfile", ["RUN pip install virtualenv key" + " " * 249 + _REGION_ROW]),
+        # An unquoted NAME => is an arrow in prose or an arrow function.
+        ("notes.md", [f"key => {_REGION_ROW}"]),
+        ("util.js", [f"const pick = key => {_REGION_ROW};"]),
+    ],
+)
+def test_ordinary_text_in_the_widened_forms_is_not_a_token(
+    tmp_path: Path, name: str, lines: list[str]
+) -> None:
+    assert _finding_lines(tmp_path, name, lines) == []
+
+
+def test_a_quoted_hash_value_after_an_arrow_still_closes_with_an_alphabetic_word(
+    tmp_path: Path,
+) -> None:
+    lines = ["```perl", f'my %cfg = (token => "{_AKIA_SPLIT}");', "```"]
+    assert _finding_lines(tmp_path, "README.md", lines) == [2]
+
+
+def test_a_token_wrapped_once_inside_a_triple_quoted_value_is_still_recovered(
+    tmp_path: Path,
+) -> None:
+    lines = ["MANIFEST = '''", "env:", f"  value: {_GHP[:20]}", f"    {_GHP[20:]}", "'''"]
+    assert _finding_lines(tmp_path, "app.py", lines) == [3]
