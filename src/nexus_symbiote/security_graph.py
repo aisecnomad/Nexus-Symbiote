@@ -23,12 +23,14 @@ from bisect import bisect_left
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from itertools import accumulate, takewhile
 from typing import Any
 
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.enums import AssuranceLevel, ComponentType, RiskSeverity
 from nexus_symbiote.core.models import AnyComponent
 from nexus_symbiote.graph import (
+    _clip,
     _declared_workload_values,
     _is_credential_env_var_name,
     _references,
@@ -44,6 +46,9 @@ MAX_CORRELATION_CHAINS = 500
 MAX_CHAIN_HOPS = 8
 MAX_SUBJECT_EDGE_VISITS = 4096
 MAX_REPORT_EDGE_VISITS = 100_000
+MAX_CHAIN_LIST_ITEMS = 64
+MAX_CHAIN_LIST_CHARS = 4096
+MAX_REPORT_CHAIN_CHARS = 16 * 1024 * 1024
 
 _SEVERITY_ORDER: dict[str, int] = {
     "critical": 0,
@@ -140,6 +145,11 @@ class AttackChain:
     workload_identities: tuple[str, ...]
     runtime_status: str
     summary: str
+    affected_agents_omitted: int
+    credential_names_omitted: int
+    data_sinks_omitted: int
+    egress_domains_omitted: int
+    workload_identities_omitted: int
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -153,10 +163,15 @@ class AttackChain:
             "epss": self.epss,
             "hops": [hop.to_dict() for hop in self.hops],
             "affected_agents": list(self.affected_agents),
+            "affected_agents_omitted": self.affected_agents_omitted,
             "credential_names": list(self.credential_names),
+            "credential_names_omitted": self.credential_names_omitted,
             "data_sinks": list(self.data_sinks),
+            "data_sinks_omitted": self.data_sinks_omitted,
             "egress_domains": list(self.egress_domains),
+            "egress_domains_omitted": self.egress_domains_omitted,
             "workload_identities": list(self.workload_identities),
+            "workload_identities_omitted": self.workload_identities_omitted,
             "runtime_status": self.runtime_status,
             "summary": self.summary,
         }
@@ -212,11 +227,12 @@ class _AdvisoryEntry:
 
 
 def _component_locator(component: AnyComponent) -> str | None:
+    # Every chain on a subject repeats its path's locators, so they are bounded like names.
     if component.source_path:
-        return component.source_path
+        return _clip(component.source_path)
     for claim in component.claims.values():
         if claim.locator:
-            return claim.locator
+            return _clip(claim.locator)
     return None
 
 
@@ -369,7 +385,7 @@ def _reference_evidence(
     """Derive per-hop assurance from relationship evidence, never component identity."""
     claim = component.claims.get(field_name)
     if claim is not None:
-        return claim.assurance.value, claim.locator or fallback_locator
+        return claim.assurance.value, _clip(claim.locator) if claim.locator else fallback_locator
     return AssuranceLevel.DECLARED.value, fallback_locator
 
 
@@ -403,7 +419,7 @@ def _build_evidence_graph(
                 evidence_method="bom-dependency-edge",
                 source_locator=_component_locator(src),
                 target_locator=_component_locator(dst),
-                conditions=edge.conditions,
+                conditions=edge.conditions and _clip(edge.conditions),
             )
         )
 
@@ -512,10 +528,9 @@ class _Exposure:
     agents: tuple[str, ...]
     credentials: tuple[str, ...]
     sinks: tuple[str, ...]
-    egress: tuple[str, ...]
-    workloads: tuple[str, ...]
     sensitive: bool
     runtime_status: str
+    listed: dict[str, Any]
 
 
 def _chain_severity(
@@ -552,6 +567,20 @@ def _runtime_status_for_refs(
     return "reported:unobserved"
 
 
+def _fitting(sizes: Iterable[int], limit: int) -> int:
+    """How many leading entries fit within ``limit`` characters together."""
+    return sum(1 for _ in takewhile(lambda total: total <= limit, accumulate(sizes)))
+
+
+def _listed(**lists: tuple[str, ...]) -> dict[str, Any]:
+    """The leading entries of each sorted list that fit both bounds, and how many it leaves out."""
+    shown: dict[str, Any] = {}
+    for name, items in lists.items():
+        count = _fitting(map(len, items[:MAX_CHAIN_LIST_ITEMS]), MAX_CHAIN_LIST_CHARS)
+        shown |= {name: items[:count], f"{name}_omitted": len(items) - count}
+    return shown
+
+
 def _make_chain_id(trigger_kind: str, trigger_id: str, subject_ref: str) -> str:
     raw = f"{trigger_kind}\0{trigger_id}\0{subject_ref}".encode()
     return "chain:" + hashlib.sha256(raw).hexdigest()[:16]
@@ -585,6 +614,13 @@ def build_security_graph(
     component_classes: dict[str, set[RiskClass]] = {
         ref: set(classify(comp).classes) for ref, comp in nodes.items()
     }
+    # Validating declarations per subject would cost subjects x reached components x values.
+    component_declared = {
+        field: {
+            ref: frozenset(_declared_workload_values(comp, field)) for ref, comp in nodes.items()
+        }
+        for field in ("egress_domains", "spiffe_id")
+    }
 
     budget = _WalkBudget(MAX_REPORT_EDGE_VISITS)
 
@@ -607,9 +643,7 @@ def build_security_graph(
         )
 
         def declared(field: str) -> tuple[str, ...]:
-            return tuple(
-                sorted({v for ref in refs for v in _declared_workload_values(nodes[ref], field)})
-            )
+            return tuple(sorted({v for ref in refs for v in component_declared[field][ref]}))
 
         egress = declared("egress_domains")
         target = next((ref for ref in (*sinks, *tools) if paths.get(ref)), None)
@@ -625,10 +659,15 @@ def build_security_graph(
             agents,
             creds,
             sinks,
-            egress,
-            declared("spiffe_id"),
             bool(creds or sinks or egress or tools),
             runtime,
+            _listed(
+                affected_agents=agents,
+                credential_names=creds,
+                data_sinks=sinks,
+                egress_domains=egress,
+                workload_identities=declared("spiffe_id"),
+            ),
         )
 
     advisories = _collect_advisories(bom, advisory_report, scope)
@@ -705,7 +744,7 @@ def build_security_graph(
                 priorities.pop()
                 chains.pop()
             priorities.insert(index, rank)
-            parts = [f"{trigger_id} on {subject.name}"]
+            parts = [f"{trigger_id} on {_clip(subject.name)}"]
             if context.agents:
                 parts.append(f"reaches {len(context.agents)} agent(s)")
             if context.credentials:
@@ -736,17 +775,19 @@ def build_security_graph(
                     kev=kev,
                     epss=epss,
                     hops=(first, *context.hops),
-                    affected_agents=context.agents,
-                    credential_names=context.credentials,
-                    data_sinks=context.sinks,
-                    egress_domains=context.egress,
-                    workload_identities=context.workloads,
                     runtime_status=context.runtime_status,
                     summary="; ".join(parts),
+                    # Output stays bounded per chain; severity, runtime status and the
+                    # summary counts above come from the complete sets in ``context``.
+                    **context.listed,
                 ),
             )
 
-    kept = tuple(chains)
+    # Every chain repeats its subject's reference and evidence path, so the report keeps the
+    # highest-priority chains that fit the bound, and always the first. Sizing the JSON with
+    # HTML escaping bounds the Markdown and HTML views as well.
+    sizes = (len(html.escape(json.dumps(chain.to_dict(), indent=2))) for chain in chains)
+    kept = tuple(chains[: max(1, _fitting(sizes, MAX_REPORT_CHAIN_CHARS))])
     omitted = total - len(kept)
     sev_counts: dict[str, int] = {}
     for chain in kept:
@@ -771,7 +812,17 @@ def build_security_graph(
         )
     if omitted:
         limitations.append(
-            f"{omitted} lower-priority chain(s) omitted beyond max_chains={max_chains}."
+            f"{omitted} lower-priority chain(s) omitted beyond max_chains={max_chains} "
+            f"or {MAX_REPORT_CHAIN_CHARS} characters of chain JSON."
+        )
+    if any(
+        count for chain in kept for name, count in vars(chain).items() if name.endswith("_omitted")
+    ):
+        limitations.append(
+            "Chain agent, credential, sink, egress and workload lists show at most "
+            f"{MAX_CHAIN_LIST_ITEMS} entries or {MAX_CHAIN_LIST_CHARS} characters each in sorted "
+            "order; the *_omitted fields count the rest. Severity, runtime status and summaries "
+            "use the complete sets."
         )
 
     return SecurityGraphReport(
@@ -826,6 +877,11 @@ def _md_cell(raw: str) -> str:
     return _MD_PUNCTUATION.sub(r"\\\1", neutralize(raw))
 
 
+def _md_list(items: tuple[str, ...], omitted: int) -> str:
+    cell = ", ".join(_md_cell(item) for item in items) or "-"
+    return f"{cell} (+{omitted} more)" if omitted else cell
+
+
 def render_security_graph_mermaid(report: SecurityGraphReport) -> str:
     lines = ["flowchart LR"]
     declared: set[str] = set()
@@ -870,8 +926,8 @@ def render_security_graph_markdown(report: SecurityGraphReport) -> str:
             ]
         )
         for chain in report.chains:
-            agents = ", ".join(_md_cell(a) for a in chain.affected_agents) or "-"
-            creds = ", ".join(_md_cell(c) for c in chain.credential_names) or "-"
+            agents = _md_list(chain.affected_agents, chain.affected_agents_omitted)
+            creds = _md_list(chain.credential_names, chain.credential_names_omitted)
             lines.append(
                 f"| {_md_cell(chain.severity)} | {_md_cell(chain.trigger_id)} | "
                 f"{_md_cell(chain.subject_ref)} | {agents} | {creds} | "

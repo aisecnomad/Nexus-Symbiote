@@ -1059,3 +1059,392 @@ def test_mermaid_label_preserves_html_entities_and_blocks_comment_and_quote_brea
     assert not escaped_comment.endswith("\\")
     # Raw Mermaid structural syntax is stripped before escaping without corrupting entities.
     assert _mermaid_label("a|b[c]`d#e;f") == "a/b(c)&#x27;de,f"
+
+
+def _wide_exposure_bom(
+    credentials: int, advisories: list[dict[str, object]], fan_out: int = 100
+) -> AIBOM:
+    """One package reached by ``fan_out`` agents that each add a sink, egress and SPIFFE ID."""
+    pkg = RegistryEntryComponent(
+        bom_ref="pkg:npm/x@1.0.0",
+        name="x",
+        version="1.0.0",
+        registry_type="npm",
+        properties={"advisories": advisories},
+    )
+    server = MCPServerComponent(
+        bom_ref="mcp:server:s",
+        name="s",
+        properties={"env_vars_referenced": [f"SVC_{i:06d}_TOKEN" for i in range(credentials)]},
+    )
+    sinks = [DataSourceComponent(bom_ref=f"data:d{i:03d}", name=f"d{i}") for i in range(fan_out)]
+    agents = [
+        AgentComponent(
+            bom_ref=f"agent:a{i:03d}",
+            name=f"a{i}",
+            tool_refs=["mcp:server:s"],
+            data_refs=[f"data:d{i:03d}"],
+            properties={
+                "declared_spiffe_id": f"spiffe://corp.example/agent/a{i:03d}",
+                "declared_egress_domains": [f"h{i:03d}.example.com"],
+            },
+        )
+        for i in range(fan_out)
+    ]
+    bom = AIBOM(components=[pkg, server, *sinks, *agents])
+    bom.add_dependency(
+        DependencyEdge(
+            source_ref="mcp:server:s", target_ref="pkg:npm/x@1.0.0", relationship="registered-as"
+        )
+    )
+    return bom
+
+
+_CHAIN_LISTS = (
+    "affected_agents",
+    "credential_names",
+    "data_sinks",
+    "egress_domains",
+    "workload_identities",
+)
+
+
+def test_chain_lists_are_bounded_and_output_does_not_grow_with_reachable_sets() -> None:
+    advisories: list[dict[str, object]] = [
+        {"id": f"A-{i:03d}", "severity": "high"} for i in range(500)
+    ]
+    report = build_security_graph(_wide_exposure_bom(5000, advisories))
+    assert report.chain_count == 500
+    expected_omitted = dict.fromkeys(_CHAIN_LISTS, 100 - 64) | {"credential_names": 5000 - 64}
+    chains = report.to_dict()["chains"]
+    for chain in chains:
+        for field, omitted in expected_omitted.items():
+            assert len(chain[field]) == 64
+            assert chain[field] == sorted(chain[field])
+            assert chain[f"{field}_omitted"] == omitted
+    assert chains[0]["credential_names"][-1] == "SVC_000063_TOKEN"
+    assert chains[0]["data_sinks"][-1] == "data:d063"
+    assert any("at most 64 entries" in note for note in report.limitations)
+    assert "+36 more" in render_security_graph_markdown(report)
+    assert "+4936 more" in render_security_graph_markdown(report)
+
+    # Four times the reachable credential names add one digit to each chain's omitted count and
+    # summary count, and nothing else.
+    small = render_security_graph_json(report)
+    large = render_security_graph_json(build_security_graph(_wide_exposure_bom(20000, advisories)))
+    assert len(large) - len(small) == 2 * report.chain_count
+    assert len(small) < 6_000_000
+
+
+def test_chain_lists_at_the_bound_are_complete_and_one_more_is_counted() -> None:
+    advisory: list[dict[str, object]] = [{"id": "A-1", "severity": "high"}]
+    for size, omitted in ((64, 0), (65, 1)):
+        report = build_security_graph(_wide_exposure_bom(size, advisory, fan_out=size))
+        (chain,) = report.to_dict()["chains"]
+        for field in _CHAIN_LISTS:
+            assert len(chain[field]) == 64
+            assert chain[f"{field}_omitted"] == omitted
+        assert any("at most 64 entries" in note for note in report.limitations) is bool(omitted)
+        assert ("(+1 more)" in render_security_graph_markdown(report)) is bool(omitted)
+    sample = build_security_graph(_sample_bom())
+    assert not any("at most" in note for note in sample.limitations)
+    assert not any(
+        chain[f"{field}_omitted"] for chain in sample.to_dict()["chains"] for field in _CHAIN_LISTS
+    )
+    assert "more)" not in render_security_graph_markdown(sample)
+
+
+def test_chain_list_bound_changes_only_what_is_listed(monkeypatch) -> None:
+    from nexus_symbiote import security_graph as graph
+
+    bom = _wide_exposure_bom(
+        200,
+        [
+            {"id": "A-kev", "severity": "high", "kev": True},
+            {"id": "A-epss", "severity": "high", "epss": 0.9},
+            {"id": "A-medium", "severity": "medium"},
+        ],
+    )
+    # Only a sink beyond the listed prefix is reported as invoked.
+    trace = ExecutionEvidence(
+        invoked_refs=frozenset({"data:d099"}),
+        declared_never_loaded_refs=frozenset(),
+        unobserved_refs=frozenset(),
+        shadowed_refs=frozenset(),
+        sha256="sha256:" + "f" * 64,
+    )
+    capped = build_security_graph(bom, execution_evidence=trace)
+    assert all("data:d099" not in chain.data_sinks for chain in capped.chains)
+    assert {chain.runtime_status for chain in capped.chains} == {"reported:invoked"}
+    assert capped.severity_counts == {"critical": 2, "medium": 1}
+    assert capped.chains[0].summary == (
+        "A-kev on x; reaches 100 agent(s); 200 credential name(s); 100 data/memory sink(s); "
+        "KEV-listed"
+    )
+
+    monkeypatch.setattr(graph, "MAX_CHAIN_LIST_ITEMS", 10**6)
+    monkeypatch.setattr(graph, "MAX_CHAIN_LIST_CHARS", 10**12)
+    full = build_security_graph(bom, execution_evidence=trace)
+    assert not any("at most" in note for note in full.limitations)
+    assert [n for n in capped.limitations if "at most" not in n] == list(full.limitations)
+    assert capped.severity_counts == full.severity_counts
+    for listed, complete in zip(capped.to_dict()["chains"], full.to_dict()["chains"], strict=True):
+        for field in _CHAIN_LISTS:
+            assert listed[field] == complete[field][:64]
+            assert listed.pop(f"{field}_omitted") == len(complete.pop(field)) - 64
+            assert complete.pop(f"{field}_omitted") == 0
+            del listed[field]
+        assert listed == complete
+
+
+def test_declared_workload_values_are_validated_once_per_component(monkeypatch) -> None:
+    from nexus_symbiote import graph as graph_module
+
+    calls = 0
+    validate = graph_module._workload_value
+
+    def counting(field: str, raw: str) -> str:
+        nonlocal calls
+        calls += 1
+        return validate(field, raw)
+
+    monkeypatch.setattr(graph_module, "_workload_value", counting)
+    domains = [f"h{j:03d}.example.com" for j in range(256)]
+
+    def star(n: int) -> AIBOM:
+        servers = [
+            MCPServerComponent(
+                bom_ref=f"mcp:server:{i:03d}",
+                name=f"s{i}",
+                properties={
+                    "advisories": [{"id": f"CVE-2099-{i:05d}", "severity": "high", "kev": True}],
+                    "declared_egress_domains": domains,
+                    "declared_spiffe_id": f"spiffe://corp.example/server/{i:03d}",
+                },
+            )
+            for i in range(n)
+        ]
+        hub = AgentComponent(
+            bom_ref="agent:hub", name="hub", tool_refs=[s.bom_ref for s in servers]
+        )
+        return AIBOM(components=[*servers, hub])
+
+    reports = []
+    counts = []
+    for n in (10, 40):
+        calls = 0
+        reports.append(build_security_graph(star(n)))
+        counts.append(calls)
+    # Each component's 256 domains and one SPIFFE ID are validated once, not once per subject,
+    # so the work grows linearly with the inventory instead of with subjects x reached components.
+    assert counts == [10 * 257, 40 * 257]
+    for n, report in zip((10, 40), reports, strict=True):
+        assert report.chain_count == n
+        for chain in report.chains:
+            assert chain.affected_agents == ("agent:hub",)
+            assert chain.egress_domains == tuple(domains[:64])
+            assert chain.egress_domains_omitted == 256 - 64
+            assert len(chain.workload_identities) + chain.workload_identities_omitted == n
+
+
+def _long(prefix: str, index: int, size: int, fill: str = "x") -> str:
+    head = f"{prefix}{index:03d}-"
+    return head + fill * (size - len(head))
+
+
+def test_chain_lists_bound_characters_as_well_as_entries() -> None:
+    from nexus_symbiote import security_graph as graph
+
+    # Every entry is within its own field limit, yet 64 of them would put about 2 MB in each
+    # chain, repeated for every trigger on the subject.
+    sinks = [
+        DataSourceComponent(bom_ref=_long("data:", i, 16_384), name=f"d{i}") for i in range(64)
+    ]
+    agents = [
+        AgentComponent(
+            bom_ref=_long("agent:", i, 16_384),
+            name=f"a{i}",
+            tool_refs=["mcp:server:s"],
+            data_refs=[sinks[i].bom_ref],
+            properties={
+                "declared_spiffe_id": "spiffe://corp.example/" + _long("agent", i, 2_000),
+                "declared_egress_domains": [
+                    f"h{i:03d}{'a' * 59}.{'b' * 63}.{'c' * 63}.{'d' * 57}.com"
+                ],
+            },
+        )
+        for i in range(64)
+    ]
+    server = MCPServerComponent(
+        bom_ref="mcp:server:s",
+        name="s",
+        properties={"env_vars_referenced": [f"SVC_{i:03d}_{'X' * 114}_TOKEN" for i in range(64)]},
+    )
+    pkg = RegistryEntryComponent(
+        bom_ref="pkg:npm/x@1.0.0",
+        name="x",
+        version="1.0.0",
+        registry_type="npm",
+        properties={"advisories": [{"id": f"A-{i}", "severity": "high"} for i in range(8)]},
+    )
+    bom = AIBOM(components=[pkg, server, *sinks, *agents])
+    bom.add_dependency(
+        DependencyEdge(
+            source_ref="mcp:server:s", target_ref="pkg:npm/x@1.0.0", relationship="registered-as"
+        )
+    )
+    full = {
+        "affected_agents": sorted(agent.bom_ref for agent in agents),
+        "credential_names": sorted(server.properties["env_vars_referenced"]),
+        "data_sinks": sorted(sink.bom_ref for sink in sinks),
+        "egress_domains": sorted(a.properties["declared_egress_domains"][0] for a in agents),
+        "workload_identities": sorted(a.properties["declared_spiffe_id"] for a in agents),
+    }
+    # 4,096 characters hold no 16,384-character reference, 32 credential names of 128
+    # characters, 16 host names of 253 and two SPIFFE IDs of 2,022.
+    listed = {
+        "affected_agents": 0,
+        "credential_names": 32,
+        "data_sinks": 0,
+        "egress_domains": 16,
+        "workload_identities": 2,
+    }
+    report = build_security_graph(bom)
+    assert report.chain_count == 8
+    assert report.severity_counts == {"high": 8}
+    for chain in report.to_dict()["chains"]:
+        for field, count in listed.items():
+            assert chain[field] == full[field][:count]
+            assert sum(map(len, chain[field])) <= graph.MAX_CHAIN_LIST_CHARS
+            assert len(chain[field]) + chain[f"{field}_omitted"] == len(full[field]) == 64
+        assert chain["summary"] == (
+            f"{chain['trigger_id']} on x; reaches 64 agent(s); 64 credential name(s); "
+            "64 data/memory sink(s)"
+        )
+    assert any("4096 characters" in note for note in report.limitations)
+    assert "| - (+64 more) |" in render_security_graph_markdown(report)
+
+
+def test_subject_text_and_path_evidence_are_clipped_in_every_chain() -> None:
+    from nexus_symbiote.core.models import ClaimEvidence
+
+    def bom(size: int) -> AIBOM:
+        pkg = RegistryEntryComponent(
+            bom_ref="pkg:npm/x@1.0.0",
+            name="n" * size,
+            version="1.0.0",
+            registry_type="npm",
+            source_path="p/" * size,
+            properties={"advisories": [{"id": f"A-{i}", "severity": "high"} for i in range(50)]},
+        )
+        server = MCPServerComponent(bom_ref="mcp:server:s", name="s", source_path="s/" * size)
+        agent = AgentComponent(
+            bom_ref="agent:a",
+            name="a",
+            tool_refs=["mcp:server:s"],
+            claims={
+                "tool_refs": ClaimEvidence(
+                    method="relationship-evidence", scope="repository", locator="l" * size
+                )
+            },
+        )
+        inventory = AIBOM(components=[pkg, server, agent])
+        inventory.add_dependency(
+            DependencyEdge(
+                source_ref="mcp:server:s",
+                target_ref="pkg:npm/x@1.0.0",
+                relationship="registered-as",
+                conditions="c" * size,
+            )
+        )
+        return inventory
+
+    report = build_security_graph(bom(100_000))
+    assert report.chain_count == 50
+    for chain in report.chains:
+        assert chain.summary.startswith(f"{chain.trigger_id} on {'n' * 199}…; reaches 1 agent(s)")
+        assert len(chain.hops) == 3
+        texts = [
+            text
+            for hop in chain.hops
+            for text in (hop.source_locator, hop.target_locator, hop.conditions)
+            if text
+        ]
+        assert len(texts) == 6
+        assert all(len(text) == 200 and text.endswith("…") for text in texts)
+    # Text from the subject and its path no longer repeats in full in every chain, so a
+    # hundred times more of it leaves the report unchanged.
+    assert render_security_graph_json(report) == render_security_graph_json(
+        build_security_graph(bom(1_000))
+    )
+    small = build_security_graph(bom(100))
+    first = small.chains[0]
+    assert first.summary.startswith(f"{first.trigger_id} on {'n' * 100}; reaches 1 agent(s)")
+    assert {hop.conditions for hop in first.hops} >= {"c" * 100}
+
+
+def test_report_chain_output_is_bounded_whatever_each_chain_repeats(monkeypatch) -> None:
+    from nexus_symbiote import security_graph as graph
+
+    def subject(fill: str, count: int) -> AIBOM:
+        pkg = RegistryEntryComponent(
+            bom_ref=_long("pkg:", 0, 16_384, fill),
+            name="x",
+            version="1.0.0",
+            registry_type="npm",
+            properties={
+                "advisories": [
+                    {"id": f"A-{i:03d}", "severity": "high", "kev": i == 59, "epss": i / 1000}
+                    for i in range(count)
+                ]
+            },
+        )
+        return AIBOM(components=[pkg])
+
+    # Every chain repeats its subject's reference twice: a 16,384-character reference that
+    # JSON writes as 12 characters each would otherwise reach about 393 KB per chain.
+    bom = subject("\U0001f600", 60)
+    report = build_security_graph(bom)
+    budget = 16 * 1024 * 1024
+    chain_chars = sum(len(json.dumps(chain.to_dict(), indent=2)) for chain in report.chains)
+    assert chain_chars <= budget
+    assert len(render_security_graph_json(report)) < budget + 100_000
+    assert 0 < report.chain_count < 60
+    assert report.chains_omitted == 60 - report.chain_count
+    assert report.kev_chain_count == 1
+    assert any(
+        f"{report.chains_omitted} lower-priority chain(s) omitted" in note
+        and "16777216 characters" in note
+        for note in report.limitations
+    )
+    # HTML writes each "&" as five characters, and the HTML and Markdown views stay bounded.
+    escaped = build_security_graph(subject("&", 250))
+    assert 0 < escaped.chain_count < 250
+    for render in (render_security_graph_html, render_security_graph_markdown):
+        assert len(render(escaped).encode()) < budget + 100_000
+
+    # The bound drops the lowest-priority chains and keeps the order of the rest.
+    assert budget == graph.MAX_REPORT_CHAIN_CHARS
+    monkeypatch.setattr(graph, "MAX_REPORT_CHAIN_CHARS", 10**12)
+    unbounded = build_security_graph(bom)
+    assert unbounded.chain_count == 60
+    assert report.chains == unbounded.chains[: report.chain_count]
+    assert report.chains[0].kev
+
+    # The highest-priority chain is always listed, so a report with chains never lists none.
+    monkeypatch.setattr(graph, "MAX_REPORT_CHAIN_CHARS", 1)
+    single = build_security_graph(bom)
+    assert single.chains == unbounded.chains[:1]
+    assert single.chains_omitted == 59
+    assert single.kev_chain_count == 1
+
+
+def test_output_bounds_leave_ordinary_reports_unchanged(monkeypatch) -> None:
+    from nexus_symbiote import security_graph as graph
+
+    boms = (_sample_bom(), _wide_exposure_bom(64, [{"id": "A-1", "severity": "high"}], 64))
+    bounded = [render_security_graph_json(build_security_graph(bom)) for bom in boms]
+    monkeypatch.setattr(graph, "MAX_CHAIN_LIST_CHARS", 10**12)
+    monkeypatch.setattr(graph, "MAX_REPORT_CHAIN_CHARS", 10**12)
+    assert bounded == [render_security_graph_json(build_security_graph(bom)) for bom in boms]
+    assert not any("characters" in note for note in build_security_graph(boms[0]).limitations)

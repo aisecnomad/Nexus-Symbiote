@@ -1006,13 +1006,20 @@ The report ranks KEV first, followed by severity, EPSS and chain ID. An explicit
 transitively. When several primary IDs refer to the same advisory, the report prefers
 a primary CVE ID, then lexical order. The chain retains the strongest severity,
 any KEV listing and the highest EPSS score across all linked records.
-`chains_omitted` counts additional known chains beyond the output limit.
-`traversal_complete` is false when the walk or displayed evidence path reaches
-a limit. In that case, reachable agents, sinks, evidence paths and derived severity
-may be incomplete. The KEV count still includes every eligible KEV advisory.
-Correlation examines up to eight hops per direction, 4,096 edges per subject and
-100,000 edges across the report. Reported runtime status includes intermediate
-components on the displayed path.
+`chains_omitted` counts additional known chains beyond the output limit:
+`--max-chains`, or 16 MiB of chain JSON measured with HTML escaping, which bounds the
+Markdown and HTML views as well. Past it the lowest-priority chains are left out; the
+first chain is always kept. `traversal_complete` is false when the walk or displayed
+evidence path reaches a limit. In that case, reachable agents, sinks, evidence paths
+and derived severity may be incomplete. The KEV count still includes every eligible
+KEV advisory. Correlation examines up to eight hops per direction, 4,096 edges per
+subject and 100,000 edges across the report. Reported runtime status includes
+intermediate components on the displayed path. Each chain lists at most 64 entries
+or 4,096 characters of affected agents, credential names, data sinks, egress domains
+and workload identities each, in sorted order; the matching `*_omitted` field, such
+as `credential_names_omitted`, counts the rest. Severity, runtime status and summary
+counts use the complete sets. Subject names in summaries, locators and edge
+conditions longer than 200 characters are shortened to 199 characters and `…`.
 
 ### `scan`
 
