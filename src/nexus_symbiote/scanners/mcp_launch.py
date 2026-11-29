@@ -97,6 +97,30 @@ _WRAPPER_NOARG_FLAGS = _set(
     " --reset-timestamp --set-home --watch --hot --bun --smol --silent --if-present"
 )
 _WRAPPER_BUNDLED_PREFIXES = ("-n", "-i", "-o", "-e", "-k", "-s", "-u", "-g", "-c", "-p")
+# Options of a command wrapper that take the next word as their value (each tool's manual).
+# Any other option that is not a known flag is ambiguous: the word after it is read both as
+# its value and as the wrapped program, so `caffeinate -i node --inspect` or `arch -x86_64
+# node --inspect` cannot hide an open inspector behind a flag the grammar does not list.
+_WRAPPER_VALUE_OPTIONS: dict[str, frozenset[str]] = {
+    "nice": _set("-n --adjustment"),
+    "timeout": _set("-s --signal -k --kill-after"),
+    "gtimeout": _set("-s --signal -k --kill-after"),
+    "sudo": _set(
+        "-u --user -g --group -h --host -p --prompt -C --close-from -D --chdir -r --role"
+        " -t --type -T --command-timeout -U --other-user -R --chroot"
+    ),
+    "doas": _set("-u -C"),
+    "stdbuf": _set("-i --input -o --output -e --error"),
+    "gstdbuf": _set("-i --input -o --output -e --error"),
+    "ionice": _set("-c --class -n --classdata -p --pid -P --pgid -u --uid"),
+    "chrt": _set("-T --sched-runtime -P --sched-period -D --sched-deadline"),
+    "time": _set("-f --format -o --output"),
+    "flock": _set("-w --wait --timeout -E --conflict-exit-code"),
+    "caffeinate": _set("-t -w"),
+    "arch": _set("-arch -d -e"),
+    "runuser": _set("-u --user -g --group -G --supp-group -s --shell -w --whitelist-environment"),
+    "dotenv": _set("-e -c -v -p"),
+}
 # Node options that take a value as the next word (node --help); the value is never the script.
 _NODE_VALUES = _NODE_PRELOAD | _set(
     "--allow-fs-read --allow-fs-write --build-snapshot-config -C --conditions --cpu-prof-dir"
@@ -1627,6 +1651,7 @@ def _scan_words(
     walks: _Walks = {}
     accept_runtime = launch is not None
     after_option = False
+    ambiguous_option = False
     skip_operands = 1 if wrapper == "flock" else 0
     for index in range(min(stop, len(words))):
         raw_word = words[index]
@@ -1636,13 +1661,15 @@ def _scan_words(
             after_option = False
             continue
         if word.startswith("-"):
-            has_inline_val = (
+            takes_value = word in _WRAPPER_VALUE_OPTIONS.get(wrapper or "", ())
+            has_inline_val = not takes_value and (
                 "=" in word
                 or word[1:].isdigit()
                 or word in _WRAPPER_NOARG_FLAGS
                 or (len(word) > 2 and word[:2] in _WRAPPER_BUNDLED_PREFIXES)
             )
             after_option = not has_inline_val
+            ambiguous_option = after_option and not takes_value
             _, equals, word = word.partition("=")
             if not equals:
                 continue
@@ -1652,9 +1679,8 @@ def _scan_words(
             launch
             if (
                 accept_runtime
-                and not after_option
-                and skip_operands == 0
                 and not raw_word.startswith("-")
+                and (ambiguous_option if after_option else skip_operands == 0)
             )
             else None
         )
@@ -1702,6 +1728,9 @@ def _scan_words(
                 wrapper = norm_word
                 if norm_word == "flock":
                     skip_operands = 1
+            elif wrapper == "direnv" and word == "exec":
+                # `direnv exec DIR program ...`: the directory is not the program.
+                skip_operands = 1
             elif word not in _WRAPPER_PREFIX_WORDS and _WRAPPER_DURATION.fullmatch(word) is None:
                 # Once the wrapped program or script begins, trailing arguments belong to it.
                 accept_runtime = False

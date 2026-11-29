@@ -419,3 +419,52 @@ def test_mcp_scanner_reports_effective_node_tls_bypass_and_honors_overrides(
             r.category == "launch_context" and "disabled TLS certificate verification" in r.detail
             for r in by_name[name].risks
         ), name
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("arch", ["-x86_64", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("caffeinate", ["-i", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("setsid", ["-f", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("time", ["-p", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("ionice", ["-t", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("unbuffer", ["-p", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("sudo", ["-i", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("setpriv", ["--reuid=1000", "--init-groups", "node", "--inspect", "./server.js"]),
+        ("direnv", ["exec", "/srv/app", "node", "--inspect", "./server.js"]),
+        ("flock", ["-c", "node --inspect ./server.js", "./locks/app.lock"]),
+        ("runuser", ["-u", "app", "-c", "node --inspect ./server.js"]),
+    ],
+)
+def test_a_wrapper_flag_outside_the_option_grammar_does_not_hide_the_wrapped_node(
+    command: str, args: list[str]
+) -> None:
+    # A flag the wrapper grammar does not list may or may not take a value, so the word after
+    # it is read as the wrapped program too: reading it only as a value failed open.
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert launch.context.get("debugger_enabled") == 1, (command, args)
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("sudo", ["-u", "node", "python", "server.py", "--inspect"]),
+        ("sudo", ["-u", "node", "./server.sh", "--inspect"]),
+        ("runuser", ["-u", "node", "--", "python3", "server.py"]),
+        ("caffeinate", ["-t", "3600", "python", "server.py", "node", "--inspect"]),
+        ("flock", ["-x", "node.lock", "python", "server.py", "--inspect"]),
+    ],
+)
+def test_a_wrapper_option_value_named_node_is_not_read_as_a_node_runtime(
+    command: str, args: list[str]
+) -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert "debugger_enabled" not in launch.context, (command, args)
+    assert launch.embedded_node_runtime is False, (command, args)
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
