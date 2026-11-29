@@ -45,12 +45,9 @@ _NOT_A_MODEL = frozenset(
         "your-model",
     }
 )  # fmt: skip
+MODEL_FILES = (*MODEL_EXTENSIONS, *NAMED_MODEL_FILES)
 # A model argument that ends like this names a file, which the model collector reads.
-_FILE_SUFFIXES = (
-    *MODEL_EXTENSIONS,
-    *NAMED_MODEL_FILES,
-    *[".json", ".md", ".py", ".toml", ".txt", ".yaml", ".yml"],
-)
+_FILE_SUFFIXES = (*MODEL_FILES, ".json", ".md", ".py", ".toml", ".txt", ".yaml", ".yml")
 _EMBEDDING = re.compile(
     r"(?i)(?:embed|bge-|e5-|gte-|minilm|mpnet|gecko|arctic-embed|voyage-|jina-|rerank)"
 )
@@ -185,6 +182,8 @@ class Declarations:
         self._lines: set[tuple[tuple[str, str | None], int]] = set()
         # Where each file first reads a variable that alone sets a model, with no value.
         self.unresolved_environment: dict[tuple[str, str], int] = {}
+        # Directories holding weights: a name of one is a path, unless the model may run its code.
+        self.local: set[str] = set()
 
     def gap(self, path: str, line: int, reason: str) -> None:
         text = f"{path}:{line}: {reason}"
@@ -276,6 +275,8 @@ class Declarations:
         built: list[AnyComponent] = []
         for name, provider in sorted(self._models, key=lambda key: (key[0], key[1] or "")):
             model = self._models[(name, provider)]
+            if not model.remote_code and name.rstrip("/") in self.local:
+                continue
             listed = [f"{path}:{line}" for path, line in sorted(model.locations)]
             first = min(model.locations)
             method = sorted(model.methods)[0]

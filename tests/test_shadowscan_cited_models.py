@@ -1208,11 +1208,11 @@ def test_a_cited_model_does_not_raise_assurance(tmp_path):
     assert model.assurance_level is AssuranceLevel.DECLARED
     assert all(claim.assurance is AssuranceLevel.DECLARED for claim in model.claims.values())
     assert assurance_problems(bom, "observed") == [
-        "minimum observed assurance not attained (2 declared components)"
+        "minimum observed assurance not attained (3 declared components)"
     ]
     kept = [c for c in bom.components if c is not model]
     assert assurance_problems(bom.model_copy(update={"components": kept}), "observed") == [
-        "minimum observed assurance not attained (1 declared component)"
+        "minimum observed assurance not attained (2 declared components)"
     ]
 
 
