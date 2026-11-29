@@ -270,16 +270,17 @@ def _cut_off_token(visible: str) -> bool:
     return False
 
 
-def _continues_after_cut(parts: list[str], next_line: str) -> bool:
-    """Check whether a bounded preview can extend a candidate from this window."""
-    if len(next_line) > _CANDIDATE_CHARS:
-        # Clipping can hide a word boundary or assignment terminator.
-        return True
-    preview, offsets = _normalized_window([*parts, next_line])
-    boundary = offsets[-1]
-    following = preview[boundary:].lstrip()
-    if not following:
-        # A blank preview cannot rule out a later continuation.
+def _continues_after_cut(parts: list[str], following: list[str], *, clipped: bool) -> bool:
+    """Whether a token starts in this window and ends in the text that follows it.
+
+    ``following`` is the rest of the same continued span, far enough to hold any
+    candidate that starts in the window. A candidate that merely runs on past the cut
+    without completing is ordinary text, such as a package name in a continued list.
+    """
+    preview, offsets = _normalized_window(["\n".join(parts), "\n".join(following)])
+    boundary = offsets[0]
+    if clipped and len(preview) - boundary <= _CANDIDATE_CHARS:
+        # Hidden characters used up the preview, so a candidate could outrun it.
         return True
 
     # A direct match across an explicit join can have a body longer than the
@@ -288,7 +289,7 @@ def _continues_after_cut(parts: list[str], next_line: str) -> bool:
     while start and (preview[start - 1].isalnum() or preview[start - 1] in "_.=-"):
         start -= 1
     suffix_boundary = boundary - start
-    if any(
+    if suffix_boundary and any(
         match.start() < suffix_boundary < match.end() for match in _direct_matches(preview[start:])
     ):
         return True
@@ -296,19 +297,41 @@ def _continues_after_cut(parts: list[str], next_line: str) -> bool:
     for prefix in _SPLIT_PREFIX.finditer(preview, max(0, boundary - _CANDIDATE_CHARS)):
         if prefix.start() >= boundary:
             break
-        _, end = _split_candidate(preview, prefix)
-        if end > boundary:
+        candidate, end = _split_candidate(preview, prefix)
+        if end > boundary and _complete_candidate(candidate):
             return True
-        if end == prefix.end() and not preview[end:boundary].strip():
-            # A bare prefix can be uncertain at the limit. Ordinary alphabetic
-            # prose cannot complete it, but a token-like body can.
-            word = _TOKEN_WORD.match(preview, len(preview) - len(following))
-            if word is not None and (
-                not _alphabetic_word(word.group())
-                or _ends_assigned_value(preview, prefix.start(), word.end())
-            ):
-                return True
     return False
+
+
+def _following(
+    lines: list[str], original: list[str], joins: dict[int, tuple[int, int]], first: int, last: int
+) -> tuple[list[str], bool]:
+    """The lines that continue the span ``first``..``last``, and whether they were clipped.
+
+    Twice the candidate length is read, so that characters normalization removes still
+    leave a whole candidate and the character that ends it.
+    """
+    budget = 2 * _CANDIDATE_CHARS + 2
+    taken: list[str] = []
+    quotes_open = _quotes_open("\n".join(original[first : last + 1]))
+    cursor = last + 1
+    while cursor < len(lines):
+        line = lines[cursor]
+        if len(line) >= budget:
+            taken.append(line[:budget])
+            return taken, True
+        taken.append(line)
+        budget -= len(line) + 1
+        quotes_open ^= _quotes_open(original[cursor])
+        continues = (
+            cursor + 1 in joins or original[cursor].rstrip().endswith(("\\", "+")) or quotes_open
+        )
+        if not continues:
+            return taken, False
+        if budget <= 0:
+            return taken, True
+        cursor += 1
+    return taken, False
 
 
 _PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[ru]?)(?P<quote>"{3}|'{3}|"|')""")
@@ -379,14 +402,10 @@ def _literal_windows(
             window_chars += next_chars
             parts.append(lines[index])
         normalized, boundaries = _normalized_window(parts)
-        incomplete = (
-            continuation is not None
-            and (index + 1 in joins or _cut_off_token(normalized))
-            and (
-                len(original[index + 1]) > _CANDIDATE_CHARS
-                or _continues_after_cut(parts, continuation)
-            )
-        )
+        incomplete = False
+        if continuation is not None and _cut_off_token(normalized):
+            following, clipped = _following(lines, original, joins, start - 1, index)
+            incomplete = _continues_after_cut(parts, following, clipped=clipped)
         yield start, normalized, boundaries, incomplete
         index += 1
 
