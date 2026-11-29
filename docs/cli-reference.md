@@ -446,6 +446,7 @@ nexus-symbiote baseline [OPTIONS] [PROJECT_PATH]
 | `--no-project-policy` | Ignore the checkout policy without opening it. |
 | `--accept-project-policy` | Accept reviewed checkout relaxations within the operator policy. Tightening settings apply automatically, including in mixed files. |
 | `--signature-policy` `FILE` | Explicit operator signer policy JSON, kept outside the project, as for scan; also verifies any merged ShadowScan discovery report. |
+| `--credential-allowlist` `FILE` | Operator's [credential allowlist](credential-allowlist.md#an-operators-list) YAML outside the scanned checkout, as for `scan`. It applies before the built-in gate, and each entry's use is recorded in the baseline's `policy_weakened`. The checkout's own list is never applied here. |
 | `--fail-on-unsigned-discovery` | Exit with status 1 when the snapshot merges unverified ShadowScan discovery evidence. |
 | `--allow-unsigned-discovery` | Accept unverified ShadowScan discovery evidence explicitly (still warns); required in CI when no `--signature-policy` verifies the report. |
 
