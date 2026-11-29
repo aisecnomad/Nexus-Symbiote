@@ -626,6 +626,56 @@ def test_hidden_characters_cannot_exhaust_the_preview_after_a_cut(tmp_path: Path
     assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
 
 
+def _split_by_empty_joins(token: str, count: int) -> dict[str, list[str]]:
+    """The same token split after ``gh`` at the cut, then ``count`` empty joins, per syntax."""
+    return {
+        "settings.py": [
+            "KEY = (",
+            *[f'    "part {number} "' for number in range(7)],
+            '    "gh"',
+            *['    ""'] * count,
+            f'    "{token[2:]}"',
+            ")",
+        ],
+        "settings.js": [
+            "const key =",
+            *[f'  "part {number} " +' for number in range(7)],
+            '  "gh" +',
+            *['  "" +'] * count,
+            f'  "{token[2:]}";',
+        ],
+        "guide.sh": _cut_guide("gh\\", *["\\"] * count, token[2:] + '"'),
+    }
+
+
+@pytest.mark.parametrize("count", [1, 260, 600])
+@pytest.mark.parametrize("name", ["settings.py", "settings.js", "guide.sh"])
+def test_empty_joins_after_the_cut_cannot_hide_a_split_token(
+    tmp_path: Path, name: str, count: int
+) -> None:
+    # Empty literals are visible text before the join patterns remove them, so enough of
+    # them used to spend the whole look-ahead and leave nothing to rule the token out.
+    token = "ghp_" + ("A1b2" * 9)
+    lines = _split_by_empty_joins(token, count)[name]
+    failures, risks = _failures_and_risks(tmp_path, name, lines)
+    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+    assert token[2:] not in failures[0]
+
+
+@pytest.mark.parametrize("split", [8, 14])
+def test_a_space_before_the_closing_quote_at_the_cut_is_still_incomplete(
+    tmp_path: Path, split: int
+) -> None:
+    token = "sk-proj-" + ("A1b2" * 12)
+    head, tail = f'  "{token[:split]} " +', f'  "{token[split:]}";'
+    parts = [f'  "part {number} " +' for number in range(7)]
+    # Inside one window the matcher joins the space into the token body ...
+    assert _failures_and_risks(tmp_path, "inside.js", ["const key =", head, tail]) == ([], 1)
+    # ... so at the cut the same spelling cannot pass without a finding or a failure.
+    failures, risks = _failures_and_risks(tmp_path, "cut.js", ["const key =", *parts, head, tail])
+    assert risks == 0 and len(failures) == 1 and "bounded source window" in failures[0]
+
+
 def test_explanatory_words_after_a_short_label_are_not_credentials(tmp_path: Path) -> None:
     (tmp_path / "guide.md").write_text(
         "The label ghp_a identifies a short example in the glossary for developers.\n"

@@ -251,7 +251,9 @@ def _cut_off_token(visible: str) -> bool:
     if explicit_join:
         text = text[:-1].rstrip()
         if text.endswith(("'", '"')):
-            text = text[:-1]
+            # A space before the closing quote is inside the literal. The matcher joins
+            # it into a token body, as it does a space before a bare backslash.
+            text = text[:-1].rstrip(" \t")
         # Direct matches have no 256-character recovery limit. An explicit join
         # could change an already valid spelling and hence its keyed evidence.
         start = len(text)
@@ -325,14 +327,15 @@ def _continues_after_cut(parts: list[str], following: list[str], *, clipped: boo
 
 def _following(
     lines: list[str], original: list[str], joins: dict[int, tuple[int, int]], first: int, last: int
-) -> tuple[list[str], bool, bool]:
+) -> tuple[list[str], bool]:
     """The text that continues the span ``first``..``last``, ready for the join patterns.
 
-    Returns the lines, whether they were clipped, and whether the raw allowance ran out
-    before a whole candidate was read. Hidden characters and runs of padding are not
-    token text: charged in full, enough of either before the next literal would hide the
-    second half of a split token. Twice the candidate length is kept, so that what the
-    join patterns remove still leaves a candidate and the character that ends it.
+    Returns the lines and whether the span went on past them. Hidden characters and runs
+    of padding are not token text: charged in full, enough of either before the next
+    literal would hide the second half of a split token. Twice the candidate length is
+    kept, so that what the join patterns remove still leaves a candidate and the
+    character that ends it; a clipped span that the patterns shrink below one candidate
+    is incomplete.
     """
     budget = 2 * _CANDIDATE_CHARS + 2
     allowance = 8 * budget
@@ -345,21 +348,21 @@ def _following(
         line = _SPACE_RUN.sub(" ", _visible(raw))
         if len(line) >= budget:
             taken.append(line[:budget])
-            return taken, True, False
+            return taken, True
         taken.append(line)
         budget -= len(line) + 1
         if len(raw) < len(lines[cursor]) or allowance <= 0:
-            return taken, True, True
+            return taken, True
         quotes_open ^= _quotes_open(original[cursor])
         continues = (
             cursor + 1 in joins or original[cursor].rstrip().endswith(("\\", "+")) or quotes_open
         )
         if not continues:
-            return taken, False, False
+            return taken, False
         if budget <= 0:
-            return taken, True, False
+            return taken, True
         cursor += 1
-    return taken, False, False
+    return taken, False
 
 
 _PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[ru]?)(?P<quote>"{3}|'{3}|"|')""")
@@ -439,10 +442,8 @@ def _literal_windows(
                 index + 1 in joins or original[index].rstrip().endswith(("\\", "+"))
             ) and _token_text_at_join(normalized)
             if prefix_at_cut or glued:
-                following, clipped, starved = _following(lines, original, joins, start - 1, index)
-                incomplete = _continues_after_cut(
-                    parts, following, clipped=starved or (clipped and prefix_at_cut)
-                )
+                following, clipped = _following(lines, original, joins, start - 1, index)
+                incomplete = _continues_after_cut(parts, following, clipped=clipped)
         yield start, normalized, boundaries, incomplete
         index += 1
 
