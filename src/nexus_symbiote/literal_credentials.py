@@ -102,8 +102,11 @@ _TOKEN_WORD = re.compile(r"[\w-]++(?:[.=][\w-]++)*+=*+")
 # NAME:, NAME :=, NAME ?=, NAME += or NAME =>, the name quoted or not ("KEY": <value>); or
 # a Dockerfile's legacy "ENV NAME <value>", indented or not.
 _REVERSED_ASSIGNMENT = re.compile(
-    r"(?:\s+(?i:reraeb|nekot))?\s*(?:=[:?+]?|>=|:)\s*[\"']?([A-Za-z_0-9.-]+)"
-    r"|[ \t]+([A-Za-z_0-9.-]+)[ \t]+(?i:vne)[ \t]*(?![^\n])"
+    # The schemes utils/secrets.py reads after an Authorization header, JWT and OAuth.
+    r"(?:\s+(?i:reraeb|nekot|cisab|tob|yekipa|yek-ipa|swss|knulps|yekeineg|tsegid|twj"
+    r"|htuao|yek))?\s*(?:=[:?+]?|>=|:)\s*[\"']?([A-Za-z_0-9.-]+)"
+    # An indented or ONBUILD instruction is still one.
+    r"|[ \t]+([A-Za-z_0-9.-]+)[ \t]+(?i:vne)(?:[ \t]+(?i:dliubno))?[ \t]*(?![^\n])"
 )
 # The id of an access key (AWS_ACCESS_KEY_ID, AccessKeyId, aws-access-key-id).
 _ACCESS_KEY = re.compile(r"access[_-]?key\Z", re.IGNORECASE)
@@ -160,7 +163,7 @@ def _direct_matches(visible: str) -> Iterator[re.Match[str]]:
 
 
 def _assigned_to_credential(
-    visible: str, start: int, *, docker: bool = False, quoted: bool = False
+    visible: str, start: int, *, docker: bool = False, quoted: bool = False, closing: bool = False
 ) -> bool:
     """Whether the text before ``start`` assigns it to a credential name (``KEY =``, ``KEY:``)."""
     # The separator and the name each consume a single run, even when the preceding
@@ -180,12 +183,22 @@ def _assigned_to_credential(
         return False
     name = (assignment[1] or assignment[2])[::-1]
     if name[0].isdigit():
-        return False
+        # A dotted or hyphenated name can start with a digit (1password-token); its last
+        # word still names it. A number (10:30, 10.0.0.1:) does not.
+        name = name.replace("-", ".").rpartition(".")[2]
+        if not name or name[0].isdigit():
+            return False
     if credential_name(name):
         return True
-    # An access key id holds a vendor shape too; another *_id (region_key_id) does not.
+    if name[-2:].lower() != "id":
+        return False
+    # The id of a credential (AWS_KEY_ID, KeyId) holds a vendor shape too. Only an access
+    # key id closes a quoted value with an alphabetic word: region_key_id = "ASIA 2021
+    # 2022 2023 YEAR" is a table row.
     stem = name[:-2].rstrip("_-")
-    return name[-2:].lower() == "id" and _ACCESS_KEY.search(stem) is not None
+    if closing:
+        return _ACCESS_KEY.search(stem) is not None
+    return credential_name(stem)
 
 
 def _ends_assigned_value(visible: str, start: int, end: int, *, docker: bool = False) -> bool:
@@ -198,7 +211,7 @@ def _ends_assigned_value(visible: str, start: int, end: int, *, docker: bool = F
     opening = start - 1
     while opening and visible[opening - 1] == visible[end]:
         opening -= 1
-    return _assigned_to_credential(visible, opening, docker=docker, quoted=True)
+    return _assigned_to_credential(visible, opening, docker=docker, quoted=True, closing=True)
 
 
 def _opens_value(text: str, index: int) -> bool:
@@ -206,6 +219,9 @@ def _opens_value(text: str, index: int) -> bool:
     one-letter option that does (``f"``, ``-H"``): a quote inside a word (``don't``,
     ``5"``) is text."""
     if index == 0 or text[index - 1].isspace() or text[index - 1] in "=:([{,":
+        return True
+    # A hash rocket maps a key to the value after it (token=>"...").
+    if text[max(0, index - 2) : index] == "=>":
         return True
     return _GLUED_OPENER.search(text, max(0, index - 3), index) is not None
 
@@ -350,6 +366,10 @@ def _spans(
         ):
             continue
         candidate, end = _split_candidate(visible, prefix, docker=docker)
+        # Words of digits after ASIA or AKIA are a table row (ASIA 2021 2022 2023 2024). A
+        # key id is base32 (A-Z, 2-7), so its body is all digits about once in 10**12.
+        if candidate[:4] in ("AKIA", "ASIA") and _spelling(candidate[4:]).isdigit():
+            continue
         if _complete_candidate(candidate):
             yield prefix.start(), end, _spelling(candidate)
 
@@ -422,6 +442,8 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
     while last > 0 and line[last - 1] == '"':
         last -= 1
     if last == 0 or line[last - 1].isspace() or line[last - 1] in "=:([{,":
+        return True
+    if line[max(0, last - 2) : last] == "=>":
         return True
     # After a string prefix only a triple quote, or a raw string (r", R"() that ends the
     # line, spans lines, as in Python, Rust and C++; a one-letter option may.

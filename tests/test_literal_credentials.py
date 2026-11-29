@@ -1588,3 +1588,37 @@ def test_a_token_wrapped_once_inside_a_triple_quoted_value_is_still_recovered(
 ) -> None:
     lines = ["MANIFEST = '''", "env:", f"  value: {_GHP[:20]}", f"    {_GHP[20:]}", "'''"]
     assert _finding_lines(tmp_path, "app.py", lines) == [3]
+
+
+_AKIA_ONE_SPLIT = "AKIA2Q7X9KZ3 M5T8R1WL"
+
+
+@pytest.mark.parametrize(
+    ("name", "lines", "line"),
+    [
+        # The id of any credential names an unquoted value; only an access key id closes a
+        # quoted one with an alphabetic word.
+        ("deploy.sh", [f"export AWS_KEY_ID={_AKIA_ONE_SPLIT}"], 1),
+        ("README.md", ["```yaml", f"aws_key_id: {_AKIA_ONE_SPLIT}", "```"], 2),
+        ("README.md", ["```yaml", f"keyId: {_AKIA_ONE_SPLIT}", "```"], 2),
+        # A digit-led name is named by its last word.
+        ("README.md", ["```yaml", f"1password-token: {_SPLIT}", "```"], 2),
+        # Other Authorization schemes, a tight hash rocket, and ONBUILD ENV.
+        ("README.md", ["```http", f"Authorization: JWT {_SPLIT}", "```"], 2),
+        ("README.md", ["```http", f"Authorization: Basic {_SPLIT}", "```"], 2),
+        ("README.md", ["```ruby", f'cfg = {{"token"=>"{_SPLIT}"}}', "```"], 2),
+        ("Dockerfile", ["FROM python:3.12", f"ONBUILD ENV GITHUB_TOKEN {_SPLIT}"], 2),
+    ],
+)
+def test_credential_ids_digit_led_names_schemes_and_hash_rockets(
+    tmp_path: Path, name: str, lines: list[str], line: int
+) -> None:
+    assert _finding_lines(tmp_path, name, lines) == [line]
+
+
+@pytest.mark.parametrize(
+    "line", ["KEY_ID: ASIA 2021 2022 2023 2024", 'token = "AKIA 1180 1320 1490 1655"']
+)
+def test_digits_after_an_aws_prefix_are_a_table_row_not_a_key(tmp_path: Path, line: str) -> None:
+    # A key id is base32 (A-Z, 2-7): a body of only digits is a row of numbers.
+    assert _finding_lines(tmp_path, "notes.md", [line]) == []
