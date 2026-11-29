@@ -29,8 +29,10 @@ from nexus_symbiote.core.models import (
 from nexus_symbiote.generators.validation import validate_sarif
 from nexus_symbiote.graph import INFERRED_AGENT_REF, _repository_agent_ref
 from nexus_symbiote.otlp import TraceInputError, TraceReader, is_content
+from nexus_symbiote.scanners.source_references import MAX_EVIDENCE_LOCATIONS, ROUTES
 from nexus_symbiote.trace_evidence import (
     Observations,
+    _provider_key,
     collect,
     coverage_notes,
     describe,
@@ -2112,3 +2114,33 @@ def test_a_provider_spelled_another_way_by_a_router_still_matches(tmp_path, decl
     evidence = _evidence(tmp_path, [_hosted("model:x", "model-x", declared)], span)
     [entry] = _entries(evidence, "matched", "model")
     assert (entry["inventory_ref"], entry["basis"]) == ("model:x", "name-and-provider")
+
+
+def test_every_routing_prefix_names_its_provider_and_every_provider_names_itself():
+    # The alias map is derived from the routing table, so the two cannot drift: a trace
+    # that spells a provider as a router does finds the component the collector records,
+    # and a provider's own name is never read as another's.
+    assert {prefix: _provider_key(prefix) for prefix in ROUTES} == ROUTES
+    assert {provider: _provider_key(provider) for provider in ROUTES.values()} == {
+        provider: provider for provider in ROUTES.values()
+    }
+    assert _provider_key("Bedrock_Converse") == "aws.bedrock"
+    assert _provider_key("together-ai") == "together-ai"
+
+
+def test_only_the_requested_aliases_the_collector_keeps_are_read(tmp_path):
+    # A supplied inventory may list any number of aliases; as many are read as the
+    # collector records, so a spelling listed after them does not match.
+    routed = "openai/model-x"
+    junk = [f"acme/model-{index}" for index in range(MAX_EVIDENCE_LOCATIONS)]
+    span = otlp_span({"gen_ai.request.model": routed, "gen_ai.provider.name": "openai"})
+    for aliases, status in [([*junk, routed], "undeclared"), ([routed, *junk], "matched")]:
+        model = ModelComponent(
+            bom_ref="model:source:model-x?provider=openai",
+            name="model-x",
+            provider="openai",
+            model_type="hosted",
+            properties={"collection_mode": "static-source-reference", "requested_aliases": aliases},
+        )
+        evidence = _evidence(tmp_path, [model], span)
+        assert [entry["kind"] for entry in evidence["reconciliation"][status]] == ["model"]

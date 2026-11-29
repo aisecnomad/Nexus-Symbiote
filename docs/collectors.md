@@ -61,12 +61,15 @@ smolagents' `LiteLLMModel` read `anthropic/claude-sonnet-4-5`, and PydanticAI's 
 and `infer_model` and LangChain's `init_chat_model` and `init_embeddings` read
 `anthropic:claude-sonnet-4-5`, as the model `claude-sonnet-4-5` with provider
 `anthropic`. The text as written is kept in `requested_alias`, or in `requested_aliases`
-when it is written more than one way. A provider is named as OpenTelemetry's
+when it is written more than one way, the first 16 in order, with
+`requested_aliases_unlisted` and a scan failure when there are more. A provider is named
+as OpenTelemetry's
 `gen_ai.provider.name` names it, where it names one (`aws.bedrock`, `gcp.vertex_ai`,
 `azure.ai.openai`), and LiteLLM's `bedrock/converse/` and `bedrock/invoke/`, which choose
 an API, are no part of the name. A prefix is read as written, in lower case as routers
 spell them, so `Groq/` is an owner on a model hub, and a call that names its provider by
-keyword (`model_provider=`, `provider=`) reads no route. LiteLLM's `custom_llm_provider=`
+keyword (`model_provider=`, `provider=`) reads no route, unless the keyword is written as
+`None` or empty, which the routers read as unset. LiteLLM's `custom_llm_provider=`
 is read as LiteLLM reads it: one that names the identifier's own route, or is `None` or
 empty, leaves that route read, so `azure/prod-chat` given `custom_llm_provider="azure"`
 is `prod-chat` at `azure.ai.openai`, and any other, or one not written as text, reads no

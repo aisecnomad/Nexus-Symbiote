@@ -184,6 +184,11 @@ def _constant(node: ast.AST | None) -> object:
     return node.value if isinstance(node, ast.Constant) else None
 
 
+def _unset(node: ast.AST) -> bool:
+    """Whether a keyword is written as nothing: None, an empty text or another false constant."""
+    return isinstance(node, ast.Constant) and not node.value
+
+
 def _ai_import(dotted: str) -> bool:
     root = dotted.split(".", 1)[0]
     if root not in AI_ROOTS:
@@ -1180,10 +1185,11 @@ class PythonReader:
         chosen = keywords.get("custom_llm_provider", ast.Constant(None))
         only = _constant(chosen) or None
         # A call that names its provider by keyword reads no route off the identifier, but
-        # LiteLLM reads the one its ``custom_llm_provider`` names, and any when it is unset.
-        provided = keywords.keys() & {"model_provider", "provider"} or not (
-            isinstance(chosen, ast.Constant) and isinstance(only, str | None)
-        )
+        # LiteLLM reads the one its ``custom_llm_provider`` names, and any router reads the
+        # route when the keyword is unset: None or empty, as the routers read it.
+        provided = any(
+            not _unset(keywords[key]) for key in ("model_provider", "provider") if key in keywords
+        ) or not (isinstance(chosen, ast.Constant) and isinstance(only, str | None))
         routes = "" if origin is None or provided else _row(base, ROUTERS) or ""
         flags, opaque = [keywords.get("trust_remote_code")], list(spread)
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
@@ -1277,7 +1283,7 @@ class PythonReader:
                     point[0],
                     method=METHOD,
                     embedding=embedding,
-                    routes=routes if only is None or text.partition("/")[0] == only else "",
+                    routes=routes if only is None or text.strip().partition("/")[0] == only else "",
                     remote_code=remote,
                     environment=variables,
                 )
