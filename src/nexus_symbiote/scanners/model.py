@@ -277,6 +277,14 @@ _KERAS_DANGEROUS_BUILTINS = frozenset(
 _KERAS_ARITHMETIC_OPS = frozenset(
     {"math.add", "math.subtract", "math.multiply", "math.divide", "math.maximum", "math.minimum"}
 )
+_KERAS_DANGEROUS_CALLABLES = frozenset(
+    {
+        ("pandas", "read_pickle"),
+        ("torch.hub", "load"),
+        ("keras.utils", "get_file"),
+        ("keras.src.utils.file_utils", "get_file"),
+    }
+)
 _KERAS_DANGEROUS_MODULES = frozenset(
     {
         "asyncio",
@@ -284,6 +292,7 @@ _KERAS_DANGEROUS_MODULES = frozenset(
         "builtins",
         "code",
         "codecs",
+        "cprofile",
         "ctypes",
         "doctest",
         "ensurepip",
@@ -304,6 +313,7 @@ _KERAS_DANGEROUS_MODULES = frozenset(
         "pipes",
         "pkgutil",
         "posix",
+        "profile",
         "pty",
         "pydoc",
         "runpy",
@@ -1358,6 +1368,12 @@ def _keras_config_has_code(document: object, *, required: bool) -> bool | None:
                         incomplete = True
                 if class_name == "function":
                     if (
+                        isinstance(module, str)
+                        and isinstance(cfg, str)
+                        and (module.strip().lower(), cfg.strip()) in _KERAS_DANGEROUS_CALLABLES
+                    ):
+                        return True
+                    if (
                         module == "builtins"
                         and isinstance(cfg, str)
                         and cfg in _KERAS_DANGEROUS_BUILTINS
@@ -1370,7 +1386,13 @@ def _keras_config_has_code(document: object, *, required: bool) -> bool | None:
                     ):
                         incomplete = True
             if isinstance(module, str) and not (module == "builtins" and class_name == "function"):
-                root_module = module.split(".", 1)[0].strip().lower()
+                norm_module = module.strip().lower()
+                if (
+                    isinstance(class_name, str)
+                    and (norm_module, class_name.strip()) in _KERAS_DANGEROUS_CALLABLES
+                ):
+                    return True
+                root_module = norm_module.split(".", 1)[0]
                 if root_module in _KERAS_DANGEROUS_MODULES and (
                     isinstance(class_name, str)
                     or isinstance(node.get("registered_name"), str)

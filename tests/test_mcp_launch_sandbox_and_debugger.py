@@ -101,9 +101,11 @@ def test_other_deno_short_forms_still_require_a_known_option(option: str) -> Non
         (["--inspect", "--no_inspect", "./server.js"], False),
         (["--no-inspect", "--inspect", "./server.js"], True),
         (["--inspect-brk", "--no-inspect-brk", "./server.js"], True),
-        (["--inspect-brk", "--no-inspect", "./server.js"], True),
+        (["--inspect-brk", "--no-inspect", "./server.js"], False),
+        (["--inspect-wait", "--no-inspect", "./server.js"], False),
         (["--inspect-brk", "--no-inspect-brk", "--no-inspect", "./server.js"], False),
         (["--inspect-wait", "--no-inspect-wait", "./server.js"], True),
+        (["--inspect-brk-node", "./server.js"], True),
         (["--inspect", "./server.js", "--no-inspect"], True),
     ],
 )
@@ -111,6 +113,25 @@ def test_node_debugger_activation(args: list[str], enabled: bool) -> None:
     launch = analyze("node", args)
     assert launch.unknown is None
     assert bool(launch.context.get("debugger_enabled")) == enabled
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("nice", ["node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("timeout", ["60", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("yarn", ["node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("pnpm", ["exec", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("bun", ["run", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+    ],
+)
+def test_wrapped_node_preserves_debugger_and_tls_findings(command: str, args: list[str]) -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert launch.context.get("debugger_enabled") == 1
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "1"}) is False
 
 
 @pytest.mark.parametrize("option", ["--inspect", "--inspect-port=9230"])

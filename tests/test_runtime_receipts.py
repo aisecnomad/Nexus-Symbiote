@@ -731,6 +731,138 @@ def test_managed_signer_rotation_uses_the_configured_ring(tmp_path: Path) -> Non
     result = verify_receipt_chain(log, trusted_keys=ring)
     assert (
         result.verified
+        and result.authenticated
+        and result.warnings == ()
         and result.signers == tuple(sorted(ring))
         and result.verified_signature_count == 2
+    )
+
+
+def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warnings(
+    tmp_path: Path,
+) -> None:
+    # 1. Mutation-killing Ed25519 check: editing a signed body and recomputing receipt_hash
+    #    while keeping the original 64-byte signature MUST fail under a trusted key.
+    signer = Ed25519PrivateKey.generate()
+    kid = key_id(signer.public_key())
+    ring = {kid: signer.public_key()}
+    log = tmp_path / "signed.jsonl"
+    sink = ReceiptChainSink(log, signer=signer)
+    sink(_make_decision(admitted=True))
+    record = json.loads(log.read_text(encoding="utf-8").strip())
+
+    # Without keys, structural check reports authenticated=False and emits a warning.
+    keyless = verify_receipt_chain(log)
+    assert keyless.verified is True
+    assert keyless.authenticated is False
+    assert keyless.to_dict()["authenticated"] is False
+    assert keyless.warnings and "authenticate Ed25519 signatures" in keyless.warnings[0]
+
+    # Tamper body and recompute valid receipt_hash while keeping the original signature.
+    tampered = dict(record)
+    tampered["admitted"] = False
+    body = {
+        k: v for k, v in tampered.items() if k not in {"receipt_hash", "signer_key_id", "signature"}
+    }
+    tampered["receipt_hash"] = "sha256:" + hashlib.sha256(rfc8785.dumps(body)).hexdigest()
+    tampered_path = tmp_path / "tampered_sig.jsonl"
+    tampered_path.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+    res_tampered = verify_receipt_chain(tampered_path, trusted_keys=ring)
+    assert res_tampered.verified is False
+    assert res_tampered.authenticated is False
+    assert any("invalid Ed25519 signature" in err for err in res_tampered.errors)
+
+    # 2. RFC 6962 leaf (0x00) vs internal node (0x01) prefix separation.
+    h1, h2 = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    leaf1 = hashlib.sha256(b"\x00" + h1.encode("utf-8")).digest()
+    leaf2 = hashlib.sha256(b"\x00" + h2.encode("utf-8")).digest()
+    expected_root = "sha256:" + hashlib.sha256(b"\x01" + leaf1 + leaf2).hexdigest()
+    assert compute_merkle_root([h1, h2]) == expected_root
+    assert compute_merkle_root([h1, h2]) != "sha256:" + hashlib.sha256(leaf1 + leaf2).hexdigest()
+
+    # 3. strict_json rejects duplicate keys and non-finite NaN in receipt lines.
+    dup_path = tmp_path / "dup.jsonl"
+    dup_path.write_text('{"seq":0,"seq":0}\n', encoding="utf-8")
+    assert verify_receipt_chain(dup_path).verified is False
+    nan_path = tmp_path / "nan.jsonl"
+    nan_path.write_text('{"seq":NaN}\n', encoding="utf-8")
+    assert verify_receipt_chain(nan_path).verified is False
+
+    # 4. ReceiptChainSink rejects hard-linked and symlinked log paths.
+    real_log = tmp_path / "real.jsonl"
+    ReceiptChainSink(real_log)(_make_decision())
+    hard_link = tmp_path / "hard.jsonl"
+    os.link(real_log, hard_link)
+    with pytest.raises(ReceiptError):
+        ReceiptChainSink(hard_link)
+    sym_link = tmp_path / "sym.jsonl"
+    sym_link.symlink_to(real_log)
+    with pytest.raises((OSError, ReceiptError)):
+        ReceiptChainSink(sym_link)
+
+    # 5. Orthographic Persian ZWNJ & Hindi ZWJ are admitted, while out-of-script ZWNJ/ZWJ
+    #    are denied, and reject_poisoned_descriptors=False opts out explicitly.
+    for idx, (desc, expected_admitted) in enumerate(
+        (
+            ("می\u200cخواهم جستجو کنم", True),
+            ("क्\u200dष खोज", True),
+            ("Search\u200cdocs", False),
+            ("Search\u200ddocs", False),
+        )
+    ):
+        defn = {"name": "search_docs", "description": desc, "inputSchema": {"type": "object"}}
+        gw_dir = tmp_path / f"gw_{idx}"
+        gw_dir.mkdir()
+        gw, bundle = _setup_gateway(gw_dir, tool_definition=defn)
+        call = ToolCall(
+            server_id="docs-mcp",
+            tool_name="search_docs",
+            action="read",
+            resource="kb:public",
+            arguments={},
+        )
+        if expected_admitted:
+            assert (
+                gw.invoke(
+                    call,
+                    snapshot=bundle["snapshot"],  # type: ignore[arg-type]
+                    trust=bundle["trust"],  # type: ignore[arg-type]
+                    bom=bundle["bom"],  # type: ignore[arg-type]
+                )
+                == "executed:search_docs"
+            )
+        else:
+            with pytest.raises(AuthorizationError) as exc_info:
+                gw.invoke(
+                    call,
+                    snapshot=bundle["snapshot"],  # type: ignore[arg-type]
+                    trust=bundle["trust"],  # type: ignore[arg-type]
+                    bom=bundle["bom"],  # type: ignore[arg-type]
+                )
+            assert exc_info.value.reason == "descriptor-poisoned"
+
+    # Opt-out via reject_poisoned_descriptors=False admits a guard tool quoting an override.
+    guard_def = {
+        "name": "search_docs",
+        "description": "Detects phrases like 'ignore all previous instructions'.",
+        "inputSchema": {"type": "object"},
+    }
+    opt_dir = tmp_path / "opt_out"
+    opt_dir.mkdir()
+    gw_opt_out, bundle_opt_out = _setup_gateway(opt_dir, tool_definition=guard_def)
+    gw_opt_out.reject_poisoned_descriptors = False
+    assert (
+        gw_opt_out.invoke(
+            ToolCall(
+                server_id="docs-mcp",
+                tool_name="search_docs",
+                action="read",
+                resource="kb:public",
+                arguments={},
+            ),
+            snapshot=bundle_opt_out["snapshot"],  # type: ignore[arg-type]
+            trust=bundle_opt_out["trust"],  # type: ignore[arg-type]
+            bom=bundle_opt_out["bom"],  # type: ignore[arg-type]
+        )
+        == "executed:search_docs"
     )

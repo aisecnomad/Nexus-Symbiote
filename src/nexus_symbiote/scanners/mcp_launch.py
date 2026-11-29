@@ -82,7 +82,7 @@ _JSR = re.compile(r"(@[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)(?:@([^/]+))?(?:/.
 
 _NODE_INLINE = frozenset({"-e", "--eval", "-p", "--print", "-pe", "-ep", "-"})
 _NODE_PRELOAD = frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader"})
-_NODE_DEBUGGERS = frozenset({"--inspect", "--inspect-brk", "--inspect-wait"})
+_NODE_DEBUGGERS = frozenset({"--inspect", "--inspect-brk", "--inspect-brk-node", "--inspect-wait"})
 _NODE_DEBUGGER_NEGATIONS = {option.replace("--", "--no-", 1): option for option in _NODE_DEBUGGERS}
 _NODE_DEBUG_PORTS = frozenset({"--inspect-port", "--debug-port"})
 # Node options that take a value as the next word (node --help); the value is never the script.
@@ -244,6 +244,8 @@ class Launch:
     # Wrapper override for NODE_TLS_REJECT_UNAUTHORIZED: None = inherit server env,
     # "" = explicitly cleared/unset by env -i/-u, otherwise the last wrapper value.
     node_tls_override: str | None = None
+    # A non-interpreter wrapper (e.g. nice, timeout, pnpm exec) starts Node/ts-node.
+    embedded_node_runtime: bool = False
 
     def mark(self, flag: str, count: int = 1) -> None:
         self.context[flag] = self.context.get(flag, 0) + count
@@ -1517,11 +1519,15 @@ def _interpreter_reason(
             ):
                 return "direct ts-node arguments do not accept Node inspector flags"
             if launch is not None and (norm in _NODE_DEBUGGERS or negated):
-                if negated:
+                if negated == "--inspect":
+                    # In Node.js, --no-inspect disables the inspector even after
+                    # --inspect-brk / --inspect-wait.
+                    debugger_flags.clear()
+                elif negated:
                     debugger_flags.discard(negated)
                 else:
                     # Starting with a break/wait also enables the inspector. Negating
-                    # either switch later clears only its own flag.
+                    # the break/wait switch alone leaves --inspect active.
                     debugger_flags.update(("--inspect", norm))
                 if debugger_flags:
                     launch.context["debugger_enabled"] = 1
@@ -1569,7 +1575,9 @@ def _inline(family: str, launch: Launch | None) -> str:
     return f"inline {family} code"
 
 
-def _embedded_reason(words: list[str], stop: int | None = None) -> str | None:
+def _embedded_reason(
+    words: list[str], stop: int | None = None, launch: Launch | None = None
+) -> str | None:
     """A package runner, shell, wrapper or inline interpreter code that a word starts.
 
     Work is linear: every nested option scan spends from one budget proportional to
@@ -1584,12 +1592,14 @@ def _embedded_reason(words: list[str], stop: int | None = None) -> str | None:
     characters = sum(len(word) for word in words)
     budget = [4 * total + characters // 16 + 256]
     try:
-        return _scan_words(words, len(words) if stop is None else stop, budget)
+        return _scan_words(words, len(words) if stop is None else stop, budget, launch=launch)
     except _ScanLimitError:
         return "arguments exceed the launcher scan limit"
 
 
-def _scan_words(words: list[str], stop: int, budget: list[int]) -> str | None:
+def _scan_words(
+    words: list[str], stop: int, budget: list[int], *, launch: Launch | None = None
+) -> str | None:
     walks: _Walks = {}
     for index in range(min(stop, len(words))):
         word = words[index]
@@ -1603,7 +1613,7 @@ def _scan_words(words: list[str], stop: int, budget: list[int]) -> str | None:
         if any(char.isspace() for char in word):
             # A command line a shell reads again: as written, and with its quoting removed.
             for parts in _command_line_readings(word):
-                reason = _scan_words(parts, len(parts), budget)
+                reason = _scan_words(parts, len(parts), budget, launch=launch)
                 if reason is not None:
                     return reason
             continue
@@ -1612,14 +1622,16 @@ def _scan_words(words: list[str], stop: int, budget: list[int]) -> str | None:
             return "arguments contain an expansion too large to read"
         for reading in readings:
             if len(reading) == 1:
-                reason = _starts_code(reading[0], words, index + 1, budget, walks)
+                reason = _starts_code(reading[0], words, index + 1, budget, walks, launch=launch)
             else:
                 # Brace expansion made several words; the copy is charged, so many such
                 # readings exhaust the budget instead of costing the square of the input.
                 budget[0] -= len(words) - index
                 if budget[0] < 0:
                     raise _ScanLimitError
-                reason = _starts_code(reading[0], [*reading, *words[index + 1 :]], 1, budget)
+                reason = _starts_code(
+                    reading[0], [*reading, *words[index + 1 :]], 1, budget, launch=launch
+                )
             if reason is not None:
                 return reason
     return None
@@ -1638,12 +1650,33 @@ def _command_line_readings(text: str) -> list[list[str]]:
 
 
 def _starts_code(
-    word: str, words: list[str], start: int, budget: list[int], walks: _Walks | None = None
+    word: str,
+    words: list[str],
+    start: int,
+    budget: list[int],
+    walks: _Walks | None = None,
+    *,
+    launch: Launch | None = None,
 ) -> str | None:
     """What ``word`` followed by ``words[start:]`` starts, if it names a program that may."""
     for name in _program_names(word, budget):
         if name in {"node", "ts-node", "python"} or name in _INLINE_FLAGS:
-            found = _interpreter_reason(name, words, budget=budget, start=start)
+            embedded_launch = (
+                launch
+                if (
+                    launch is not None
+                    and name in {"node", "ts-node"}
+                    and (
+                        launch.executable is None or _interpreter_family(launch.executable) is None
+                    )
+                )
+                else None
+            )
+            if embedded_launch is not None:
+                embedded_launch.embedded_node_runtime = True
+            found = _interpreter_reason(
+                name, words, launch=embedded_launch, budget=budget, start=start
+            )
             if found is not None:
                 return f"arguments run {found}"
         elif _launches(name, words, start, budget, walks):
@@ -2066,7 +2099,7 @@ def _program_reason(name: str, rest: list[str], launch: Launch) -> str | None:
         reason = _interpreter_reason(family, rest, launch)
         if reason is not None:
             return reason
-    return _embedded_reason(rest)
+    return _embedded_reason(rest, launch=launch)
 
 
 def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> None:
@@ -2075,7 +2108,7 @@ def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> 
     family = _interpreter_family(launch.executable)
     reason = _interpreter_reason(family, words[1:], launch) if family else None
     # What the words start in turn is the more specific reason, so it is named first.
-    reason = reason or _embedded_reason(words)
+    reason = reason or _embedded_reason(words, launch=launch)
     if reason is None and package_entry:
         if re.search(r"[\\/]", words[0]) or words[0].startswith("."):
             reason = "runner command is a path, not a package entry point"
@@ -2089,7 +2122,7 @@ def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> 
 
 def _program_arguments(words: list[str], launch: Launch) -> None:
     """Arguments a runner passes to a package or image; they must not start another one."""
-    reason = _embedded_reason(words)
+    reason = _embedded_reason(words, launch=launch)
     if reason is not None:
         launch.fail(reason)
 
@@ -2147,9 +2180,13 @@ _NODE_TLS_FAMILIES = frozenset({"npm", "yarn", "bun"})
 
 def node_tls_runtime(launch: Launch) -> bool:
     """Whether the launch runs on Node.js or Bun, which honor NODE_TLS_REJECT_UNAUTHORIZED=0."""
-    return launch.family in _NODE_TLS_FAMILIES or (
-        launch.executable is not None
-        and _interpreter_family(launch.executable) in {"node", "ts-node"}
+    return (
+        launch.family in _NODE_TLS_FAMILIES
+        or launch.embedded_node_runtime
+        or (
+            launch.executable is not None
+            and _interpreter_family(launch.executable) in {"node", "ts-node"}
+        )
     )
 
 
@@ -2753,7 +2790,7 @@ _BUN_FETCHES = _set("x create c add a install i update upgrade link pm remove rm
 
 def _local_subcommand(words: list[str], launch: Launch) -> None:
     """A runner subcommand that runs project code; its arguments are still checked."""
-    reason = _embedded_reason(words)
+    reason = _embedded_reason(words, launch=launch)
     if reason is not None:
         launch.fail(reason)
 

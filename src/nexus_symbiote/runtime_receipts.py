@@ -112,10 +112,18 @@ class ReceiptVerificationResult:
     errors: tuple[str, ...] = ()
     presented_signers: tuple[str, ...] = ()
     verified_signature_count: int = 0
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def authenticated(self) -> bool:
+        return bool(
+            self.verified and self.count > 0 and self.verified_signature_count == self.count
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "verified": self.verified,
+            "authenticated": self.authenticated,
             "count": self.count,
             "first_hash": self.first_hash,
             "last_hash": self.last_hash,
@@ -124,6 +132,7 @@ class ReceiptVerificationResult:
             "signers": list(self.signers),
             "presented_signers": list(self.presented_signers),
             "verified_signature_count": self.verified_signature_count,
+            "warnings": list(self.warnings),
             "errors": list(self.errors),
         }
 
@@ -481,6 +490,18 @@ def _verify_stream(
         error("merkle_root does not match --expected-merkle-root")
     if omitted:
         errors.append(f"{omitted} further verification error(s) omitted")
+    warnings: list[str] = []
+    if not ring and count > 0:
+        if signed_count > 0:
+            warnings.append(
+                "signed receipt chain was checked for hash integrity only; pass --public-key / "
+                "trusted_keys to authenticate Ed25519 signatures"
+            )
+        else:
+            warnings.append(
+                "unsigned receipt chain was checked for hash integrity only; an actor with write "
+                "access can rewrite an unsigned log"
+            )
     return ReceiptVerificationResult(
         verified=not errors,
         count=len(hashes),
@@ -492,6 +513,7 @@ def _verify_stream(
         errors=tuple(errors),
         presented_signers=tuple(sorted(presented)),
         verified_signature_count=verified_count,
+        warnings=tuple(warnings),
     ), hashes
 
 
