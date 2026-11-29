@@ -101,9 +101,11 @@ def test_other_deno_short_forms_still_require_a_known_option(option: str) -> Non
         (["--inspect", "--no_inspect", "./server.js"], False),
         (["--no-inspect", "--inspect", "./server.js"], True),
         (["--inspect-brk", "--no-inspect-brk", "./server.js"], True),
-        (["--inspect-brk", "--no-inspect", "./server.js"], True),
+        (["--inspect-brk", "--no-inspect", "./server.js"], False),
+        (["--inspect-wait", "--no-inspect", "./server.js"], False),
         (["--inspect-brk", "--no-inspect-brk", "--no-inspect", "./server.js"], False),
         (["--inspect-wait", "--no-inspect-wait", "./server.js"], True),
+        (["--inspect-brk-node", "./server.js"], True),
         (["--inspect", "./server.js", "--no-inspect"], True),
     ],
 )
@@ -111,6 +113,101 @@ def test_node_debugger_activation(args: list[str], enabled: bool) -> None:
     launch = analyze("node", args)
     assert launch.unknown is None
     assert bool(launch.context.get("debugger_enabled")) == enabled
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("nice", ["node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("timeout", ["60", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("yarn", ["node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("pnpm", ["exec", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("yarn", ["node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("pnpm", ["exec", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("bun", ["run", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("npx", ["tsx", "--inspect=0.0.0.0:9229", "./server.ts"]),
+        ("npx", ["--yes", "tsx", "--inspect=0.0.0.0:9229", "./server.ts"]),
+    ],
+)
+def test_wrapped_node_preserves_debugger_and_tls_findings(command: str, args: list[str]) -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert launch.context.get("debugger_enabled") == 1
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "1"}) is False
+
+
+def test_wrapped_and_script_argument_node_boundaries_do_not_clear_or_fabricate_flags() -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    # Trailing script args (`node --no-inspect`) must never clear Deno/wrapper debugger flags.
+    deno_launch = analyze(
+        "deno",
+        ["run", "--inspect=0.0.0.0:9229", "--allow-net", "server.ts", "node", "--no-inspect"],
+    )
+    assert deno_launch.context.get("debugger_enabled") == 1
+    deno_script_arg = analyze(
+        "deno",
+        ["run", "--allow-net", "server.ts", "node", "--inspect=0.0.0.0:9229"],
+    )
+    assert "debugger_enabled" not in deno_script_arg.context
+    assert node_tls_disabled(deno_script_arg, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+    nice_dbg = analyze(
+        "nice", ["node", "--inspect=0.0.0.0:9229", "./server.js", "node", "--no-inspect"]
+    )
+    assert nice_dbg.context.get("debugger_enabled") == 1
+    assert node_tls_disabled(nice_dbg, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+
+    # Wrapper options (`nice -n 5`, `timeout --signal=KILL 60`) still inspect the wrapped runtime.
+    nice_opt = analyze("nice", ["-n", "5", "node", "--inspect=0.0.0.0:9229", "./server.js"])
+    assert nice_opt.context.get("debugger_enabled") == 1
+    timeout_opt = analyze(
+        "timeout", ["--signal=KILL", "60", "node", "--inspect=0.0.0.0:9229", "./server.js"]
+    )
+    assert timeout_opt.context.get("debugger_enabled") == 1
+
+    # `--mode node` and trailing `node --inspect` script args do not fabricate flags.
+    nice_arg = analyze("nice", ["node", "./server.js", "--mode", "node", "--inspect"])
+    assert "debugger_enabled" not in nice_arg.context
+    uvx_arg = analyze("uvx", ["server", "--mode", "node", "--inspect=0.0.0.0:9229"])
+    assert "debugger_enabled" not in uvx_arg.context
+    assert uvx_arg.embedded_node_runtime is False
+    assert node_tls_disabled(uvx_arg, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    npx_arg = analyze("npx", ["mcp-server", "node", "--inspect=0.0.0.0:9229"])
+    assert "debugger_enabled" not in npx_arg.context
+    assert npx_arg.embedded_node_runtime is False
+
+    # Standalone binary launches never treat positional `"node"` or `*.js` paths as Node runtimes.
+    for cmd, args in (
+        ("mcp-server-sqlite", ["node", "--inspect=0.0.0.0:9229"]),
+        ("my-mcp-binary", ["--port", "8080", "node"]),
+        ("mcp-server-sqlite", ["./locks/node.js"]),
+        ("python3", ["-u", "node", "--inspect=0.0.0.0:9229"]),
+        ("npm", ["run", "exec", "--", "node", "--inspect=0.0.0.0:9229"]),
+        ("bun", ["run", "--watch", "server.ts", "node", "--inspect=0.0.0.0:9229"]),
+    ):
+        non_node = analyze(cmd, args)
+        assert "debugger_enabled" not in non_node.context, (cmd, args)
+        assert non_node.embedded_node_runtime is False, (cmd, args)
+        if cmd not in {"npm", "bun"}:
+            assert node_tls_disabled(non_node, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+    # Bundled/numeric/lockfile/assignment command wrappers still inspect the wrapped Node binary.
+    for cmd, args in (
+        ("nice", ["-10", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("nice", ["-n5", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("stdbuf", ["-oL", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("sudo", ["-u", "node", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("sudo", ["-n", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("flock", ["./locks/node.js", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+    ):
+        wrapped = analyze(cmd, args)
+        assert wrapped.context.get("debugger_enabled") == 1, (cmd, args)
+        assert wrapped.embedded_node_runtime is True, (cmd, args)
+    cross_tls = analyze("cross-env", ["NODE_TLS_REJECT_UNAUTHORIZED=0", "node", "./server.js"])
+    assert cross_tls.context.get("tls_verification_disabled") == 1
 
 
 @pytest.mark.parametrize("option", ["--inspect", "--inspect-port=9230"])
@@ -322,3 +419,121 @@ def test_mcp_scanner_reports_effective_node_tls_bypass_and_honors_overrides(
             r.category == "launch_context" and "disabled TLS certificate verification" in r.detail
             for r in by_name[name].risks
         ), name
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("arch", ["-x86_64", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("caffeinate", ["-i", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("setsid", ["-f", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("time", ["-p", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("ionice", ["-t", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("unbuffer", ["-p", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("sudo", ["-i", "node", "--inspect=0.0.0.0:9229", "./server.js"]),
+        ("setpriv", ["--reuid=1000", "--init-groups", "node", "--inspect", "./server.js"]),
+        ("direnv", ["exec", "/srv/app", "node", "--inspect", "./server.js"]),
+        ("flock", ["-c", "node --inspect ./server.js", "./locks/app.lock"]),
+        ("runuser", ["-u", "app", "-c", "node --inspect ./server.js"]),
+    ],
+)
+def test_a_wrapper_flag_outside_the_option_grammar_does_not_hide_the_wrapped_node(
+    command: str, args: list[str]
+) -> None:
+    # A flag the wrapper grammar does not list may or may not take a value, so the word after
+    # it is read as the wrapped program too: reading it only as a value failed open.
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert launch.context.get("debugger_enabled") == 1, (command, args)
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "args"),
+    [
+        ("sudo", ["-u", "node", "python", "server.py", "--inspect"]),
+        ("sudo", ["-u", "node", "./server.sh", "--inspect"]),
+        ("runuser", ["-u", "node", "--", "python3", "server.py"]),
+        ("caffeinate", ["-t", "3600", "python", "server.py", "node", "--inspect"]),
+        ("flock", ["-x", "node.lock", "python", "server.py", "--inspect"]),
+    ],
+)
+def test_a_wrapper_option_value_named_node_is_not_read_as_a_node_runtime(
+    command: str, args: list[str]
+) -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    launch = analyze(command, args)
+    assert "debugger_enabled" not in launch.context, (command, args)
+    assert launch.embedded_node_runtime is False, (command, args)
+    assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+
+def test_per_wrapper_grammar_getopt_clusters_subcommands_and_cross_env_scoping() -> None:
+    from nexus_symbiote.scanners.mcp_launch import node_tls_disabled
+
+    # 1. deno task / pnpm run / yarn run never fabricate Node debugger or (for deno) TLS findings.
+    for cmd, args in (
+        ("deno", ["task", "node"]),
+        ("deno", ["task", "--cwd", "/srv", "node", "--inspect"]),
+        ("pnpm", ["run", "node", "--inspect"]),
+        ("yarn", ["run", "node", "--inspect"]),
+    ):
+        launch = analyze(cmd, args)
+        assert "debugger_enabled" not in launch.context, (cmd, args)
+        if cmd == "deno":
+            assert node_tls_disabled(launch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False, (
+                cmd,
+                args,
+            )
+
+    # 2. cross-env child-only TLS vs bunx outer TLS vs npx non-node child.
+    bunx_cross = analyze("bunx", ["cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=1", "node", "./s.js"])
+    assert node_tls_disabled(bunx_cross, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+    npx_py = analyze(
+        "npx", ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=0", "python3", "s.py"]
+    )
+    assert node_tls_disabled(npx_py, None) is False
+    npx_node = analyze(
+        "npx", ["-y", "cross-env", "NODE_TLS_REJECT_UNAUTHORIZED=1", "node", "./s.js"]
+    )
+    assert node_tls_disabled(npx_node, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+
+    # 3. sudo/doas getopt clusters, flock/time options, taskset/gosu/su-exec/chroot/PID1, non-env assignments.
+    sudo_nu = analyze("sudo", ["-nu", "node", "/usr/bin/python3", "-m", "acme_mcp"])
+    assert sudo_nu.embedded_node_runtime is False
+    assert node_tls_disabled(sudo_nu, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    sudo_env = analyze("sudo", ["NODE_TLS_REJECT_UNAUTHORIZED=1", "node", "./server.js"])
+    assert node_tls_disabled(sudo_env, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    flock_oe = analyze("flock", ["-oE", "3", "-x", "/run/lock/node", "/opt/mcp/bin/server"])
+    assert node_tls_disabled(flock_oe, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    nice_assign = analyze("nice", ["FOO=1", "node", "--inspect=0.0.0.0:9229", "./server.js"])
+    assert "debugger_enabled" not in nice_assign.context
+
+    for cmd, args in (
+        ("flock", ["-s", "./locks/mcp.lock", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("flock", ["-o", "./locks/mcp.lock", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("flock", ["-F", "./locks/mcp.lock", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("/usr/bin/time", ["-po", "./logs/t.log", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("taskset", ["0x1", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("gosu", ["nobody", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("su-exec", ["nobody", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("chroot", ["/srv/root", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("tini", ["--", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("dumb-init", ["node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("xargs", ["node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("watchexec", ["-r", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+        ("catatonit", ["--", "node", "--inspect=0.0.0.0:9229", "s.js"]),
+    ):
+        lch = analyze(cmd, args)
+        assert lch.context.get("debugger_enabled") == 1, (cmd, args)
+        assert node_tls_disabled(lch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is True
+
+    # 4. Mutant guards: docker -rm does not fake npm package, nested monotonic debugger flags.
+    docker_lch = analyze("docker", ["run", "--rm", "-i", "node:22-alpine", "/app/s.js"])
+    assert node_tls_disabled(docker_lch, {"NODE_TLS_REJECT_UNAUTHORIZED": "0"}) is False
+    mono_lch = analyze(
+        "timeout", ["60", "node", "--inspect=0.0.0.0:9229", "./s.js", "node", "--no-inspect"]
+    )
+    assert mono_lch.context.get("debugger_enabled") == 1

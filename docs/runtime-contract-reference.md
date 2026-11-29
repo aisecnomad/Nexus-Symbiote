@@ -554,6 +554,7 @@ or written safely, and `runtime-contract-error` for any other failure.
 | `clock` | Returns the current time as an aware `datetime` (default: system UTC time) |
 | `on_decision` | Called with a `Decision` for every admitted or denied call |
 | `canonical_arguments` | Give `resolve_scope` and `execute` the RFC 8785 canonical form of the arguments that the approval binds instead of the caller's non-canonical form (default `True`) |
+| `reject_poisoned_descriptors` | Best-effort defense-in-depth screening of served tool descriptors for high/critical hidden characters and text-poisoning directives before execution, denying matches with `descriptor-poisoned` (including lexical/nesting limit exceeded; default `True`; pass `False` to opt out for guard/quoting tools) |
 
 An approval quorum counts people, not keys: the signers' `approval_actors` must
 include at least `approval_threshold` distinct names, and the approval's `actor`
@@ -591,12 +592,18 @@ to detect a missing tail. Rotate to a new log before the next append would excee
 `runtime verify-receipts` checks every complete v1 wire record against its
 RFC 8785 SHA-256 hash, sequence and previous hash. With `--public-key`, every
 receipt also needs a valid Ed25519 signature from the supplied ring. In the
-JSON result, `signed_count` and `presented_signers` describe signature envelopes.
-`verified_signature_count` and `signers` identify signatures authenticated by the
-supplied keys. Without keys the latter values are zero and an empty list.
+JSON result, `authenticated` is `true` only when every verified receipt is
+authenticated by a supplied trusted key; `signed_count` and `presented_signers`
+describe signature envelopes, while `verified_signature_count` and `signers`
+identify signatures authenticated by the supplied keys. Without keys the latter
+values are zero and an empty list, `authenticated` is `false`, and `warnings`
+notes that only hash integrity was checked (exit `0` on structural pass,
+non-zero on verification failure, `2` on usage error).
 `--expected-merkle-root` checks the RFC 6962 batch commitment against the supplied
 checkpoint. The empty tree uses SHA-256 of the empty byte string. The chain's
 first previous hash is the all-zero genesis value.
+
+`sanitize_tool_output` redacts credential patterns and runs `scan_text_block(..., is_tool_surface=True)`, emitting a high `TP-LIMIT-001` hit fail-closed when lexical normalization or nesting budgets are exceeded.
 
 A `Decision` holds `admitted`, `reason` (`admitted` or the denial code), `time`,
 the call's `server_id`, `tool_name`, `action` and `resource`, the context fields,

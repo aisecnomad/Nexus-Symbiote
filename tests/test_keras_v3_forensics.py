@@ -850,3 +850,127 @@ def test_keras_lzma_huge_dict_misflagged_marker_numpy_prefix_budget_and_decoy(
         SerializationSafety.UNSAFE_CODE_EXECUTION,
         ZIP_KERAS_CODE_EXECUTION,
     )
+
+
+@pytest.mark.parametrize(
+    ("module", "callable_name"),
+    [
+        ("cProfile", "run"),
+        ("profile", "run"),
+        ("pandas", "read_pickle"),
+        ("pandas.io.pickle", "read_pickle"),
+        ("torch", "load"),
+        ("torch.hub", "load"),
+        ("joblib", "load"),
+        ("keras.api.utils", "get_file"),
+        ("keras.src.utils", "get_file"),
+        ("keras.src.utils.file_utils", "get_file"),
+        ("keras.utils", "get_file"),
+        ("keras.utils.data_utils", "get_file"),
+        ("tensorflow.keras.utils", "get_file"),
+        ("tf_keras.utils", "get_file"),
+    ],
+)
+def test_keras_additional_dangerous_callables_are_flagged_unsafe(
+    tmp_path: Path, module: str, callable_name: str
+) -> None:
+    cfg = {
+        "module": "keras",
+        "class_name": "Sequential",
+        "config": {
+            "layers": [
+                {
+                    "module": module,
+                    "class_name": callable_name,
+                    "config": {},
+                }
+            ]
+        },
+    }
+    archive = _write_keras_zip(tmp_path / f"{module}_{callable_name}.keras", cfg)
+    assert inspect_model_format(archive) == (
+        SerializationSafety.UNSAFE_CODE_EXECUTION,
+        ZIP_KERAS_CODE_EXECUTION,
+    )
+    fn_cfg = {
+        "module": "keras",
+        "class_name": "Sequential",
+        "config": {
+            "layers": [
+                {
+                    "module": module,
+                    "class_name": "function",
+                    "config": callable_name,
+                }
+            ]
+        },
+    }
+    fn_archive = _write_keras_zip(tmp_path / f"fn_{module}_{callable_name}.keras", fn_cfg)
+    assert inspect_model_format(fn_archive) == (
+        SerializationSafety.UNSAFE_CODE_EXECUTION,
+        ZIP_KERAS_CODE_EXECUTION,
+    )
+    op_cfg = {
+        "module": "keras",
+        "class_name": "Sequential",
+        "config": {
+            "layers": [
+                {
+                    "module": "keras.layers",
+                    "class_name": "TFOpLambda",
+                    "config": {"function": f"{module}.{callable_name}"},
+                }
+            ]
+        },
+    }
+    op_archive = _write_keras_zip(tmp_path / f"tfop_{module}_{callable_name}.keras", op_cfg)
+    assert inspect_model_format(op_archive) == (
+        SerializationSafety.UNSAFE_CODE_EXECUTION,
+        ZIP_KERAS_CODE_EXECUTION,
+    )
+
+
+def test_keras_custom_layer_in_profile_package_stays_non_executable(tmp_path: Path) -> None:
+    cfg = {
+        "module": "keras",
+        "class_name": "Sequential",
+        "config": {
+            "layers": [
+                {
+                    "module": "profile.layers",
+                    "class_name": "CustomLayer",
+                    "config": {},
+                }
+            ]
+        },
+    }
+    archive = _write_keras_zip(tmp_path / "profile_custom_layer.keras", cfg)
+    assert inspect_model_format(archive) == (SerializationSafety.UNKNOWN, ZIP_WITHOUT_PICKLE)
+
+
+def test_keras_depth_and_node_guards_fail_closed_with_valid_root_class_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote.scanners import model
+
+    # Valid root class_name ("Sequential") that would rate ZIP_WITHOUT_PICKLE without the guards.
+    nested: dict[str, object] = {"leaf": 1}
+    for _ in range(MAX_KERAS_CONFIG_DEPTH + 4):
+        nested = {"inner": nested}
+    deep_cfg = {
+        "module": "keras",
+        "class_name": "Sequential",
+        "config": {"layers": [], "extra": nested},
+    }
+    deep_archive = _write_keras_zip(tmp_path / "deep_valid_root.keras", deep_cfg)
+    assert inspect_model_format(deep_archive) == (SerializationSafety.UNKNOWN, ZIP_MEMBER_UNREAD)
+
+    wide_cfg = {
+        "module": "keras",
+        "class_name": "Sequential",
+        "config": {"layers": [], "extra": list(range(40))},
+    }
+    wide_archive = _write_keras_zip(tmp_path / "wide_valid_root.keras", wide_cfg)
+    assert inspect_model_format(wide_archive) == (SerializationSafety.UNKNOWN, ZIP_WITHOUT_PICKLE)
+    monkeypatch.setattr(model, "MAX_KERAS_CONFIG_NODES", 20)
+    assert inspect_model_format(wide_archive) == (SerializationSafety.UNKNOWN, ZIP_MEMBER_UNREAD)
