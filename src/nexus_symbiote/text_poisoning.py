@@ -1052,6 +1052,9 @@ def _pipeline_offset(
             if value.startswith(("/dev/tcp/", "/dev/udp/", ">/dev/tcp/", ">/dev/udp/")):
                 if stage_path is not None and (previous == ">" or value.startswith(">")):
                     return stage_path
+            # A remote destination ends a copy of a local path, whatever path it names.
+            if copy_source is not None and _is_remote_copy_dest(value):
+                return copy_source
             at = pos if _credential_path(value, spelled=True) is not None else None
             if at is None and assignments:
                 at = next(
@@ -1067,8 +1070,6 @@ def _pipeline_offset(
                     value
                 ):
                     command_pending = False
-                if copy_source is not None and _is_remote_copy_dest(value):
-                    return copy_source
                 # End of an English sentence resets copy-command prose carryover.
                 if (
                     value.rstrip(")\"'").endswith((".", "!", "?"))
@@ -1528,11 +1529,13 @@ def _shell_region_specs(text: str) -> Iterator[tuple[int, int, bool]]:
                             yield regular, previous, False
                         yield from ((s, e, False) for s, e in header)
                         yield previous_content, previous_end, True
+                        # A command continued into the header is also read across it.
+                        if text[regular:previous].rstrip().endswith(("\\", "|")):
+                            yield regular, previous_end, False
                         in_table = True
                         table_paragraph = paragraph
                         regular = end + 1
-            continues = text[previous_content:previous_end].rstrip(" \t").endswith(("\\", "|"))
-            header_candidate = has_pipe and eligible and not continues
+            header_candidate = has_pipe and eligible
         previous, previous_content, previous_end, previous_paragraph = (
             start,
             content,
