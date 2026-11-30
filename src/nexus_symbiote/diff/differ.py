@@ -395,15 +395,21 @@ def _feed_bound(entries: Any, feeds: frozenset[str]) -> Any:
     Each entry records the digest of the whole bundle, so any refresh rewrites every entry
     although the receipt diff already reports the bundle. What the exports depend on is
     the binding: an entry no receipt records leaves the CycloneDX and VEX exports.
+
+    Every item is wrapped, and only a string digest yields the ``bound`` form, so no JSON
+    an inventory carries (a ``true`` digest, a forged wrapper) can pass for a bound entry.
     """
     if not isinstance(entries, list):
         return entries
     return [
-        {**entry, "db_sha256": entry["db_sha256"] in feeds}
+        {
+            "bound": entry["db_sha256"] in feeds,
+            "entry": {key: value for key, value in entry.items() if key != "db_sha256"},
+        }
         if isinstance(entry, dict)
         and entry.get("source") == "osv-offline"
         and isinstance(entry.get("db_sha256"), str)
-        else entry
+        else {"raw": entry}
         for entry in entries
     ]
 
@@ -423,18 +429,16 @@ def _property_changes(
     changes: list[tuple[str, str, str]] = []
     for key in before.keys() | after.keys():
         old_text, new_text = before.get(key), after.get(key)
-        if old_text == new_text:
-            continue
-        if (
-            key == ADVISORY_PROPERTY
-            and old_text is not None
-            and new_text is not None
-            and _same(
+        if key == ADVISORY_PROPERTY and old_text is not None and new_text is not None:
+            # Identical entries still differ when a rewritten receipt unbinds them, since
+            # the exports keep only entries a receipt of the same snapshot records.
+            if _same(
                 _feed_bound(old[key], feeds[0]),
                 _feed_bound(new[key], feeds[1]),
                 ("properties", key),
-            )
-        ):
+            ):
+                continue
+        elif old_text == new_text:
             continue
         if old_text is None:
             changes.append(("medium", key, "added"))
