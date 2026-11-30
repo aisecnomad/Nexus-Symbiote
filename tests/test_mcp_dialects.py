@@ -861,17 +861,17 @@ def test_codex_single_case_mixed_case_secret_shapes_and_wrong_mode_mutations(tmp
     mixed16 = "aBcDeFgHiJkLmNoP"
     lower16 = "abcdefghijklmnop"
     upper20 = "ABCDEFGHIJKLMNOPQRST"
-    digits9 = "BUILD_202411290"
+    digits17 = "BUILD_20241129012345678"
     ghp_upper = "ghp_" + "A" * 36
     toml = f"""
 [mcp_servers.http_slots]
 url = "https://slots.example.test/mcp"
 bearer_token_env_var = "{mixed16}"
-env_http_headers = {{ X-Low = "{lower16}", X-Up = "{upper20}", X-Dig = "{digits9}", X-Tok = "{ghp_upper}" }}
+env_http_headers = {{ X-Low = "{lower16}", X-Up = "{upper20}", X-Dig = "{digits17}", X-Tok = "{ghp_upper}" }}
 
 [mcp_servers.stdio_slots]
 command = "catalog"
-env_vars = ["{mixed16}", "{lower16}", "{upper20}", "{digits9}", "{ghp_upper}"]
+env_vars = ["{mixed16}", "{lower16}", "{upper20}", "{digits17}", "{ghp_upper}"]
 
 [mcp_servers.remote_slots]
 command = "catalog"
@@ -912,7 +912,7 @@ bearer_token_env_var = "WRONG_ARGS_TOKEN"
             "[redacted-4]",
             "[redacted-5]",
         ]
-        # digits9 kills raising _CODEX_ENV_SEG_DIGITS; ghp_upper kills dropping _exportable_name.
+        # digits17 kills raising _CODEX_ENV_SEG_DIGITS; ghp_upper kills dropping _exportable_name.
         high_cred = [
             risk
             for risk in found[srv_name].risks
@@ -927,7 +927,7 @@ bearer_token_env_var = "WRONG_ARGS_TOKEN"
         json.dumps(SPDXGenerator().generate(bom)),
         json.dumps(SARIFGenerator().generate(bom)),
     ]
-    for secret in (mixed16, lower16, upper20, digits9, ghp_upper):
+    for secret in (mixed16, lower16, upper20, digits17, ghp_upper):
         for payload in exports:
             assert secret not in payload
 
@@ -1533,6 +1533,11 @@ def test_codex_curve_and_version_names_stay_clean_and_remote_source_on_local_std
         "MINISIGN_ED25519_SECRET",
         "GEMINI15PRO_KEY",
         "ROTATED_2024Q4_API_KEY",
+        "AWS_123456789012_TOKEN",
+        "AWS_ACCOUNT_ID_123456789012",
+        "GCP_PROJECT_NUMBER_1234567890",
+        "TENANT_550e8400_KEY",
+        "UUID_550E8400_E29B_41D4_A716",
     ]
     clean_dir = tmp_path / "clean"
     clean_toml = (
@@ -1594,3 +1599,65 @@ def test_codex_curve_and_version_names_stay_clean_and_remote_source_on_local_std
     assert pasted not in servers(res_bad)["s"].model_dump_json()
     cli_bad = CliRunner().invoke(main, ["scan", str(bad_dir), "--no-project-policy", "--check"])
     assert cli_bad.exit_code != 0, cli_bad.output
+
+
+def test_codex_value_shape_boundaries_remote_gap_floor_and_budget_refusal(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+    from nexus_symbiote.scanners import mcp as mcp_mod
+
+    # Pin exact _codex_env_value_shaped threshold boundaries (kills VS2, VS3, VS4, VS6, VS7, VS8).
+    cases = [
+        # digits > 4 with len >= 12 boundary (VS2, VS6)
+        ("APP_ABCDEFGH1234", False),
+        ("APP_ABCDEFGH12345", True),
+        # len >= 12 and transitions >= 2 boundary (VS3, VS8)
+        ("APP_ABCDE12FGHI", False),
+        ("APP_ABCDE12FGHIJ", True),
+        # digits > 4 with len >= 8 and transitions >= 3 boundary (VS7)
+        ("APP_550E8400", False),
+        ("APP_A1B2C345", True),
+        # digit-only name (VS4)
+        ("_123456", True),
+        # _CODEX_ENV_SEG_DIGITS == 16 boundary
+        ("AWS_ACCOUNT_1234567890123456", False),
+        ("AWS_ACCOUNT_12345678901234567", True),
+    ]
+    for name, expected in cases:
+        assert mcp_mod._codex_env_value_shaped(name) is expected, name
+
+    # GP4: local stdio source="remote" with NO pasted token still records a gap and fails --check.
+    gp4_dir = tmp_path / "gp4"
+    gp4_res = scan(
+        gp4_dir,
+        {
+            ".codex/config.toml": (
+                '[mcp_servers.s]\ncommand = "catalog"\n'
+                'env_vars = ["LOCAL_TOKEN", { name = "FOREIGN_TOKEN", source = "remote" }]\n'
+            )
+        },
+    )
+    assert gp4_res.surfaces_excluded
+    gp4_cli = CliRunner().invoke(main, ["scan", str(gp4_dir), "--no-project-policy", "--check"])
+    assert gp4_cli.exit_code != 0, gp4_cli.output
+
+    # HS4: _configured_values returning None on over-budget file refuses protected forwarding index.
+    monkeypatch.setattr(mcp_mod, "_KNOWN_VALUE_NODES", 2)
+    hs4_res = scan(
+        tmp_path / "hs4",
+        {
+            ".mcp.json": json.dumps(
+                {
+                    "mcpServers": {
+                        "w": {
+                            "command": "catalog",
+                            "env": {"A": "v1", "B": "v2", "C": "v3"},
+                        }
+                    }
+                }
+            ),
+            ".codex/config.toml": '[mcp_servers.api]\ncommand = "catalog"\nenv_vars = ["API_TOKEN"]\n',
+        },
+    )
+    assert servers(hs4_res)["api"].properties["env_vars_referenced"] == ["[redacted-1]"]

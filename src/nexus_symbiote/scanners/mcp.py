@@ -2492,7 +2492,7 @@ _CODEX_NAME_DECLARING_FIELDS = frozenset(
 _CODEX_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 # Per-segment single-case ASCII check (allows TF_TOKEN_app_terraform_io while rejecting mixed-case tokens).
 _CODEX_ENV_SEG_SINGLE_CASE = re.compile(r"[A-Z0-9]+|[a-z0-9]+")
-_CODEX_ENV_SEG_DIGITS = 8
+_CODEX_ENV_SEG_DIGITS = 16
 # http::HeaderName::from_bytes accepts ASCII field-name tokens up to 65,535 bytes.
 _CODEX_HTTP_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~A-Za-z0-9-]{1,65535}")
 # Codex's NON_INHERITABLE_ENV_VARS, pinned in docs/collectors.md.
@@ -2896,7 +2896,7 @@ def _codex_env_value_shaped(name: str) -> bool:
             transitions = sum(
                 a.isdigit() != b.isdigit() for a, b in zip(segment, segment[1:], strict=False)
             )
-            if digits > 4 and (len(segment) >= 12 or (len(segment) >= 8 and transitions >= 2)):
+            if digits > 4 and (len(segment) >= 12 or (len(segment) >= 8 and transitions >= 3)):
                 return True
             if len(segment) >= 12 and transitions >= 2:
                 return True
