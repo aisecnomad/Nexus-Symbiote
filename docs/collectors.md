@@ -20,6 +20,56 @@ Every path is relative to the project root. Each collector also bounds what it r
 
 An optional [`agent.yaml` manifest](agent-manifest.md) at the project root names the agent and declares further instruction files and models.
 
+In a Codex `.codex/config.toml`, MCP servers can declare host environment-variable
+names through stdio `env_vars`, or through HTTP `bearer_token_env_var` and
+`env_http_headers`. The native server's `properties.env_vars_referenced` lists
+safe local names. Codex runs a server that has `command` over stdio and one that
+has only `url` over HTTP, ignoring `type` and `transport`, and the collector reads
+the references the same way. Codex refuses a server with neither field, one that
+sets a field of the other transport (such as `env_vars` beside `url`, or `url` or
+`bearer_token_env_var` beside `command`), and a local stdio server with a `remote`
+`env_vars` source. Such a server forwards nothing: the collector exports none of
+its names, records a coverage gap when it declares any, and still raises the high
+`credential_exposure` finding for a value-shaped one. [Codex transport selection](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/config/src/mcp_types.rs#L519-L574)
+A literal stdio environment override takes precedence.
+On Linux and macOS, local Codex stdio compares its custom CA variable names
+without regard to ASCII case when applying overrides. Managed stdio uses exact
+names. [Codex custom CA variables](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/network-proxy/src/certs.rs#L274-L286)
+Explicit remote stdio names appear in `properties.remote_env_vars_referenced`.
+For local and remote stdio servers, the collector omits names that Codex removes
+from the child environment, including explicit `env` assignments. Codex matches
+these names without regard to ASCII case. HTTP bearer and header variables are
+resolved separately. [Codex restricted names](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/protocol/src/shell_environment.rs#L18-L35) · [Codex MCP environment handling](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/rmcp-client/src/utils.rs#L16-L100).
+An `env_http_headers` entry contributes a credential reference only when its
+header name is valid HTTP syntax; declaring more than the per-server header
+limit (64) fails collection for that server, matching `http_headers`. Case
+variants of the same header can reference different variables, so the inventory
+lists each candidate. [Codex header handling](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/rmcp-client/src/utils.rs#L101-L155)
+`blast-radius` uses only the local names when identifying shared credential
+references. Non-local `environment_id` entries record a coverage gap (marking
+`mcp` partial) because remote execution, local-only stdio launch analysis, and
+remote HTTP credential bindings are not fully analyzed; remote HTTP
+`bearer_token_env_var` and `env_http_headers` fields are still checked for
+pasted secret-shaped values.
+Only per-segment single-case ASCII composite variable names (two or more
+`_`-separated segments) or per-segment single-case recognized credential variable
+names are exported in clear. Non-composite or mixed-case ordinary identifiers
+(such as `SystemRoot`, `PYTHONDONTWRITEBYTECODE`, or `AzureAd__ClientSecret`)
+are emitted quietly as counted `[redacted-n]` placeholders with no finding and
+no coverage gap. Entries that are value-shaped (non-identifiers, token-shaped
+strings, or high-transition alphanumeric runs) or that match a masked
+environment, header, parameter, or credential-option literal across collected
+MCP client files are replaced with `[redacted-n]` and recorded as a coverage gap
+(marking `mcp` partial); value-shaped entries also emit a high
+`credential_exposure` finding. Codex name-declaring fields such as
+model-provider `env_key`, `env_key_instructions`, and name-only
+`env_http_headers` entries do not suppress matching variable names unless they
+hold a value-shaped literal. A key named like one of them inside an `env`, header,
+query-parameter or `shell_environment_policy.set` map holds a value, so a
+matching name is withheld. The collector reads declarations without looking up
+the variables. Runtime access and the equality of credential values remain
+unknown.
+
 ## Declarations in application source
 
 The `source` collector uses CPython's source encoding rules and parses files whose imports may name
@@ -42,12 +92,18 @@ and `:=`, conditionals (`if`/`else`, `or`, `and`), an environment variable's def
 f-strings), `str()`, `.lower()`, `.upper()` and `.strip()`, and a dict spread with `**`
 that is written out there or bound once to a name the file reads only to spread it. A
 dict given as `model_kwargs` or `config_kwargs` is read the same way where only SDK calls
-are given it. A name is looked up as Python looks it up: in its function, honouring
-`global` and `nonlocal`, then in the scopes around it, skipping a class body from its
-methods. A parameter's default and a decorator, annotation or base class are read in the
-scope around their function or class. In `or`, a variable read with no default falls
-through to what follows when it is unset, so `os.environ.get("CHAT_MODEL") or
-"gpt-4o"` gives `gpt-4o`.
+are given it. A dict a name holds may still be changed by code the collector does not
+see, through `globals()`, a frame or another module, so it gives a model and can let the
+model run its own code, but only options written at the call say that a weight loader
+runs none: options read through a name leave that question a gap. A name is looked up
+as Python looks it up: in its function, honouring `global` and `nonlocal`, then in the
+scopes around it, skipping a class body from its methods. Until a class body's own
+binding of a name runs, it reads the module's, so both count. A parameter's default and a
+decorator, annotation or base class are read in the scope around their function or
+class. In `or`, a variable read with no default falls through to what follows when it
+is unset, so `os.environ.get("CHAT_MODEL") or "gpt-4o"` gives `gpt-4o`. `str()`, `dict()`
+and an environment read count only where they are named as themselves: a name the file
+binds may hold a `functools.partial` with arguments of its own.
 
 Each model identifier becomes one `model` component for the project at `declared`
 assurance. Its `source_reference` claim names the file and the line of the argument,
@@ -101,12 +157,20 @@ What the reader knows is there and cannot read is a coverage gap:
   attribute, an item or a call other than those above; text joined to something unread,
   or built from itself, which may grow when run again; a loop, `with`, `except` or
   pattern variable; a dict that is changed, handed on, spread from another, bound more
-  than once, by `:=` or to two names at once, or given as options to a call that is
-  not an SDK's; `**options` without a model; a starred positional argument; a path on a host,
-  behind a routing prefix or not; a name of the module that the file also imports, or
-  that an import with `*` may bind; a path or placeholder a call lets run its own code;
-  and text that is no identifier, or a default a
-  variable that cannot be named may override;
+  than once, to two names at once (also by unpacking), with `:=` or updated in place
+  with `|=`, or given as options to a call that is not an SDK's; whether a weight loader
+  given options through a name runs the model's own code; `**options` without a model; a
+  starred positional argument; a path on a host, behind a routing prefix or not; a name
+  of the module that the file also imports, or that an import with `*` may bind, and a
+  builtin such as `str` or `dict` in a file with an import with `*`; `str()`, `dict()` or
+  an environment read reached through a name the file binds, or imported from two
+  places; a name Python binds itself, such as `__doc__`, or mangles in a class, such as
+  `__model`, and one a `type` statement or a type parameter binds; what a tokenizer's
+  `decode()` gives; a name read in the body of a class with a base or a keyword, which its
+  metaclass may give a value first; a parameter annotated with an SDK class whose
+  default is text; `str()` of a value that is no text; a path or placeholder a call
+  lets run its own code; and text that is no identifier, or a default a variable that
+  cannot be named may override;
 - a model that only an environment variable sets, once for each file that reads it so,
   as when its default names no model, such as `None`, `""` or `"default"`;
 - options that a library loading a model here is given and the reader cannot read, such

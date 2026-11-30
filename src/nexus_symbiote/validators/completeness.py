@@ -375,6 +375,7 @@ class CompletenessValidator:
         from nexus_symbiote.scanners import ALL_SCANNERS, ModelScanner
         from nexus_symbiote.scanners.base import Scanner
         from nexus_symbiote.scanners.registry import AllPackagesRegistryScanner, RegistryScanner
+        from nexus_symbiote.source_unicode import apply_source_unicode_findings
         from nexus_symbiote.text_poisoning import apply_text_poisoning_rules
 
         report = self._validate_claims(bom)
@@ -480,6 +481,18 @@ class CompletenessValidator:
         excluded.extend(literal_exclusions)
         for reason in (*literal_failures, *literal_exclusions):
             incomplete("literal_credentials", f"Local collection incomplete: {reason}")
+        unicode_failures: list[str] = []
+        unicode_exclusions: list[str] = []
+        apply_source_unicode_findings(
+            expected,
+            root,
+            exclude_paths=exclude_paths,
+            failures=unicode_failures,
+            exclusions=unicode_exclusions,
+        )
+        excluded.extend(unicode_exclusions)
+        for reason in (*unicode_failures, *unicode_exclusions):
+            incomplete("source_unicode", f"Local collection incomplete: {reason}")
         advisory_unobserved = None
         if advisory_db is not None:
             from nexus_symbiote.scan_advisories import attach_offline_advisories
