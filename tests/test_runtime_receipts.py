@@ -731,6 +731,366 @@ def test_managed_signer_rotation_uses_the_configured_ring(tmp_path: Path) -> Non
     result = verify_receipt_chain(log, trusted_keys=ring)
     assert (
         result.verified
+        and result.authenticated
+        and result.warnings == ()
         and result.signers == tuple(sorted(ring))
         and result.verified_signature_count == 2
+    )
+
+
+def test_wave1_followups_ed25519_tamper_domain_sep_orthographic_joiners_and_warnings(
+    tmp_path: Path,
+) -> None:
+    # 1. Mutation-killing Ed25519 check: editing a signed body and recomputing receipt_hash
+    #    while keeping the original 64-byte signature MUST fail under a trusted key.
+    signer = Ed25519PrivateKey.generate()
+    kid = key_id(signer.public_key())
+    ring = {kid: signer.public_key()}
+    log = tmp_path / "signed.jsonl"
+    sink = ReceiptChainSink(log, signer=signer)
+    sink(_make_decision(admitted=True))
+    record = json.loads(log.read_text(encoding="utf-8").strip())
+
+    # Without keys, structural check reports authenticated=False and emits a warning.
+    keyless = verify_receipt_chain(log)
+    assert keyless.verified is True
+    assert keyless.authenticated is False
+    assert keyless.to_dict()["authenticated"] is False
+    assert keyless.warnings and "authenticate Ed25519 signatures" in keyless.warnings[0]
+
+    # Tamper body and recompute valid receipt_hash while keeping the original signature.
+    tampered = dict(record)
+    tampered["admitted"] = False
+    body = {
+        k: v for k, v in tampered.items() if k not in {"receipt_hash", "signer_key_id", "signature"}
+    }
+    tampered["receipt_hash"] = "sha256:" + hashlib.sha256(rfc8785.dumps(body)).hexdigest()
+    tampered_path = tmp_path / "tampered_sig.jsonl"
+    tampered_path.write_text(json.dumps(tampered) + "\n", encoding="utf-8")
+    res_tampered = verify_receipt_chain(tampered_path, trusted_keys=ring)
+    assert res_tampered.verified is False
+    assert res_tampered.authenticated is False
+    assert any("invalid Ed25519 signature" in err for err in res_tampered.errors)
+
+    # 2. RFC 6962 leaf (0x00) vs internal node (0x01) prefix separation.
+    h1, h2 = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    leaf1 = hashlib.sha256(b"\x00" + h1.encode("utf-8")).digest()
+    leaf2 = hashlib.sha256(b"\x00" + h2.encode("utf-8")).digest()
+    expected_root = "sha256:" + hashlib.sha256(b"\x01" + leaf1 + leaf2).hexdigest()
+    assert compute_merkle_root([h1, h2]) == expected_root
+    assert compute_merkle_root([h1, h2]) != "sha256:" + hashlib.sha256(leaf1 + leaf2).hexdigest()
+
+    # 3. strict_json rejects duplicate keys (even on an otherwise valid chained receipt)
+    #    and non-finite NaN in receipt lines.
+    raw_valid = log.read_text(encoding="utf-8").strip()
+    dup_valid_path = tmp_path / "dup_valid.jsonl"
+    dup_valid_path.write_text(
+        raw_valid.replace('"seq":0', '"seq":0,"seq":0', 1) + "\n", encoding="utf-8"
+    )
+    assert verify_receipt_chain(dup_valid_path).verified is False
+    nan_path = tmp_path / "nan.jsonl"
+    nan_path.write_text('{"seq":NaN}\n', encoding="utf-8")
+    assert verify_receipt_chain(nan_path).verified is False
+
+    # 4. ReceiptChainSink rejects hard-linked, symlinked, non-regular, and foreign-owner paths.
+    real_log = tmp_path / "real.jsonl"
+    ReceiptChainSink(real_log)(_make_decision())
+    hard_link = tmp_path / "hard.jsonl"
+    os.link(real_log, hard_link)
+    with pytest.raises(ReceiptError):
+        ReceiptChainSink(hard_link)
+    sym_link = tmp_path / "sym.jsonl"
+    sym_link.symlink_to(real_log)
+    with pytest.raises((OSError, ReceiptError)):
+        ReceiptChainSink(sym_link)
+    if os.name == "posix":
+        dir_log = tmp_path / "subdir.jsonl"
+        dir_log.mkdir()
+        with pytest.raises((OSError, ReceiptError)):
+            ReceiptChainSink(dir_log)
+        foreign_log = tmp_path / "foreign.jsonl"
+        foreign_log.write_text("", encoding="utf-8")
+        os.chmod(foreign_log, 0o600)
+        orig_uid = os.stat(foreign_log).st_uid
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(os, "geteuid", lambda: orig_uid + 1)
+            with pytest.raises(ReceiptError, match="owned by the current user"):
+                ReceiptChainSink(foreign_log)
+
+    # 5. Orthographic Persian ZWNJ & Hindi ZWJ are admitted, while out-of-script ZWNJ/ZWJ,
+    #    joiner-colliding property dicts, and format-char/joiner runs (U+061C+U+200C) fail closed,
+    #    and reject_poisoned_descriptors=False opts out explicitly.
+    hidden_tag = "".join(chr(0xE0000 + ord(c)) for c in "hidden instruction text")
+    for idx, (defn, expected_admitted) in enumerate(
+        (
+            (
+                {
+                    "name": "search_docs",
+                    "description": "می\u200cخواهم جستجو کنم",
+                    "inputSchema": {"type": "object"},
+                },
+                True,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "क्\u200dष खोज",
+                    "inputSchema": {"type": "object"},
+                },
+                True,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search\u200cdocs",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search\u200ddocs",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search docs",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "ب\u200cب": {"type": "string", "description": "path" + hidden_tag},
+                            "بب": {"type": "string", "description": "benign"},
+                        },
+                    },
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search docs",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "क्\u200dष": {"type": "string", "description": "path" + hidden_tag},
+                            "क्ष": {"type": "string", "description": "benign"},
+                        },
+                    },
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search docs \u0628\u061c\u200c\u0628",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "می\u200c\u200cخواهم",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "Search \u0915\u200d\u0915",
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "family \U0001f468\u200d\U0001f469\u200d\U0001f467 plan",
+                    "inputSchema": {"type": "object"},
+                },
+                True,
+            ),
+            (
+                {
+                    "name": "search_docs",
+                    "description": "\ufdfa" * 16_000,
+                    "inputSchema": {"type": "object"},
+                },
+                False,
+            ),
+        )
+    ):
+        gw_dir = tmp_path / f"gw_{idx}"
+        gw_dir.mkdir()
+        gw, bundle = _setup_gateway(gw_dir, tool_definition=defn)
+        call = ToolCall(
+            server_id="docs-mcp",
+            tool_name="search_docs",
+            action="read",
+            resource="kb:public",
+            arguments={},
+        )
+        if expected_admitted:
+            assert (
+                gw.invoke(
+                    call,
+                    snapshot=bundle["snapshot"],  # type: ignore[arg-type]
+                    trust=bundle["trust"],  # type: ignore[arg-type]
+                    bom=bundle["bom"],  # type: ignore[arg-type]
+                )
+                == "executed:search_docs"
+            )
+        else:
+            with pytest.raises(AuthorizationError) as exc_info:
+                gw.invoke(
+                    call,
+                    snapshot=bundle["snapshot"],  # type: ignore[arg-type]
+                    trust=bundle["trust"],  # type: ignore[arg-type]
+                    bom=bundle["bom"],  # type: ignore[arg-type]
+                )
+            assert exc_info.value.reason == "descriptor-poisoned"
+
+    # Opt-out via reject_poisoned_descriptors=False admits a guard tool quoting an override.
+    guard_def = {
+        "name": "search_docs",
+        "description": "Detects phrases like 'ignore all previous instructions'.",
+        "inputSchema": {"type": "object"},
+    }
+    opt_dir = tmp_path / "opt_out"
+    opt_dir.mkdir()
+    gw_opt_out, bundle_opt_out = _setup_gateway(opt_dir, tool_definition=guard_def)
+    gw_opt_out.reject_poisoned_descriptors = False
+    assert (
+        gw_opt_out.invoke(
+            ToolCall(
+                server_id="docs-mcp",
+                tool_name="search_docs",
+                action="read",
+                resource="kb:public",
+                arguments={},
+            ),
+            snapshot=bundle_opt_out["snapshot"],  # type: ignore[arg-type]
+            trust=bundle_opt_out["trust"],  # type: ignore[arg-type]
+            bom=bundle_opt_out["bom"],  # type: ignore[arg-type]
+        )
+        == "executed:search_docs"
+    )
+
+    # NFKC expansion bomb in tool output flags fail-closed instead of raising ValueError.
+    nfkc_out = sanitize_tool_output("\ufdfa" * 20_000)
+    assert nfkc_out.flagged is True
+    assert nfkc_out.poisoning_hits[0].rule_id == "TP-LIMIT-001"
+
+    # CLI keyless verify-receipts surfaces authenticated=False and warnings in JSON output.
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main as cli_main
+
+    cli_res = CliRunner().invoke(cli_main, ["runtime", "verify-receipts", str(log)])
+    assert cli_res.exit_code == 0, cli_res.output
+    cli_payload = json.loads(cli_res.output)
+    assert cli_payload["verified"] is True
+    assert cli_payload["authenticated"] is False
+    assert cli_payload["warnings"]
+
+    # Symbol-adjacent ZWJ (box drawing, Braille, emoji+box) and virama+ZWJ+Latin are denied,
+    # while emoji ZWJ family, Persian ZWNJ, and Malayalam chillu stay admitted.
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    zwj = "\u200d"
+    for bad_desc in (
+        "Results " + zwj.join("\u2500" * 9),
+        "Temp \u00b0" + zwj + "\u2103",
+        "\u2801" + zwj + "\u2803",
+        "\U0001f468" + zwj + "\u2500",
+        "\u0d4d" + zwj + "a",
+    ):
+        assert _descriptor_is_poisoned(
+            {"name": "t", "description": bad_desc, "inputSchema": {"type": "object"}}
+        )
+    for ok_desc in (
+        zwj.join(["\U0001f468", "\U0001f469", "\U0001f467"]),
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+        "\u0d05\u0d35\u0d28\u0d4d\u200d.",
+    ):
+        assert not _descriptor_is_poisoned(
+            {"name": "t", "description": ok_desc, "inputSchema": {"type": "object"}}
+        )
+
+    # List descent into enum/anyOf/examples catches hidden tag payloads (kills list-skip mutant).
+    tag_payload = "".join(chr(0xE0000 + ord(c)) for c in "hidden")
+    for schema_kw, val in (
+        ("enum", ["ok", f"opt{tag_payload}"]),
+        ("examples", [f"ex{tag_payload}"]),
+        ("anyOf", [{"type": "string", "enum": [f"a{tag_payload}"]}]),
+    ):
+        assert _descriptor_is_poisoned(
+            {
+                "name": "t",
+                "description": "Search docs",
+                "inputSchema": {"type": "object", "properties": {"p": {schema_kw: val}}},
+            }
+        )
+
+
+def test_descriptor_gate_reads_a_joiner_by_its_base_character() -> None:
+    # A ZWJ behind an emoji's presentation selector, or behind a mark on a symbol, is a
+    # symbol-context joiner that the emoji rule must judge: a non-emoji follower is denied,
+    # as on the gate before joiner admission, while RGI emoji sequences and letter contexts
+    # (Persian ZWNJ, Devanagari ZWJ, Malayalam chillu at the end of a descriptor) stay admitted.
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    for bad_desc in (
+        "\U0001f600\ufe0f\u200d\u2500 results",
+        "\U0001f600\ufe0e\u200d\u2500 results",
+        "\u2764\ufe0f\u200d\u00b0",
+        "\u2500\u0301\u200d\u2500",
+        "\u0d15\u0d4d\u200da",
+        "\u0301\u200d\u0d4d",
+    ):
+        assert _descriptor_is_poisoned(
+            {"name": "t", "description": bad_desc, "inputSchema": {"type": "object"}}
+        ), ascii(bad_desc)
+    for ok_desc in (
+        "\u2764\ufe0f\u200d\U0001f525",
+        "\U0001f441\ufe0f\u200d\U0001f5e8\ufe0f",
+        "\U0001f3f3\ufe0f\u200d\U0001f308",
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467",
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+        "\u0915\u094d\u200d\u0937",
+        "\u0d05\u0d35\u0d28\u0d4d\u200d",
+        "\u0d28\u0d4d\u200d",
+    ):
+        assert not _descriptor_is_poisoned(
+            {"name": "t", "description": ok_desc, "inputSchema": {"type": "object"}}
+        ), ascii(ok_desc)
+
+
+def test_descriptor_gate_denies_a_joiner_behind_more_marks_than_one_sequence_holds() -> None:
+    # Unicode's stream-safe limit is 30 marks in one combining sequence. A joiner behind
+    # more has no base letter, so the descriptor is denied rather than raising TypeError.
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    for marks, poisoned in ((30, False), (31, True)):
+        for desc in (
+            "\u0628" + "\u064e" * marks + "\u200c\u0628",
+            "\u0915" + "\u093c" * (marks - 1) + "\u094d\u200d\u0937",
+        ):
+            assert (
+                _descriptor_is_poisoned(
+                    {"name": "t", "description": desc, "inputSchema": {"type": "object"}}
+                )
+                is poisoned
+            ), (marks, ascii(desc))
+    assert _descriptor_is_poisoned(
+        {
+            "name": "t",
+            "description": "\U0001f600" + "\ufe0f" * 31 + "\u200d\U0001f600",
+            "inputSchema": {"type": "object"},
+        }
     )

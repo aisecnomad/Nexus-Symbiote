@@ -1612,21 +1612,75 @@ def _validate_rings(
         )
 
 
+_JOINERS = "\u200c\u200d"
+# Marks a joiner's base letter may carry; Unicode's stream-safe limit for one combining sequence.
+_MAX_JOINER_MARKS = 30
+
+
+def _joiner_base(text: str, index: int) -> str:
+    """The character the joiner at ``index`` attaches to, behind at most 30 marks.
+
+    An empty string means there is none within that limit, so the joiner has no base.
+    """
+    import unicodedata
+
+    position = index - 1
+    while position >= 0 and unicodedata.category(text[position])[0] == "M":
+        if index - position > _MAX_JOINER_MARKS:
+            return ""
+        position -= 1
+    return text[position] if position >= 0 else ""
+
+
+def _without_ordinary_joiners(text: str) -> str:
+    """Return ``text`` without ZWNJ/ZWJ joiners kept as ordinary letter/mark spelling.
+
+    Uses ``neutral_text`` (RFC 5892 contextual rules for Arabic/Persian/Indic):
+    ordinary joiners following a letter, or a mark on a letter, stay identical in
+    ``neutral_text`` and are omitted so hidden-character counting ignores them; a
+    joiner following a symbol, or a mark on a symbol such as an emoji's U+FE0F
+    presentation selector, is retained so ``definition_text_risks``'s emoji context
+    decides (allowing pictograph ZWJ sequences while denying box/Braille joiners),
+    and virama+ZWJ followed by a different-script letter stays flagged.
+    """
+    if "\u200c" not in text and "\u200d" not in text:
+        return text
+    import unicodedata
+
+    from nexus_symbiote.core.identifiers import _script_word, neutral_text
+
+    kept = neutral_text(text)
+    out: list[str] = []
+    for index, (char, neutral) in enumerate(zip(text, kept, strict=True)):
+        if char in _JOINERS and neutral == char and index > 0:
+            prev = text[index - 1]
+            base = _joiner_base(text, index)
+            if base and unicodedata.category(base)[:1] == "L":
+                if char == "\u200d" and unicodedata.combining(prev) == 9 and index + 1 < len(text):
+                    nxt = text[index + 1]
+                    if unicodedata.category(nxt)[0] == "L" and _script_word(nxt) != _script_word(
+                        prev
+                    ):
+                        out.append(char)
+                        continue
+                continue
+        out.append(char)
+    return "".join(out)
+
+
 def _descriptor_is_poisoned(definition: Mapping[str, Any]) -> bool:
     """Check a served tool descriptor for hidden characters or text-poisoning directives.
 
-    Only high and critical hidden-text findings count: directional marks and line
-    separators are rated lower because ordinary right-to-left and pasted text holds them.
+    Only high and critical hidden-text findings count: directional marks, line
+    separators, and ordinary orthographic joiners (Arabic/Persian ZWNJ, Indic ZWJ,
+    emoji ZWJ sequences) are allowed because ordinary multilingual text holds them.
+    Collects every key and value flatly so joiner-distinct keys never collide.
     """
     from nexus_symbiote.core.enums import RiskSeverity
     from nexus_symbiote.scanners.prompt import definition_text_risks
     from nexus_symbiote.text_poisoning import scan_text_block
 
-    if any(
-        risk.severity in (RiskSeverity.CRITICAL, RiskSeverity.HIGH)
-        for risk in definition_text_risks(definition, "served-tool", include_name=True)
-    ):
-        return True
+    raw_strings: list[str] = []
     pending: list[object] = [definition]
     while pending:
         item = pending.pop()
@@ -1636,9 +1690,21 @@ def _descriptor_is_poisoned(definition: Mapping[str, Any]) -> bool:
         elif isinstance(item, list):
             pending.extend(item)
         elif isinstance(item, str) and item:
-            if scan_text_block(item, surface="served-tool", is_tool_surface=True):
-                return True
-    return False
+            raw_strings.append(item)
+
+    cleaned_strings = [_without_ordinary_joiners(text) for text in raw_strings]
+    if any(
+        risk.severity in (RiskSeverity.CRITICAL, RiskSeverity.HIGH)
+        for risk in definition_text_risks(cleaned_strings, "served-tool", include_name=True)
+    ):
+        return True
+    try:
+        return any(
+            scan_text_block(text, surface="served-tool", is_tool_surface=True)
+            for text in raw_strings
+        )
+    except (ValueError, RecursionError):
+        return True
 
 
 class ReferenceGateway(Generic[T]):

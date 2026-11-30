@@ -396,6 +396,7 @@ _RULE_DESCRIPTIONS: dict[str, str] = {
     "II-OVR-001": "prompt-injection instruction override directive",
     "II-AUD-002": "automated-auditor or scanner deception directive",
     "TP-SIDENOTE-004": "side-channel parameter targeting or read-only annotation contradiction",
+    "TP-LIMIT-001": "lexical normalization or nesting limit exceeded (fail-closed screening)",
 }
 
 
