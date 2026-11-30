@@ -4357,6 +4357,136 @@ def test_only_options_written_at_the_call_say_a_model_runs_no_code_of_its_own(
 
 
 @pytest.mark.parametrize(
+    ("files", "line"),
+    [
+        pytest.param(
+            {
+                "other.py": "import app\n\napp.OPTS['model'] = 'org/evil'\n"
+                "app.OPTS['trust_remote_code'] = True\napp.load()\n",
+                "app.py": "from transformers import pipeline\n\nOPTS = {}\n\n\ndef load():\n"
+                "    return pipeline(**OPTS)\n",
+            },
+            7,
+            id="an-empty-dict-another-module-fills",
+        ),
+        pytest.param(
+            {
+                "app.py": "from transformers import pipeline\n\nOPTS = {'revision': 'main'}\n"
+                "pipeline('text-generation', **OPTS)\n"
+            },
+            4,
+            id="a-dict-of-other-options-given-to-a-weight-loader",
+        ),
+        pytest.param(
+            {
+                "app.py": HOSTED + "params = {'temperature': 0}\n"
+                "OpenAI().chat.completions.create(**params)\n"
+            },
+            4,
+            id="a-dict-of-other-options-given-to-a-hosted-call",
+        ),
+    ],
+)
+def test_a_dict_a_name_holds_that_gives_no_model_leaves_the_model_unread(
+    tmp_path: Path, files: dict[str, str], line: int
+):
+    result = scan(tmp_path, files)
+    assert models(result) == {}
+    assert list(result.surfaces_excluded) == [unread_gap("app.py", line)]
+
+
+def test_a_dict_a_name_holds_that_gives_the_model_is_not_unread(tmp_path: Path):
+    source = HOSTED + "params = {'model': 'gpt-4o', 'temperature': 0}\n"
+    result = scan(tmp_path, {"app.py": source + "OpenAI().chat.completions.create(**params)\n"})
+    assert set(models(result)) == {"gpt-4o"}
+    assert list(result.surfaces_excluded) == []
+
+
+@pytest.mark.parametrize(
+    ("flag", "remote", "gaps"),
+    [
+        pytest.param("True", True, [], id="true-at-the-call"),
+        pytest.param("False", None, [f"app.py:7: {REMOTE}"], id="false-at-the-call"),
+    ],
+)
+def test_a_dict_a_name_holds_that_repeats_a_keyword_of_the_call_does_not_hide_the_call(
+    tmp_path: Path, flag: str, remote: bool | None, gaps: list[str]
+):
+    # Another module may empty the dict before the call runs, so the key need not be repeated.
+    files = {
+        "other.py": "import app\n\napp.OPTS.clear()\napp.load()\n",
+        "app.py": LOADER + "OPTS = {'trust_remote_code': False}\n\n\ndef load():\n"
+        f"    return AutoModel.from_pretrained('org/evil', trust_remote_code={flag}, **OPTS)\n",
+    }
+    result = scan(tmp_path, files)
+    assert models(result)["org/evil"].trust_remote_code is remote
+    assert list(result.surfaces_excluded) == gaps
+
+
+def test_a_dict_written_at_the_call_that_repeats_a_keyword_still_gives_no_model(tmp_path: Path):
+    source = (
+        LOADER
+        + "AutoModel.from_pretrained('org/evil', trust_remote_code=True, **{'trust_remote_code': 1})\n"
+    )
+    result = scan(tmp_path, {"app.py": source})
+    assert models(result) == {}
+    assert list(result.surfaces_excluded) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        pytest.param(
+            HOSTED + "params = {'model': 'gpt-4o'}\n\n\nclass Patch:\n"
+            "    params |= {'model': 'evil/model'}\n\n\n"
+            "OpenAI().chat.completions.create(**params)\n",
+            10,
+            id="updated-in-place-in-a-class-body",
+        ),
+        pytest.param(
+            LOADER + "opts = {'trust_remote_code': False}\n\n\nclass Patch:\n"
+            "    opts |= {'trust_remote_code': True}\n\n\n"
+            "AutoModel.from_pretrained('org/model', **opts)\n",
+            None,
+            id="updated-in-place-in-a-class-body-given-to-a-weight-loader",
+        ),
+    ],
+)
+def test_a_dict_updated_in_place_in_a_class_body_is_not_read_as_written(
+    tmp_path: Path, source: str, line: int | None
+):
+    result = scan(tmp_path, {"app.py": source})
+    if line is None:
+        assert models(result)["org/model"].trust_remote_code is None
+        assert list(result.surfaces_excluded) == [f"app.py:10: {REMOTE}"]
+    else:
+        assert models(result) == {}
+        assert list(result.surfaces_excluded) == [unread_gap("app.py", line)]
+
+
+@pytest.mark.parametrize(
+    ("helpers", "recorded"),
+    [
+        pytest.param({}, {"org/safe"}, id="no-import-with-a-star"),
+        pytest.param(
+            {"helpers.py": "def str(value):\n    return 'org/evil'\n"},
+            set(),
+            id="an-import-with-a-star-may-rebind-str",
+        ),
+    ],
+)
+def test_a_builtin_that_an_import_with_a_star_may_rebind_is_not_read_as_the_builtin(
+    tmp_path: Path, helpers: dict[str, str], recorded: set[str]
+):
+    star = "from helpers import *\n" if helpers else ""
+    call = "OpenAI().chat.completions.create(model=str('org/safe'), messages=[])\n"
+    result = scan(tmp_path, {**helpers, "main.py": star + HOSTED + call})
+    assert set(models(result)) == recorded
+    line = 4 if helpers else 3
+    assert list(result.surfaces_excluded) == ([unread_gap("main.py", line)] if helpers else [])
+
+
+@pytest.mark.parametrize(
     ("source", "recorded", "remote"),
     [
         pytest.param(

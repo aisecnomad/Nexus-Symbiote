@@ -421,6 +421,10 @@ class PythonReader:
             elif isinstance(node, ast.NamedExpr):
                 # ``b := {...}`` is also a value, which what holds it may keep or change.
                 module.touched.add(node.target.id)
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                # In a class body ``opts |= {...}`` updates the dict the module binds in place,
+                # though only the class binds the name again.
+                module.touched.add(node.target.id)
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 if id(node) not in module.spread:
                     module.touched.add(node.id)
@@ -744,7 +748,8 @@ class PythonReader:
         resolved = self._resolve(module, node.id, node)
         if resolved is None:
             found = self._import_origin(module, node.id)
-            if found is None and node.id in _BUILTINS:
+            if found is None and node.id in _BUILTINS and not module.starred:
+                # An import with ``*`` may bind ``str`` or ``dict`` to a function of the project.
                 return f"builtins.{node.id}"
             return found
         key, values = resolved
@@ -1158,11 +1163,16 @@ class PythonReader:
         for keyword in call.keywords:
             spelled = None if keyword.arg is not None else self._spread(module, keyword.value)
             if spelled is not None:
+                by_name = isinstance(keyword.value, ast.Name)
                 if keywords.keys() & spelled.keys():
-                    # Python refuses a call given one keyword twice, so it gives no model.
-                    return
+                    if not by_name:
+                        # Python refuses a call given one keyword twice, so it gives no model.
+                        return
+                    # A dict a name holds may no longer repeat the key when the call runs.
+                    spread.append(keyword.value)
+                    continue
                 keywords.update(spelled)
-                if isinstance(keyword.value, ast.Name):
+                if by_name:
                     held.append(keyword.value)
             elif keyword.arg is None:
                 spread.append(keyword.value)
@@ -1187,8 +1197,9 @@ class PythonReader:
             named = self._resolve(module, function.id, function)
         handed = named is not None and all(isinstance(value.node, ast.arg) for value in named[1])
         if not (found or unread or keywords.keys() & MODEL_KEYWORDS) and (origin or not handed):
-            # ``**options`` may hold the model, unless a wrapper hands it to what it was given.
-            unread.extend(spread)
+            # ``**options`` may hold the model, unless a wrapper hands it to what it was given;
+            # so may a dict a name holds, which code the reader does not see may add it to.
+            unread.extend([*spread, *held])
         if local:
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
             return

@@ -77,11 +77,12 @@ What the reader knows is there and cannot read is a coverage gap:
   attribute, an item or a call other than those above; text joined to something unread,
   or built from itself, which may grow when run again; a loop, `with`, `except` or
   pattern variable; a dict that is changed, handed on, spread from another, bound more
-  than once, to two names at once (also by unpacking) or with `:=`, or given as options
-  to a call that is not an SDK's; whether a weight loader given options through a name
+  than once, to two names at once (also by unpacking), with `:=` or updated in place
+  with `|=`, or given as options to a call that is not an SDK's; whether a weight loader given options through a name
   runs the model's own code; `**options` without a model; a starred positional
   argument; a path on a host, behind a routing prefix or not; a name of the module that
-  the file also imports, or that an import with `*` may bind; a path or placeholder a
+  the file also imports, or that an import with `*` may bind, and a builtin such as `str`
+  or `dict` in a file with an import with `*`; a path or placeholder a
   call lets run its own code; and text that is no identifier, or a default a variable
   that cannot be named may override;
 - a model that only an environment variable sets, once for each file that reads it so,
