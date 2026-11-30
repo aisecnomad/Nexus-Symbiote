@@ -1313,7 +1313,8 @@ def typescript_identifiers(source: bytes, suffix: str) -> Iterator[tuple[int, st
         raise _RefusedError("invalid syntax")
     for node in _nodes(root, limits.bound("ts-nodes")):
         if node.child_count == 0 and (
-            node.type == "identifier" or node.type.endswith("_identifier")
+            node.type in {"identifier", "shorthand_property_identifier_pattern"}
+            or node.type.endswith("_identifier")
         ):
             yield node.start_point.row + 1, _name(node)
 

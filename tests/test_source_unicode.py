@@ -1017,3 +1017,74 @@ def test_the_ast_path_is_taken_only_for_a_line_over_the_tokenizer_cap(
     assert apply_source_unicode_findings(AIBOM(components=[long_srv]), tmp_path) == 1
     assert calls == [len(long.encode("utf-8"))]
     assert long_srv.risks[0].detail == short_srv.risks[0].detail.replace("short", "long")
+
+
+def test_non_text_and_punycode_pep263_cookies_do_not_crash_scan(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+    from nexus_symbiote.source_unicode import _decode_source
+
+    for codec in ("rot_13", "punycode"):
+        raw = f"# -*- coding: {codec} -*-\nprint(1)\n".encode("ascii")
+        assert isinstance(_decode_source(raw, ".py"), str)
+    # Also verify non-ASCII bytes with punycode do not raise UnicodeError.
+    assert isinstance(_decode_source(b"# -*- coding: punycode -*-\n\xff\xfe\n", ".py"), str)
+
+    skill_script = tmp_path / ".claude" / "skills" / "demo" / "scripts" / "helper.py"
+    skill_script.parent.mkdir(parents=True)
+    skill_script.write_bytes(b"# -*- coding: rot_13 -*-\nprint(1)\n")
+    res = CliRunner().invoke(main, ["scan", str(tmp_path), "--report-only", "--no-project-policy"])
+    assert res.exit_code == 0, res.output
+    assert "internal error" not in res.output.lower()
+
+
+def test_js_syntax_bytes_budget_fails_closed_without_parsing_separators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nexus_symbiote import limits
+    from nexus_symbiote.scanners import ts_tools
+
+    called = False
+
+    def _boom(*_args: object, **_kwargs: object) -> frozenset[int]:
+        nonlocal called
+        called = True
+        raise AssertionError("tree-sitter must not run past syntax-bytes")
+
+    monkeypatch.setattr(ts_tools, "typescript_literal_separators", _boom)
+    big_js = tmp_path / "big.js"
+    big_js.write_text('const s = "a\u2028b"; // ' + "x" * 120 + "\n", encoding="utf-8")
+    srv = _server("big.js")
+    bom = AIBOM(components=[srv])
+    with limits.applied(limits.resolve(["syntax-bytes=16"], {})):
+        apply_source_unicode_findings(bom, tmp_path)
+    assert not called
+    assert any(
+        r.category == "line_separators" and r.severity is RiskSeverity.CRITICAL for r in srv.risks
+    ), srv.risks
+
+
+def test_ts_shorthand_destructuring_and_nel_alongside_line_separator(tmp_path: Path) -> None:
+    for idx, code in enumerate(
+        (
+            "const { s\u0435nd } = obj;\n",
+            "function f({ is_r\u03c3ot }) { return 1; }\n",
+            "const { s\u0435nd = 1 } = obj;\n",
+        )
+    ):
+        name = f"shorthand_{idx}.ts"
+        (tmp_path / name).write_text(code, encoding="utf-8")
+        srv = _server(name)
+        added = apply_source_unicode_findings(AIBOM(components=[srv]), tmp_path)
+        assert added >= 1 and any(
+            r.category == "identifier_characters" and r.severity is RiskSeverity.HIGH
+            for r in srv.risks
+        ), (idx, srv.risks)
+
+    nel_js = tmp_path / "nel_and_ls.js"
+    nel_js.write_text('const a = "\u0085";\nconst b = "\u2028";\n', encoding="utf-8")
+    srv_nel = _server("nel_and_ls.js")
+    apply_source_unicode_findings(AIBOM(components=[srv_nel]), tmp_path)
+    details = " ".join(r.detail for r in srv_nel.risks if r.category == "line_separators")
+    assert "U+0085" in details and "U+2028" in details, srv_nel.risks

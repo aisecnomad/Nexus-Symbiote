@@ -132,8 +132,11 @@ def _decode_source(raw: bytes, suffix: str) -> str:
         raw = raw[2:]
     try:
         return raw.decode(encoding)
-    except UnicodeDecodeError:
-        return raw.decode(encoding, errors="replace")
+    except (UnicodeError, LookupError):
+        try:
+            return raw.decode(encoding, errors="replace")
+        except (UnicodeError, LookupError):
+            return raw.decode("utf-8", errors="replace")
 
 
 _NAMED_AST_TYPES = tuple(
@@ -579,7 +582,10 @@ def apply_source_unicode_findings(
                 )
                 literal_separators: frozenset[int] | None = None
                 if suffix in SCRIPT_SUFFIXES and _SEPARATORS.search(text):
-                    literal_separators = _literal_separator_offsets(parsed, suffix)
+                    if len(raw) > limits.bound("syntax-bytes").value:
+                        literal_separators = frozenset()
+                    else:
+                        literal_separators = _literal_separator_offsets(parsed, suffix)
                 group = owners[rel_path]
                 named = {
                     component.name
@@ -666,6 +672,11 @@ def apply_source_unicode_findings(
                                 )
                                 first_loc.setdefault("line_separators", where)
                         else:
+                            if "\u0085" in line:
+                                line_separators["\u0085"] = line_separators.get(
+                                    "\u0085", 0
+                                ) + line.count("\u0085")
+                                first_loc.setdefault("line_separators", where)
                             offset = line_start
                             consumed = 0
                             for match in _SEPARATORS.finditer(line):
