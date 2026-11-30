@@ -63,10 +63,10 @@ _HIDDEN_CATEGORIES = frozenset(
     {"invisible_characters", "bidi_override", "directional_marks", "tag_characters"}
 )
 # Greek letters that formula code pairs with Latin letters, as in ``Δt`` or ``μs``, and
-# that UTS #39 confusables map to no ASCII letter. Alpha, gamma, iota, nu, omicron, rho,
-# sigma, upsilon and the capitals that read as Latin ones are not here: a name holding
-# one is a lookalike, whatever else it holds.
-_SCIENTIFIC_GREEK = frozenset("ΓΔΘΛΞΠΣΦΨΩβδεζθλμξπφψϑϕϖ")
+# whose UTS #39 confusable prototypes hold no ASCII letter. Alpha, gamma, iota, nu, omicron,
+# rho, sigma, upsilon, theta (a barred ``O``) and the capitals that read as Latin ones are
+# not here: a name holding one is a lookalike, whatever else it holds.
+_SCIENTIFIC_GREEK = frozenset("ΓΔΛΞΠΣΦΨΩβδεζλμξπφψϕϖ")
 _SEPARATORS = re.compile("[\u2028\u2029]")
 
 

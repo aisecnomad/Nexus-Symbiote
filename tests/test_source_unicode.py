@@ -722,6 +722,9 @@ _SPOOFS = (
     "is_r\u03c3ot = 7",  # sigma reads as o
     "t\u03c3ken = 8",
     "\u03f2md = 9",  # lunate sigma reads as c
+    "is_r\u03b8ot = 10",  # theta reads as a barred o (UTS #39: O with a stroke overlay)
+    "\u0398K = 11",  # capital theta reads as O
+    "is_r\u03d1ot = 12",  # theta symbol, which UTS #39 maps to the same barred O
 )
 
 
@@ -759,7 +762,9 @@ def test_homoglyph_spoofs_are_per_line_high_findings_that_count_toward_the_cap(
     (project / "server.py").write_text(
         "\n".join(
             f"s{letter}_{i} = {i}"
-            for i, letter in enumerate("\u04af\u03c7\u03f9\u0433\u03b3\u0461\u0474\u03c3" * 5)
+            for i, letter in enumerate(
+                "\u04af\u03c7\u03f9\u0433\u03b3\u0461\u0474\u03c3\u03b8\u0398" * 4
+            )
         )
         + "\n",
         encoding="utf-8",
@@ -773,6 +778,24 @@ def test_homoglyph_spoofs_are_per_line_high_findings_that_count_toward_the_cap(
     assert failures == [
         f"server.py: more than {MAX_FINDINGS} source Unicode findings; not collected"
     ]
+
+
+def test_theta_lookalikes_fail_both_gates(tmp_path: Path) -> None:
+    """UTS #39 maps theta to a barred ``O``, so ``is_r\u03b8ot`` is a lookalike, not a formula."""
+    project = tmp_path / "theta"
+    project.mkdir()
+    (project / "server.py").write_text(
+        'from mcp.server.fastmcp import FastMCP\nserver = FastMCP("t")\n'
+        + "\n".join(f"is_r\u03b8ot_{i} = {i}" for i in range(40))
+        + "\n",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    scan = ["scan", "--no-project-policy", str(project)]
+    assert runner.invoke(main, [*scan, "--check"]).exit_code == 1
+    inventory = tmp_path / "theta.json"
+    assert runner.invoke(main, [*scan, "--report-only", "-o", str(inventory)]).exit_code == 0
+    assert runner.invoke(main, ["risk", "--no-project-policy", str(inventory)]).exit_code == 1
 
 
 def test_scientific_greek_names_group_low_at_their_first_line_and_hide_no_spoof(
