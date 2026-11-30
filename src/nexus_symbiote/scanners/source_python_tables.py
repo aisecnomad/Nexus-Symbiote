@@ -68,6 +68,17 @@ MODEL_CALLS = frozenset(
         "transcriptions", "with_options", "with_structured_output",
     }
 )  # fmt: skip
+# Calls that route by a prefix on the identifier, as LiteLLM reads ``anthropic/``, to the
+# separators they read it by. A native owner/name, as Replicate and model hubs read it, an
+# OpenAI-compatible gateway's names and a model class given its provider are no routes.
+ROUTERS: dict[tuple[str, str], str] = {
+    ("crewai", "Agent"): "/", ("crewai", "Crew"): "/", ("crewai", "LLM"): "/",
+    ("dspy", "Embedder"): "/", ("dspy", "LM"): "/", ("litellm", "*"): "/",
+    ("smolagents", "LiteLLMModel"): "/", ("smolagents", "LiteLLMRouterModel"): "/",
+    ("langchain.chat_models", "init_chat_model"): ":",
+    ("langchain.embeddings", "init_embeddings"): ":",
+    ("pydantic_ai", "Agent"): ":", ("pydantic_ai", "infer_model"): ":",
+}  # fmt: skip
 # Loaders that run a model here, whose options may let it run its own code; GGUF and ONNX hold none.
 WEIGHT_ROOTS = ("diffusers", "peft", "sentence_transformers", "transformers", "vllm")
 WEIGHT_CLASSES = frozenset(
@@ -90,12 +101,14 @@ EMBEDDING_KEYWORDS = frozenset({"embedding_model", "embed_model"})
 REPO_ID_CLASSES = frozenset({"HuggingFaceEndpoint", "HuggingFaceHub", "InferenceClient", "Llama"})
 # Calls whose model identifier is positional: (module prefix, symbol) to its index.
 POSITIONAL_MODELS: dict[tuple[str, str], int] = {
+    ("crewai", "LLM"): 0, ("dspy", "Embedder"): 0,
     ("dspy", "LM"): 0, ("google.generativeai", "GenerativeModel"): 0,
     ("huggingface_hub", "InferenceClient"): 0, ("langchain.chat_models", "init_chat_model"): 0,
     ("langchain.embeddings", "init_embeddings"): 0, ("litellm", "acompletion"): 0,
     ("litellm", "aembedding"): 0, ("litellm", "completion"): 0, ("litellm", "embedding"): 0,
     ("ollama", "chat"): 0, ("ollama", "embed"): 0, ("ollama", "generate"): 0,
-    ("pydantic_ai", "Agent"): 0, ("pydantic_ai", "AnthropicModel"): 0,
+    ("pydantic_ai", "Agent"): 0, ("pydantic_ai", "infer_model"): 0,
+    ("pydantic_ai", "AnthropicModel"): 0,
     ("pydantic_ai", "BedrockConverseModel"): 0, ("pydantic_ai", "GeminiModel"): 0,
     ("pydantic_ai", "GoogleModel"): 0, ("pydantic_ai", "GroqModel"): 0,
     ("pydantic_ai", "MistralModel"): 0, ("pydantic_ai", "OpenAIChatModel"): 0,
@@ -104,6 +117,7 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
     ("sentence_transformers", "SentenceTransformer"): 0, ("transformers", "from_pretrained"): 0,
     ("vertexai", "GenerativeModel"): 0, ("vertexai", "TextEmbeddingModel.from_pretrained"): 0,
     ("replicate", "run"): 0, ("diffusers", "from_pretrained"): 0, ("vllm", "LLM"): 0,
+    ("smolagents", "LiteLLMModel"): 0,
     ("peft", "PeftModel.from_pretrained"): 1, ("peft", "from_pretrained"): 0,
 }  # fmt: skip
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.
@@ -111,6 +125,8 @@ TEXT_CALLS = frozenset({
     *dir(str), "KnownModelName", "cached_file", "get", "get_from_dict_or_env", "get_from_env",
     "get_secret", "hf_hub_download", "hf_hub_url", "snapshot_download", "try_to_load_from_cache",
 })  # fmt: skip
+# Calls that read an environment variable: its name first, then its default.
+ENVIRONMENT_READS = frozenset({"decouple.config", "os.environ.get", "os.getenv"})
 # Calls that call their first argument with the rest, so its keywords are that callee's.
 FORWARDERS = frozenset(
     {

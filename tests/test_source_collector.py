@@ -6,13 +6,15 @@ is never executed, and no value the collector may not export leaves the file.
 
 from __future__ import annotations
 
+import ast
 import json
 import pickle
+import tracemalloc
 from pathlib import Path, PurePosixPath
 
 import pytest
 
-from nexus_symbiote import limits
+from nexus_symbiote import limits, trace_evidence
 from nexus_symbiote.cli import main
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.collection import is_source_reference
@@ -22,13 +24,17 @@ from nexus_symbiote.scanners import source_python, source_references
 from nexus_symbiote.scanners.base import ScanResult
 from nexus_symbiote.scanners.source import SourceScanner, eligible
 from nexus_symbiote.scanners.source_references import (
+    MAX_EVIDENCE_LOCATIONS,
+    ROUTES,
     Declarations,
+    environment_name,
     model_identifier,
+    split_route,
 )
 from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.validators.completeness import CompletenessValidator
 from nexus_symbiote.validators.integrity import IntegrityValidator
-from tests.support import load_script
+from tests.support import load_script, otlp_export, otlp_span
 
 PLANTED = "sk-proj-" + "Zq7" * 16
 UNREAD = "bound to a value the collector cannot read as a model; not inventoried"
@@ -126,9 +132,11 @@ def test_a_literal_model_argument_is_recorded_with_where_it_was_read(client: Sca
         ("None", [], 0),
         ('"default"', [], 0),
         ('"my model v2"', [], 1),
-        ("NAME", [], 1),
-        ('f"{NAME}"', [], 1),
-        ('os.getenv("M", "gpt-4o")', [], 1),
+        ("NAME", ["gpt-4.1"], 0),
+        ('f"{NAME}"', ["gpt-4.1"], 0),
+        ('os.getenv("CHAT_MODEL", "gpt-4o")', ["gpt-4o"], 0),
+        # The variable that may override the default is named so it is not exported.
+        ('os.getenv("M", "gpt-4o")', ["gpt-4o"], 1),
         ("OpenAIChatModel('gpt-4.1')", ["gpt-4.1"], 0),
         ("get_peft_model(base)", [], 0),
         ("[NAME]", [], 1),
@@ -138,7 +146,7 @@ def test_a_literal_model_argument_is_recorded_with_where_it_was_read(client: Sca
         ("yaml.safe_load(TEXT)", [], 1),
     ],
 )
-def test_a_literal_is_read_and_any_other_value_is_unread_unless_a_library_builds_it(
+def test_text_a_value_spells_is_read_and_any_other_value_is_unread_unless_a_library_builds_it(
     tmp_path: Path, argument: str, expected: list[str], unread: int
 ):
     result = scan(
@@ -202,8 +210,9 @@ client.chat.completions.create(model=os.environ["{PLANTED}"], messages=[])
         },
     )
     assert PLANTED not in exported(result) and "Zq7Zq7" not in exported(result)
-    # A literal that holds a token shape is no model; the other two are not literals.
-    assert models(result) == {}
+    # A literal that holds a token shape is no model. A variable named with one is not
+    # exported: its default is recorded, and what it may set instead is unread.
+    assert set(models(result)) == {"gpt-4o"}
     assert list(result.surfaces_excluded) == [unread("bot.py", 5, 4)]
 
 
@@ -567,13 +576,13 @@ async def reply(make):
         },
     )
     found = models(result)
-    assert set(found) == {"acme-search-v2", "gpt-4.1", "gpt-4o"}
+    assert set(found) == {"acme-search-v2", "gpt-4.1", "gpt-4o", "openai/clip-vit-base-patch32"}
     # The annotated parameter is an OpenAI client, so the call is an embeddings call.
     assert found["acme-search-v2"].model_type == "embedding"
-    # A parameter, an item of a dictionary and joined text are not literals. The
+    # A parameter and an item of a dictionary are unread; joined text is read. The
     # project's own loader is given no model argument the reader knows of, but where it
     # hands its parameter to the SDK, that is unread.
-    assert list(result.surfaces_excluded) == [unread("run.py", 10, 3)]
+    assert list(result.surfaces_excluded) == [unread("run.py", 10, 2)]
 
 
 @pytest.mark.parametrize(
@@ -788,9 +797,10 @@ def test_a_client_reached_through_a_framework_or_a_forwarder_is_read(tmp_path: P
         "o4-mini",
         "gpt-4.1",
         "gpt-4.1-mini",
+        "gpt-4.1-nano",
     }
-    # What ``**`` gives may be the model, unless a model keyword is there too.
-    assert list(result.surfaces_excluded) == [unread("framework.py", 37)]
+    # A dict the file only spreads is read; beside a model keyword, ``**`` gives none.
+    assert not result.surfaces_excluded
 
 
 def test_a_client_a_project_function_or_module_makes_is_read(tmp_path: Path):
@@ -1467,7 +1477,7 @@ def test_each_file_is_read_as_it_is_given_and_only_the_first_places_are_kept(tmp
     (model,) = found.components()
     assert model.properties["references_unlisted"] == 80 - 16
     assert len(model.claims["source_reference"].evidence_refs) == 16
-    assert len(found._models["gpt-4o"].locations) == 16
+    assert len(found._models[("gpt-4o", None)].locations) == 16
 
 
 def test_a_reference_another_collector_contradicts_is_not_vouched_for(
@@ -1482,7 +1492,7 @@ def test_a_reference_another_collector_contradicts_is_not_vouched_for(
     )
     (root / "weights.pkl").write_bytes(pickle.dumps({"weights": [1, 2, 3]}))
     # The two collectors name different subjects by one reference.
-    monkeypatch.setattr(source_references, "model_ref", lambda name: "model:weights.pkl")
+    monkeypatch.setattr(source_references, "model_ref", lambda *_: "model:weights.pkl")
     report = CompletenessValidator().validate_against_project(AIBOM(components=[]), root)
     assert any(
         "Conflicting local reference: model:weights.pkl" in i.description for i in report.issues
@@ -1789,50 +1799,1102 @@ def test_an_unsafe_format_claim_on_a_reference_still_fails(tmp_path: Path):
     assert not report.is_valid
 
 
+def test_more_entry_points_name_their_models(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import replicate\nfrom llama_cpp import Llama\n\n"
+            'replicate.run("meta/meta-llama-3-8b-instruct", input={})\n'
+            'Llama.from_pretrained(repo_id="Qwen/Qwen2-0.5B-Instruct-GGUF", filename="*q8_0.gguf")\n'
+        },
+    )
+    assert set(models(result)) == {"meta/meta-llama-3-8b-instruct", "Qwen/Qwen2-0.5B-Instruct-GGUF"}
+
+
+# -- following a model argument within its file ---------------------------------------
+
+FOLLOWED = '''\
+"""Example in a docstring: client.chat.completions.create(model="gpt-3.5-turbo")"""
+import os
+
+from openai import OpenAI
+
+# client.chat.completions.create(model="gpt-4-turbo", messages=[])
+FAMILY = "claude"
+REVIEW_MODEL = f"{FAMILY}-sonnet-4-5"
+CHAT_MODEL = os.getenv("CHAT_MODEL", "gpt-4o-mini")
+client = OpenAI()
+
+
+def answer(question: str, careful: bool) -> str:
+    model = REVIEW_MODEL if careful else CHAT_MODEL
+    reply = client.chat.completions.create(model=model, messages=[])
+    client.embeddings.create(model="text-embedding-3-small", input=question)
+    return reply
+'''
+
+
+def test_a_model_argument_is_followed_to_the_values_bound_to_it(tmp_path: Path):
+    result = scan(tmp_path, {"app/client.py": FOLLOWED})
+    found = models(result)
+    assert set(found) == {"claude-sonnet-4-5", "gpt-4o-mini", "text-embedding-3-small"}
+    mini = found["gpt-4o-mini"]
+    assert mini.bom_ref == "model:source:gpt-4o-mini"
+    assert mini.assurance_level is AssuranceLevel.DECLARED
+    assert mini.properties == {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 15,
+        "reference_path": "app/client.py",
+        "environment_variables": ["CHAT_MODEL"],
+    }
+    claim = mini.claims["source_reference"]
+    assert (claim.locator, claim.collector, claim.assurance) == (
+        "app/client.py:15",
+        "source",
+        AssuranceLevel.DECLARED,
+    )
+    assert "environment_variables" not in found["claude-sonnet-4-5"].properties
+    assert not result.surfaces_excluded and not result.scan_failures
+
+
+@pytest.mark.parametrize(
+    ("argument", "expected", "unread"),
+    [
+        ('"gpt-" + "4o"', ["gpt-4o"], 0),
+        ('os.environ.get("CHAT_MODEL", "gpt-4o")', ["gpt-4o"], 0),
+        ('os.environ.get("CHAT_MODEL") or "gpt-4o"', ["gpt-4o"], 0),
+        ('os.environ.get("CHAT_MODEL", "") or "gpt-4o"', ["gpt-4o"], 0),
+        ('str("gpt-4o")', ["gpt-4o"], 0),
+        ('" gpt-4o ".strip()', ["gpt-4o"], 0),
+        ('"gpt-4o" if fast else "o4-mini"', ["gpt-4o", "o4-mini"], 0),
+        ("(chosen := NAME)", ["gpt-4.1"], 0),
+        ('f"{PREFIX}-4.1"', ["gpt-4.1"], 0),
+        ("ALIAS", ["gpt-4.1"], 0),
+        ("unknown_name", [], 1),
+        ("build_name()", [], 1),
+        ('f"{unknown_name}-4.1"', [], 1),
+        ("42", [], 0),
+        # What can be read of a partly unknown value is recorded; the rest is a gap.
+        ('"gpt-4o" if fast else build_name()', ["gpt-4o"], 1),
+        ('"gpt-4o-" + ("mini" if fast else build_name())', ["gpt-4o-mini"], 1),
+    ],
+)
+def test_what_a_model_argument_can_stand_for(
+    tmp_path: Path, argument: str, expected: list[str], unread: int
+):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f"""\
+import os
+from openai import OpenAI
+
+PREFIX = "gpt"
+NAME = "gpt-4.1"
+ALIAS = NAME
+fast = True
+OpenAI().chat.completions.create(model={argument}, messages=[])
+"""
+        },
+    )
+    assert sorted(models(result)) == sorted(expected)
+    assert list(result.surfaces_excluded) == ([unread_gap("run.py", 8)] if unread else [])
+
+
+def test_a_parameter_default_and_the_nearest_binding_are_what_a_name_stands_for(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": """\
+from openai import OpenAI
+
+MODEL = "gpt-4o"
+
+
+def outer(client, model="o4-mini", *, fallback="gpt-4.1-nano"):
+    client.chat.completions.create(model=model, messages=[])
+    client.chat.completions.create(model=fallback, messages=[])
+
+    def inner():
+        MODEL = "gpt-4.1"
+        return OpenAI().chat.completions.create(model=MODEL, messages=[])
+
+    return inner
+
+
+class Settings:
+    MODEL = "never-read-from-a-method"
+
+    def call(self, client):
+        return client.chat.completions.create(model=MODEL, messages=[])
+"""
+        },
+    )
+    assert set(models(result)) == {"o4-mini", "gpt-4.1-nano", "gpt-4.1", "gpt-4o"}
+    # A caller may pass any value in place of a default.
+    assert list(result.surfaces_excluded) == [unread("run.py", 7, 2)]
+
+
+def test_a_default_is_read_in_the_scope_around_its_function(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from openai import OpenAI\n\n"
+            'model = "gpt-4o"\n\n\n'
+            "def run(model=model):\n"
+            "    OpenAI().responses.create(model=model)\n"
+        },
+    )
+    # ``model=model`` takes the module's value when the function is made.
+    assert set(models(result)) == {"gpt-4o"}
+    assert list(result.surfaces_excluded) == [unread("run.py", 7)]
+
+
+def test_names_bound_by_unpacking_and_with_are_read(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": """\
+from openai import OpenAI
+
+FAST, CAREFUL = "gpt-4o-mini", "o3"
+[EMBED] = ["text-embedding-3-large"]
+client = OpenAI()
+client.chat.completions.create(model=FAST, messages=[])
+client.chat.completions.create(model=CAREFUL, messages=[])
+client.embeddings.create(model=EMBED, input="x")
+with OpenAI() as scoped:
+    scoped.chat.completions.create(model="gpt-4.1", messages=[])
+"""
+        },
+    )
+    assert set(models(result)) == {"gpt-4o-mini", "o3", "text-embedding-3-large", "gpt-4.1"}
+    assert not result.surfaces_excluded
+
+
+def test_results_kept_for_one_file_are_not_read_for_the_next(tmp_path: Path):
+    # Many small files of the same shape: a result kept by the identity of a freed
+    # syntax node would be read back for a node of a later file.
+    files = {
+        f"pkg/m{index:03}.py": "from openai import OpenAI\n"
+        f'NAME = "gpt-4o-{index}"\nOpenAI().responses.create(model=NAME)\n'
+        for index in range(120)
+    }
+    found = models(scan(tmp_path, files))
+    assert set(found) == {f"gpt-4o-{index}" for index in range(120)}
+    for index in range(120):
+        assert found[f"gpt-4o-{index}"].properties["reference_path"] == f"pkg/m{index:03}.py"
+
+
+def test_a_name_read_twice_in_a_chain_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Read afresh at each use, eight doublings are 2 ** 8 readings of the first name,
+    # which this allowance does not cover; read once each, they are a few dozen.
+    monkeypatch.setattr(source_python.PythonReader, "_allowance", staticmethod(lambda module: 150))
+    chain = "\n".join(f"n{index + 1} = n{index} + n{index}" for index in range(8))
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f'from openai import OpenAI\nn0 = "g"\n{chain}\n'
+            "OpenAI().responses.create(model=n8)\n"
+        },
+    )
+    # 2 ** 8 letters were read within the allowance, and are no identifier.
+    assert result.components == []
+    assert list(result.surfaces_excluded) == [unread("run.py", 11)]
+
+
+def test_text_joined_to_itself_does_not_grow_without_bound(tmp_path: Path):
+    # Unbounded, eleven doublings of 20,000 characters build 40 MB of text for one
+    # small file, and forty doublings of one character more memory than any host has.
+    wide = "g" * 20_000
+    chain = "\n".join(f"n{index + 1} = n{index} + n{index}" for index in range(11))
+    formatted = "\n".join(f'f{index + 1} = f"{{f{index}}}{{f{index}}}"' for index in range(11))
+    write(
+        tmp_path,
+        {
+            "run.py": f'from openai import OpenAI\nn0 = "{wide}"\nf0 = "h"\n{chain}\n{formatted}\n'
+            "OpenAI().responses.create(model=n11)\nOpenAI().responses.create(model=f11)\n"
+            'OpenAI().responses.create(model="x" * 3)\n'
+            f'OpenAI().responses.create(model="{"y" * 600}")\n'
+        },
+    )
+    tracemalloc.start()
+    try:
+        result = SourceScanner().scan(tmp_path)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 16 * 2**20
+    assert result.components == []
+    # Text the reader gave up on is not text it read: the three arguments built by
+    # joining or repeating are a gap, and so is the long constant, which is no model.
+    assert list(result.surfaces_excluded) == [unread("run.py", 26, 4)]
+
+
+def test_a_long_chain_of_joined_text_ends_at_the_depth_bound(tmp_path: Path):
+    chain = " + ".join(['"g"'] * 1000)
+    result = scan(
+        tmp_path,
+        {"run.py": f"from openai import OpenAI\nOpenAI().responses.create(model={chain})\n"},
+    )
+    assert result.components == []
+    assert list(result.surfaces_excluded) == [unread("run.py", 2), f"run.py:1: {CUT}"]
+
+
+def test_a_short_name_built_from_parts_is_still_read(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from openai import OpenAI\n"
+            'FAMILY = "gpt-4o"\nSIZE = "mini"\nNAME = FAMILY + "-" + SIZE\n'
+            'OpenAI().responses.create(model=NAME)\nOpenAI().responses.create(model=f"{FAMILY}-audio")\n'
+        },
+    )
+    assert set(models(result)) == {"gpt-4o-mini", "gpt-4o-audio"}
+    assert not result.surfaces_excluded
+
+
+def test_a_model_only_the_environment_sets_is_a_named_gap(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": """\
+import os
+from os import environ, getenv
+from openai import OpenAI
+
+client = OpenAI()
+client.chat.completions.create(model=os.environ["CHAT_MODEL"], messages=[])
+client.chat.completions.create(model=getenv("CHAT_MODEL"), messages=[])
+client.chat.completions.create(model=environ.get("TUNED_MODEL", "gpt-4.1"), messages=[])
+client.chat.completions.create(model=environ["TUNED_MODEL"], messages=[])
+"""
+        },
+    )
+    assert set(models(result)) == {"gpt-4.1"}
+    assert models(result)["gpt-4.1"].properties["environment_variables"] == ["TUNED_MODEL"]
+    # One gap for each variable a read needs, at its first such read in the file: a
+    # default another read gives does not stand for this one.
+    assert list(result.surfaces_excluded) == [
+        "run.py:6: model set only by environment variable CHAT_MODEL; not inventoried",
+        "run.py:9: model set only by environment variable TUNED_MODEL; not inventoried",
+    ]
+
+
+def test_a_variable_read_with_no_default_falls_through_to_what_or_gives(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": """\
+import os
+from openai import OpenAI
+
+SET = os.environ.get("CHAT_MODEL")
+CHOSEN = SET or "gpt-4o"
+OpenAI().responses.create(model=CHOSEN)
+OpenAI().responses.create(model=os.getenv("FAST_MODEL") or os.getenv("SMALL_MODEL") or "o3")
+OpenAI().responses.create(model=os.environ["STRICT_MODEL"] or "o4-mini")
+"""
+        },
+    )
+    found = models(result)
+    # When the variable is unset, ``or`` gives the text after it, which it may override.
+    assert found["gpt-4o"].properties["environment_variables"] == ["CHAT_MODEL"]
+    assert found["o3"].properties["environment_variables"] == ["FAST_MODEL", "SMALL_MODEL"]
+    # Indexing ``os.environ`` raises when the variable is unset, so nothing falls through.
+    assert "environment_variables" not in found["o4-mini"].properties
+    assert list(result.surfaces_excluded) == [
+        "run.py:8: model set only by environment variable STRICT_MODEL; not inventoried"
+    ]
+
+
+UNFOLLOWED = """\
+import os
+from openai import OpenAI
+from pydantic_ai import Agent
+from pydantic_ai.models.openai import OpenAIChatModel
+
+client = OpenAI()
+
+
+def ask(model, settings, table, fallback="gpt-4.1"):
+    client.responses.create(model=model)
+    client.responses.create(model=settings.model)
+    client.responses.create(model=table["chat"])
+    client.responses.create(model=f"gpt-{model}")
+    client.responses.create(model=unbound)
+    client.responses.create(model=os.environ[model])
+    client.responses.create(model="gpt-4o" if settings.fast else model)
+    client.responses.create(model=fallback)
+    again = again
+    client.responses.create(model=again)
+    twice = fallback or fallback
+    client.responses.create(model=twice)
+    client.responses.create(model=None)
+    client.responses.create(model=pick())
+    Agent(model=OpenAIChatModel("gpt-4o-mini"))
+    settings.client.responses.create(model=model)
+    record(model=model)
+"""
+
+
+def test_a_model_argument_the_reader_cannot_follow_is_one_gap_for_its_file(tmp_path: Path):
+    result = scan(tmp_path, {"app/ask.py": UNFOLLOWED})
+    # A value that was read is recorded, whatever else the argument can hold.
+    assert set(models(result)) == {"gpt-4o", "gpt-4.1", "gpt-4o-mini"}
+    # A parameter, with or without a default, an attribute, a subscript, text built from
+    # a parameter, a name the file does not bind, a variable named by a parameter, one
+    # side of a conditional, a name bound only to itself, a call the reader cannot give
+    # the result of, and the arguments of two callees it cannot name: thirteen. Nothing
+    # and a model's own object, which is read where it is built, are not counted.
+    assert list(result.surfaces_excluded) == [unread("app/ask.py", 10, 13)]
+
+
+def test_a_name_bound_in_terms_of_itself_costs_no_more_than_its_length(tmp_path: Path):
+    rebinds = "\n".join(f'text = text.replace("{index}", "x")' for index in range(400))
+    result = scan(
+        tmp_path,
+        {
+            "loop.py": f'from openai import OpenAI\n\ntext = "gpt-4o"\n{rebinds}\n'
+            "OpenAI().chat.completions.create(model=text, messages=[])\n"
+        },
+    )
+    # The first sixteen bindings were followed, which is not all of them, and what
+    # ``replace`` gives back is not read: the text as first written is not the last.
+    assert set(models(result)) == {"gpt-4o"}
+    assert list(result.surfaces_excluded) == [unread("loop.py", 404), f"loop.py:1: {CUT}"]
+
+
+def test_following_stops_at_its_bounds_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    chain = "\n".join(f"n{index + 1} = n{index}" for index in range(40))
+    files = {
+        "deep.py": f'from openai import OpenAI\nn0 = "gpt-4o"\n{chain}\n'
+        "OpenAI().chat.completions.create(model=n40, messages=[])\n"
+    }
+    deep = scan(tmp_path / "depth", files)
+    assert deep.components == []
+    assert list(deep.surfaces_excluded) == [unread("deep.py", 43), f"deep.py:1: {CUT}"]
+    monkeypatch.setattr(source_python.PythonReader, "_allowance", staticmethod(lambda module: 5))
+    starved = scan(tmp_path / "steps", files)
+    assert starved.components == []
+    # Past the allowance an argument is unread, and the file says some were not read.
+    assert list(starved.surfaces_excluded) == [unread("deep.py", 43), f"deep.py:1: {CUT}"]
+
+
+def test_a_name_bound_more_often_than_is_followed_is_read_in_part_and_says_so(tmp_path: Path):
+    bound = "\n".join(f'NAME = "gpt-4o-{index}"' for index in range(20))
+    result = scan(
+        tmp_path,
+        {"many.py": f"from openai import OpenAI\n{bound}\nOpenAI().responses.create(model=NAME)\n"},
+    )
+    assert set(models(result)) == {f"gpt-4o-{index}" for index in range(16)}
+    assert list(result.surfaces_excluded) == [f"many.py:1: {CUT}"]
+
+
+def test_an_expression_is_read_once_however_many_names_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    calls: list[ast.Call] = []
+    read = source_python.PythonReader._environment_read_of
+
+    def counted(reader, module, node):  # type: ignore[no-untyped-def]
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "getenv"
+        ):
+            calls.append(node)
+        return read(reader, module, node)
+
+    monkeypatch.setattr(source_python.PythonReader, "_environment_read_of", counted)
+    reads = "\n".join("OpenAI().responses.create(model=NAME)" for _ in range(300))
+    result = scan(
+        tmp_path,
+        {
+            "once.py": "import os\nfrom openai import OpenAI\n"
+            f'NAME = os.getenv("CHAT_MODEL", default="gpt-4o")\n{reads}\n'
+        },
+    )
+    assert set(models(result)) == {"gpt-4o"}
+    assert len(calls) == 1
+
+
+def test_text_built_from_itself_is_read_as_far_as_it_is_written_and_the_rest_is_a_gap(
+    tmp_path: Path,
+):
+    result = scan(
+        tmp_path,
+        {
+            "grow.py": "from openai import OpenAI\n"
+            'NAME = "gpt-4o"\nNAME = NAME + "-mini"\nOpenAI().responses.create(model=NAME)\n'
+        },
+    )
+    # Run again, as in a loop, the second binding would grow the text further.
+    assert set(models(result)) == {"gpt-4o", "gpt-4o-mini"}
+    assert list(result.surfaces_excluded) == [unread("grow.py", 4)]
+
+
+def test_text_built_in_a_cycle_reads_the_same_whichever_name_is_read_first(tmp_path: Path):
+    body = 'from openai import OpenAI\nA = "gpt-4o"\nB = "o3"\nA = B + "-a"\nB = A + "-b"\n'
+    first = scan(
+        tmp_path / "first",
+        {
+            "run.py": body
+            + "OpenAI().responses.create(model=A)\nOpenAI().responses.create(model=B)\n"
+        },
+    )
+    second = scan(
+        tmp_path / "second",
+        {
+            "run.py": body
+            + "OpenAI().responses.create(model=B)\nOpenAI().responses.create(model=A)\n"
+        },
+    )
+    assert (
+        set(models(first))
+        == set(models(second))
+        == {
+            "gpt-4o",
+            "o3",
+            "o3-a",
+            "gpt-4o-b",
+            "gpt-4o-b-a",
+            "o3-a-b",
+        }
+    )
+    assert (
+        list(first.surfaces_excluded) == list(second.surfaces_excluded) == [unread("run.py", 6, 2)]
+    )
+
+
+@pytest.mark.parametrize(
+    ("argument", "kept"),
+    [
+        (" or ".join(f"a{index}" for index in range(20)), 16),
+        ('f"{left}-{right}"', 16),
+    ],
+    ids=["candidates", "joined"],
+)
+def test_more_values_than_are_kept_for_one_argument_says_so(
+    tmp_path: Path, argument: str, kept: int
+):
+    names = "\n".join(f'a{index} = "gpt-4o-{index}"' for index in range(20))
+    result = scan(
+        tmp_path,
+        {
+            "wide.py": f"from openai import OpenAI\n{names}\n"
+            "left = a0 or a1 or a2 or a3 or a4\nright = a5 or a6 or a7 or a8\n"
+            f"OpenAI().responses.create(model={argument})\n"
+        },
+    )
+    assert len(models(result)) == kept
+    assert list(result.surfaces_excluded) == [f"wide.py:1: {CUT}"]
+
+
+def test_three_by_three_joined_values_are_all_kept(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from openai import OpenAI\n"
+            'SIZE = "a" if x else ("b" if y else "c")\n'
+            'TIER = "1" if x else ("2" if y else "3")\n'
+            'OpenAI().responses.create(model=f"{SIZE}-{TIER}")\n'
+        },
+    )
+    assert set(models(result)) == {f"{size}-{tier}" for size in "abc" for tier in "123"}
+    assert not result.surfaces_excluded
+
+
+def test_many_bindings_read_many_times_cost_their_sum_not_their_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # 2,000 bindings read 2,000 times: followed in full at each read that is four
+    # million steps; within the bound it is a few more than the values kept per read.
+    walked: list[int] = []
+    follow = source_python.PythonReader._follow_into
+
+    def counted(self, value, out, seen, depth):  # type: ignore[no-untyped-def]
+        walked.append(1)
+        follow(self, value, out, seen, depth)
+
+    monkeypatch.setattr(source_python.PythonReader, "_follow_into", counted)
+    bound = "\n".join('NAME = "gpt-4o"' for _ in range(2000))
+    reads = "\n".join("OpenAI().responses.create(model=NAME)" for _ in range(2000))
+    result = scan(tmp_path, {"big.py": f"from openai import OpenAI\n{bound}\n{reads}\n"})
+    assert set(models(result)) == {"gpt-4o"}
+    assert list(result.surfaces_excluded) == [f"big.py:1: {CUT}"]
+    assert len(walked) < 2000 * (source_python.MAX_CANDIDATES + 4)
+
+
+def test_a_wide_expression_read_at_many_places_costs_its_bound_at_each(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    walked: list[int] = []
+    follow = source_python.PythonReader._follow_into
+
+    def counted(self, value, out, seen, depth):  # type: ignore[no-untyped-def]
+        walked.append(1)
+        follow(self, value, out, seen, depth)
+
+    monkeypatch.setattr(source_python.PythonReader, "_follow_into", counted)
+    wide = " or ".join(f'"gpt-4o-{index}"' for index in range(400))
+    reads = "\n".join("OpenAI().responses.create(model=W)" for _ in range(400))
+    result = scan(tmp_path, {"wide.py": f"from openai import OpenAI\nW = {wide}\n{reads}\n"})
+    assert len(models(result)) == source_python.MAX_CANDIDATES
+    assert list(result.surfaces_excluded) == [f"wide.py:1: {CUT}"]
+    # Walked in full at each read this is 400 x 400 steps.
+    assert len(walked) < 400 * (source_python.MAX_CANDIDATES + 4)
+
+
+def test_text_nested_past_the_depth_bound_is_not_read(tmp_path: Path):
+    nested = '"o"'
+    for _ in range(source_python.MAX_DEPTH + 2):
+        nested = f'("g" + {nested})'
+    result = scan(
+        tmp_path,
+        {"run.py": f"from openai import OpenAI\nOpenAI().responses.create(model={nested})\n"},
+    )
+    assert result.components == []
+    assert list(result.surfaces_excluded) == [unread("run.py", 2), f"run.py:1: {CUT}"]
+
+
+BINDINGS = """\
+import os
+from openai import OpenAI
+
+client = OpenAI()
+name = "claude"
+name += "-sonnet-4-5"
+client.responses.create(model=name)
+size = "gpt-4o"
+size *= 2
+client.responses.create(model=size)
+looped = "gpt-4.1"
+for looped in os.environ:
+    client.responses.create(model=looped)
+inner = "module-level-thing"
+[client.responses.create(model=inner) for inner in os.environ]
+paired, other = os.environ.popitem()
+paired = "o3"
+client.responses.create(model=paired)
+try:
+    pass
+except ValueError as caught:
+    client.responses.create(model=caught)
+with open(__file__) as (first, second):
+    client.responses.create(model=first)
+match os.environ:
+    case {"MODEL": captured}:
+        client.responses.create(model=captured)
+"""
+
+
+def test_a_name_with_a_binding_the_reader_cannot_give_is_a_gap(tmp_path: Path):
+    result = scan(tmp_path, {"bind.py": BINDINGS})
+    # ``+=`` joins, and may join again; every other binding below the first is one the
+    # reader cannot give: ``*=``, a loop and a comprehension variable, a name unpacked
+    # from a call, an exception, a name unpacked from a context and a pattern capture.
+    # Every value the reader could give is still recorded, and a comprehension's own
+    # variable is not the module's name of the same spelling.
+    assert set(models(result)) == {"claude", "claude-sonnet-4-5", "gpt-4o", "gpt-4.1", "o3"}
+    assert list(result.surfaces_excluded) == [unread("bind.py", 7, 8)]
+
+
+def test_bindings_past_the_bound_are_not_skipped_in_silence(tmp_path: Path):
+    bound = "\n".join(["NAME = NAME"] * 16 + ['NAME = "gpt-4o"', 'NAME = "o3"'])
+    result = scan(
+        tmp_path,
+        {"rest.py": f"from openai import OpenAI\n{bound}\nOpenAI().responses.create(model=NAME)\n"},
+    )
+    # Bindings of the name to itself spend the depth bound; what is left is a gap.
+    assert set(models(result)) == {"gpt-4o"}
+    assert list(result.surfaces_excluded) == [unread("rest.py", 20), f"rest.py:1: {CUT}"]
+
+
+def test_conditionals_nested_past_the_depth_bound_say_so(tmp_path: Path):
+    nested = '"m-0"'
+    for index in range(1, 30):
+        nested = f'("m-{index}" if flag else {nested})'
+    result = scan(
+        tmp_path,
+        {
+            "cond.py": f"from openai import OpenAI\nflag = 1\nOpenAI().responses.create(model={nested})\n"
+        },
+    )
+    found = set(models(result))
+    assert "m-29" in found and "m-0" not in found
+    assert list(result.surfaces_excluded) == [unread("cond.py", 3), f"cond.py:1: {CUT}"]
+
+
+TEXT_CALLS = """\
+import os
+from openai import OpenAI
+
+client = OpenAI()
+client.responses.create(model=str("o3"))
+client.responses.create(model="GPT-4O".lower())
+client.responses.create(model=" gpt-4.1 ".strip())
+client.responses.create(model=cfg.field("llm-tier"))
+client.responses.create(model="{}-{}".format("gpt", "4o"))
+client.responses.create(model=os.getenv("M"))
+client.responses.create(model="my model v2")
+client.responses.create(model="weights/final.pickle")
+client.responses.create(model="default")
+"""
+
+
+def test_text_a_call_gives_back_is_read_only_where_its_callee_is_known(tmp_path: Path):
+    result = scan(tmp_path, {"text.py": TEXT_CALLS})
+    assert set(models(result)) == {"o3", "gpt-4o", "gpt-4.1"}
+    # A call of anything else, a format, a variable named so it is not exported and text
+    # that is no identifier are unread; ``default`` and a weight file name no hosted model.
+    assert list(result.surfaces_excluded) == [unread("text.py", 8, 4)]
+
+
+def test_a_token_is_not_exported_through_a_change_of_case(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f'from openai import OpenAI\nKEY = "{PLANTED}"\n'
+            "OpenAI().responses.create(model=KEY.upper())\n"
+            "OpenAI().responses.create(model=KEY.lower())\n"
+            'OpenAI().responses.create(model=(" " + KEY).strip())\n'
+        },
+    )
+    assert result.components == []
+    assert PLANTED.upper() not in exported(result) and "Zq7Zq7".lower() not in exported(result)
+    assert list(result.surfaces_excluded) == [unread("run.py", 3, 3)]
+
+
+EDGES = """\
+import os
+from openai import OpenAI
+
+client = OpenAI()
+first, *rest = ["gpt-4o", "o3"]
+client.responses.create(model=rest)
+[(chosen := "gpt-4.1") for _ in range(1)]
+client.responses.create(model=chosen)
+client.responses.create(model=f"{'gpt-4o'!r}")
+client.responses.create(model=f"{'gpt':>8}")
+client.responses.create(model="ft:gpt-4o-mini:acme::abc123")
+match {"MODEL": "o1"}:
+    case {"MODEL": _, **others}:
+        client.responses.create(model=others)
+"""
+
+
+def test_the_rules_at_the_edges_of_a_binding(tmp_path: Path):
+    result = scan(tmp_path, {"edges.py": EDGES})
+    found = models(result)
+    # An assignment expression in a comprehension binds the name around it.
+    assert set(found) == {"gpt-4.1", "ft:gpt-4o-mini:acme::abc123"}
+    assert found["ft:gpt-4o-mini:acme::abc123"].model_type == "fine-tuned"
+    # A starred name, a converted or formatted value and a pattern's rest are unread.
+    assert list(result.surfaces_excluded) == [unread("edges.py", 6, 4)]
+
+
+def test_more_texts_than_one_argument_keeps_say_so(tmp_path: Path):
+    names = "\n".join(f'A{index} = "gpt-4o-{index}"' for index in range(10))
+    choose = "A = " + " or ".join(f"A{index}" for index in range(10))
+    halves = 'L = "a" or "b" or "c" or "d"\nR = "e" or "f"\n'
+    joined = "\n".join('N = f"{L}-{R}"' for _ in range(3))
+    result = scan(
+        tmp_path,
+        {
+            "many.py": f"import os\nfrom openai import OpenAI\n{names}\n{choose}\n{halves}"
+            f"{joined}\n"
+            'OpenAI().responses.create(model=os.getenv("CHAT_MODEL", A))\n'
+            "OpenAI().responses.create(model=N)\n"
+        },
+    )
+    # All ten defaults, and the eight texts each of the three bindings joins to, of which
+    # sixteen are kept for the argument.
+    assert len(models(result)) == 10 + 8
+    assert list(result.surfaces_excluded) == [f"many.py:1: {CUT}"]
+
+
+def test_a_dict_spread_into_a_call_is_read_where_nothing_else_may_change_it(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": """\
+from openai import OpenAI
+
+client = OpenAI()
+client.responses.create(**{"model": "superseded", "model": "gpt-4o"})
+client.responses.create(**dict(model="o3"))
+REQUEST = {"model": "gpt-4.1"}
+client.responses.create(**REQUEST)
+CHANGED = {"model": "gpt-4.1-mini"}
+CHANGED["model"] = pick()
+client.responses.create(**CHANGED)
+PASSED = {"model": "gpt-4.1-nano"}
+log(PASSED)
+client.responses.create(**PASSED)
+BASE = {"temperature": 0}
+client.responses.create(**{**BASE})
+TWICE = {"model": "o1"}
+TWICE = {"temperature": 0}
+client.responses.create(**TWICE)
+
+
+def run(**options):
+    client.responses.create(**options)
+"""
+        },
+    )
+    # A dict written out, there or bound once to a name the file only spreads, is read,
+    # and of a key written twice, the value Python keeps.
+    # One changed, handed on, spread from another or bound twice may hold anything, and
+    # so may a parameter.
+    assert set(models(result)) == {"gpt-4o", "o3", "gpt-4.1"}
+    assert list(result.surfaces_excluded) == [unread("run.py", 10, 5)]
+
+
+def test_an_object_a_library_makes_is_no_gap_wherever_it_is_bound(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": """\
+from langchain_openai import ChatOpenAI
+from pydantic_ai import Agent
+
+llm = ChatOpenAI(model="gpt-4o")
+fallback = llm if fast else ChatOpenAI(model="o3")
+Agent(model=llm)
+Agent(model=fallback)
+"""
+        },
+    )
+    assert set(models(result)) == {"gpt-4o", "o3"}
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    ("name", "accepted"),
+    [
+        ("CHAT_MODEL", True),
+        ("model", True),
+        ("1MODEL", False),
+        ("has space", False),
+        (PLANTED, False),
+        (7, False),
+    ],
+)
+def test_which_names_are_exported_as_environment_variables(name: object, accepted: bool):
+    assert (environment_name(name) is not None) is accepted
+
+
+def test_joining_text_is_charged_to_the_allowance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(source_python.PythonReader, "_allowance", staticmethod(lambda module: 200))
+    left = " or ".join(f'"{"l" * 199}{index:x}"' for index in range(16))
+    right = " or ".join(f'"{"r" * 99}{index:x}"' for index in range(16))
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f"from openai import OpenAI\nL = {left}\nR = {right}\n"
+            'OpenAI().responses.create(model=f"{L}{R}")\n'
+        },
+    )
+    # No joined text is short enough to keep, yet each of the 256 was made and is a
+    # step, which this allowance does not cover.
+    assert list(result.surfaces_excluded) == [unread("run.py", 4), f"run.py:1: {CUT}"]
+
+
+def test_a_default_in_one_file_does_not_stand_for_a_read_another_file_needs(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "a.py": "import os\nfrom openai import OpenAI\n"
+            'OpenAI().responses.create(model=os.getenv("CHAT_MODEL", "gpt-4o"))\n',
+            "b.py": "import os\nfrom openai import OpenAI\n"
+            'OpenAI().responses.create(model=os.environ["CHAT_MODEL"])\n',
+        },
+    )
+    assert set(models(result)) == {"gpt-4o"}
+    assert list(result.surfaces_excluded) == [
+        "b.py:3: model set only by environment variable CHAT_MODEL; not inventoried"
+    ]
+
+
+def test_a_call_given_one_keyword_twice_gives_no_model(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from openai import OpenAI\nclient = OpenAI()\n"
+            + 'client.responses.create(model="gpt-4o", **{"model": "o3"})\n'
+            + 'client.responses.create(**{"model": "gpt-4.1"}, **dict(model="o4-mini"))\n'
+            + 'client.responses.create(model="gpt-4o-mini", **{"temperature": 0})\n'
+        },
+    )
+    # Python refuses a call given one keyword twice; a key given once is no conflict.
+    assert set(models(result)) == {"gpt-4o-mini"}
+    assert not result.surfaces_excluded
+
+
+def test_a_spread_is_charged_for_every_entry_it_walks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(source_python.PythonReader, "_allowance", staticmethod(lambda module: 300))
+    entries = ", ".join('"model": "gpt-4o"' for _ in range(200))
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f"from openai import OpenAI\nREQUEST = {{{entries}}}\n"
+            + "OpenAI().responses.create(**REQUEST)\n" * 2
+        },
+    )
+    # Two walks of 200 entries are more steps than this allowance holds.
+    assert f"run.py:1: {CUT}" in result.surfaces_excluded
+
+
+def test_whether_shared_options_reach_only_sdk_calls_is_worked_out_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Asked again at each of 1,000 calls, the callees of every call given the dict are a
+    # million origins, far past the allowance; asked once, they are one for each call.
+    asked: list[int] = []
+    origin = source_python.PythonReader.origin
+
+    def counted(self, module, node, depth=0):  # type: ignore[no-untyped-def]
+        asked.append(1)
+        return origin(self, module, node, depth)
+
+    monkeypatch.setattr(source_python.PythonReader, "origin", counted)
+    calls = "SentenceTransformer('someorg/custom-7b', model_kwargs=OPTIONS)\n" * 1000
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from sentence_transformers import SentenceTransformer\n"
+            f"OPTIONS = {{'trust_remote_code': True}}\n{calls}"
+        },
+    )
+    assert models(result)["someorg/custom-7b"].trust_remote_code is True
+    assert not result.surfaces_excluded
+    assert len(asked) < 1000 * 8
+
+
+def test_options_nested_in_a_shared_dict_are_charged_at_every_call_that_walks_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    read: list[int] = []
+    constant = source_python._constant
+
+    def counted(node):  # type: ignore[no-untyped-def]
+        read.append(1)
+        return constant(node)
+
+    monkeypatch.setattr(source_python, "_constant", counted)
+    monkeypatch.setattr(
+        source_python.PythonReader, "_allowance", staticmethod(lambda module: 100_000)
+    )
+    inner = ", ".join(f'"k{index}": 1' for index in range(1000))
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f"from openai import OpenAI\nk = {{'x': {{{inner}}}}}\n"
+            + "OpenAI(**k)\n" * 1000
+        },
+    )
+    # Walked uncharged at each call, the nested dict is a million entries and no gap;
+    # charged, the entries read are at most the allowance and one walk more.
+    assert f"run.py:1: {CUT}" in result.surfaces_excluded
+    assert len(read) < 100_000 + 2 * 1000
+
+
+def test_options_past_the_allowance_are_a_gap_not_read_as_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(source_python.PythonReader, "_allowance", staticmethod(lambda module: 300))
+    entries = ", ".join(f'"k{index}": 1' for index in range(400))
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from sentence_transformers import SentenceTransformer\n"
+            f"OPTIONS = {{'a': {{{entries}}}, 'b': {{'trust_remote_code': True}}}}\n"
+            "SentenceTransformer('someorg/custom-7b', **OPTIONS)\n"
+        },
+    )
+    # Walking ``a`` spends the allowance, so ``b`` is not read: whether the model may run
+    # its own code is a gap at the call, as is the model the allowance no longer reads.
+    assert models(result) == {}
+    assert list(result.surfaces_excluded) == [
+        f"run.py:3: {REMOTE}",
+        unread("run.py", 3),
+        f"run.py:1: {CUT}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("handed", "remote", "gaps"),
+    [
+        ("", True, []),
+        ("allow(model_kwargs=OPTIONS)\n", None, ["run.py:4", "run.py:5"]),
+    ],
+    ids=["only-to-sdk-calls", "also-to-a-project-callee"],
+)
+def test_options_shared_by_many_calls_are_judged_by_every_callee_they_reach(
+    tmp_path: Path, handed: str, remote: bool | None, gaps: list[str]
+):
+    result = scan(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/hf.py": "def allow(model_kwargs):\n    model_kwargs.update(device='cpu')\n",
+            "run.py": "from sentence_transformers import SentenceTransformer\n"
+            "from app.hf import allow\nOPTIONS = {'config': {'trust_remote_code': True}}\n"
+            "SentenceTransformer('someorg/first-7b', model_kwargs=OPTIONS)\n"
+            "SentenceTransformer('someorg/second-7b', model_kwargs=OPTIONS)\n"
+            f"{handed}",
+        },
+    )
+    found = models(result)
+    assert found["someorg/first-7b"].trust_remote_code is remote
+    assert found["someorg/second-7b"].trust_remote_code is remote
+    # A callee the dict is given to anywhere in the file may change it for every call.
+    assert list(result.surfaces_excluded) == [f"{where}: {REMOTE}" for where in gaps]
+
+
+def test_a_default_that_names_no_model_leaves_it_to_the_environment(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import os\nfrom openai import OpenAI\n"
+            + 'OpenAI().responses.create(model=os.getenv("CHAT_MODEL", None))\n'
+            + 'OpenAI().responses.create(model=os.environ.get("FAST_MODEL", ""))\n'
+        },
+    )
+    assert result.components == []
+    assert list(result.surfaces_excluded) == [
+        "run.py:3: model set only by environment variable CHAT_MODEL; not inventoried",
+        "run.py:4: model set only by environment variable FAST_MODEL; not inventoried",
+    ]
+
+
+def test_two_variables_that_share_a_fallback_are_both_kept(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import os\nfrom openai import OpenAI\n"
+            + 'FALLBACK = "gpt-4o"\n'
+            + 'M = (os.getenv("PRIMARY_MODEL") or FALLBACK) if fast else '
+            + '(os.getenv("BACKUP_MODEL") or FALLBACK)\n'
+            + "OpenAI().responses.create(model=M)\n"
+        },
+    )
+    variables = models(result)["gpt-4o"].properties["environment_variables"]
+    assert variables == ["BACKUP_MODEL", "PRIMARY_MODEL"]
+
+
+# -- providers read off a routing prefix ------------------------------------------------
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
         (
             'from langchain.chat_models import init_chat_model\ninit_chat_model("openai:gpt-4.1")\n',
-            {"openai:gpt-4.1"},
+            {"gpt-4.1": "openai"},
         ),
         (
             'from sentence_transformers import SentenceTransformer\nSentenceTransformer("BAAI/bge-m3")\n',
-            {"BAAI/bge-m3"},
+            {"BAAI/bge-m3": None},
         ),
         (
             'from transformers import AutoModel\nAutoModel.from_pretrained("openai/whisper-large-v3")\n',
-            {"openai/whisper-large-v3"},
+            {"openai/whisper-large-v3": None},
         ),
-        ('import dspy\ndspy.LM("anthropic/claude-sonnet-4-5")\n', {"anthropic/claude-sonnet-4-5"}),
+        (
+            'import dspy\ndspy.LM("anthropic/claude-sonnet-4-5")\n',
+            {"claude-sonnet-4-5": "anthropic"},
+        ),
         (
             'from agno.models.openai import OpenAIChat\nOpenAIChat(id="gpt-4.1-mini")\n',
-            {"gpt-4.1-mini"},
+            {"gpt-4.1-mini": None},
         ),
         (
             'from langchain_huggingface import HuggingFaceEndpoint\nHuggingFaceEndpoint(repo_id="mistralai/Mistral-7B-Instruct-v0.3")\n',
-            {"mistralai/Mistral-7B-Instruct-v0.3"},
+            {"mistralai/Mistral-7B-Instruct-v0.3": None},
         ),
         (
             'from huggingface_hub import hf_hub_download\nhf_hub_download(repo_id="acme/rules-dataset")\n',
-            set(),
+            {},
         ),
         (
             'from langchain.chat_models import init_chat_model\ninit_chat_model("ignored", model="gpt-4o")\n',
-            {"gpt-4o"},
+            {"gpt-4o": None},
         ),
         (
             'import boto3\nboto3.client("bedrock-runtime").converse(modelId="anthropic.claude-3-5-haiku-20241022-v1:0")\n',
-            {"anthropic.claude-3-5-haiku-20241022-v1:0"},
+            {"anthropic.claude-3-5-haiku-20241022-v1:0": None},
         ),
-        ('from crewai import LLM\nLLM(model="ollama/llama3.1:8b")\n', {"ollama/llama3.1:8b"}),
+        ('from crewai import LLM\nLLM(model="ollama/llama3.1:8b")\n', {"llama3.1:8b": "ollama"}),
     ],
 )
-def test_which_arguments_hold_a_model(tmp_path: Path, source: str, expected: set[str]):
+def test_which_arguments_hold_a_model(tmp_path: Path, source: str, expected: dict[str, str | None]):
     result = scan(tmp_path, {"run.py": source})
-    # An identifier is recorded as written; no provider is read from it here.
-    assert set(models(result)) == expected
-    assert all(model.provider is None for model in models(result).values())
+    assert {name: model.provider for name, model in models(result).items()} == expected
+
+
+def test_a_routed_identifier_keeps_the_text_as_written(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "a.py": "import litellm\nfrom pydantic_ai import Agent\n"
+            + 'litellm.completion(model="anthropic/claude-sonnet-4-5")\n'
+            + 'Agent("anthropic:claude-sonnet-4-5")\n'
+            + 'litellm.completion(model="anthropic:claude-sonnet-4-5")\n',
+            "b.py": 'import litellm\nlitellm.completion(model="bedrock/claude-sonnet-4-5")\n'
+            + 'litellm.completion(model="ollama/llama3.2")\n'
+            + 'litellm.completion(model="huggingface/meta-llama/Llama-3.3-70B-Instruct")\n',
+        },
+    )
+    found = {(c.name, c.provider): c for c in result.components}
+    # Routed to two providers, one name is two models until something says they are one.
+    anthropic = found[("claude-sonnet-4-5", "anthropic")]
+    bedrock = found[("claude-sonnet-4-5", "aws.bedrock")]
+    # LiteLLM routes by ``/`` alone, so its ``anthropic:`` is kept as written.
+    assert ("anthropic:claude-sonnet-4-5", None) in found
+    assert anthropic.bom_ref == "model:source:claude-sonnet-4-5?provider=anthropic"
+    assert anthropic.model_type == bedrock.model_type == "hosted"
+    assert anthropic.properties["requested_aliases"] == [
+        "anthropic/claude-sonnet-4-5",
+        "anthropic:claude-sonnet-4-5",
+    ]
+    assert bedrock.requested_alias == "bedrock/claude-sonnet-4-5"
+    # A runtime that serves weights on the machine is no hosted service; Hugging Face's
+    # route through LiteLLM is its hosted inference service.
+    local = found[("llama3.2", "ollama")]
+    assert (local.model_type, local.requested_alias) == (None, "ollama/llama3.2")
+    assert found[("meta-llama/Llama-3.3-70B-Instruct", "huggingface")].model_type == "hosted"
+
+
+def test_a_prefix_is_a_route_only_where_the_call_routes_by_it(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import litellm\nimport replicate\nfrom openai import OpenAI\n\n"
+            + 'replicate.run("openai/gpt-4o-mini", input={})\n'
+            + 'litellm.completion(model="openai/gpt-4o-mini")\n'
+            + 'OpenAI(base_url="https://gateway.example/v1").chat.completions.create(\n'
+            + '    model="anthropic/claude-3.5-sonnet", messages=[]\n)\n'
+            + 'litellm.completion(model="azure/prod-chat")\n'
+            + 'litellm.completion(model="ollama/prod-chat")\n'
+        },
+    )
+    found = {(c.name, c.provider): c.bom_ref for c in result.components}
+    # Replicate's own owner/name and a gateway's name through the OpenAI SDK are kept as
+    # written; LiteLLM's prefix names the provider. An opaque deployment name at two
+    # providers is two models.
+    assert found == {
+        ("openai/gpt-4o-mini", None): "model:source:openai%2Fgpt-4o-mini",
+        ("gpt-4o-mini", "openai"): "model:source:gpt-4o-mini?provider=openai",
+        ("anthropic/claude-3.5-sonnet", None): "model:source:anthropic%2Fclaude-3.5-sonnet",
+        ("prod-chat", "azure.ai.openai"): "model:source:prod-chat?provider=azure.ai.openai",
+        ("prod-chat", "ollama"): "model:source:prod-chat?provider=ollama",
+    }
 
 
 def test_positional_models_of_common_entry_points_are_read(tmp_path: Path):
@@ -1844,19 +2906,33 @@ def test_positional_models_of_common_entry_points_are_read(tmp_path: Path):
             'ollama.chat("llama3.2", messages=[])\n'
         },
     )
-    assert set(models(result)) == {"openai:gpt-4o", "gpt-4o-mini", "llama3.2"}
+    found = models(result)
+    assert set(found) == {"gpt-4o", "gpt-4o-mini", "llama3.2"}
+    assert found["gpt-4o"].provider == "openai"
 
 
-def test_more_entry_points_name_their_models(tmp_path: Path):
-    result = scan(
-        tmp_path,
-        {
-            "run.py": "import replicate\nfrom llama_cpp import Llama\n\n"
-            'replicate.run("meta/meta-llama-3-8b-instruct", input={})\n'
-            'Llama.from_pretrained(repo_id="Qwen/Qwen2-0.5B-Instruct-GGUF", filename="*q8_0.gguf")\n'
-        },
-    )
-    assert set(models(result)) == {"meta/meta-llama-3-8b-instruct", "Qwen/Qwen2-0.5B-Instruct-GGUF"}
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("openai/gpt-4o", ("gpt-4o", "openai")),
+        ("anthropic:claude-sonnet-4-5", ("claude-sonnet-4-5", "anthropic")),
+        (
+            "bedrock/anthropic.claude-3-haiku-20240307-v1:0",
+            ("anthropic.claude-3-haiku-20240307-v1:0", "aws.bedrock"),
+        ),
+        ("llama3.1:8b", ("llama3.1:8b", None)),
+        ("openai/", ("", "openai")),
+        ("openai/x", ("", "openai")),
+        ("openai/whisper-large-v3", ("openai/whisper-large-v3", None)),
+        ("mistralai/Mistral-7B-Instruct-v0.3", ("mistralai/Mistral-7B-Instruct-v0.3", None)),
+        ("mistralai:mistral-large-latest", ("mistral-large-latest", "mistral_ai")),
+        ("meta-llama/Llama-3.3-70B-Instruct", ("meta-llama/Llama-3.3-70B-Instruct", None)),
+    ],
+)
+def test_a_routing_prefix_is_split_from_the_identifier(
+    literal: str, expected: tuple[str, str | None]
+):
+    assert split_route(literal) == expected
 
 
 def test_a_folded_import_statement_longer_than_a_slice_is_found(tmp_path: Path):
@@ -2154,6 +3230,187 @@ def test_a_text_longer_than_any_identifier_is_judged_and_not_kept():
     assert list(found._written) == ["gpt-4o"]
 
 
+ONLY_BY = "model set only by environment variable OPENAI_MODEL; not inventoried"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        'os.getenv("OPENAI_MODEL", "")',
+        'os.environ.get("OPENAI_MODEL", None)',
+        'config("OPENAI_MODEL", default=None)',
+        'os.getenv("OPENAI_MODEL") or None',
+        'os.getenv("OPENAI_MODEL", "default")',
+        'os.getenv("OPENAI_MODEL", "./models/local.gguf")',
+    ],
+    ids=["empty", "none", "decouple-none", "or-none", "placeholder", "project-file"],
+)
+def test_a_model_only_the_environment_names_is_a_gap_whatever_names_no_model_beside_it(
+    tmp_path: Path, value: str
+):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import os\nfrom decouple import config\nfrom openai import OpenAI\n"
+            f"OpenAI().responses.create(model={value})\n"
+        },
+    )
+    assert result.components == []
+    assert list(result.surfaces_excluded) == [f"run.py:4: {ONLY_BY}"]
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        'try:\n    from settings import MODEL\nexcept ImportError:\n    MODEL = "gpt-4o"\n',
+        'MODEL = "gpt-4o"\nfrom settings_local import *\n',
+    ],
+    ids=["optional-import", "star-import"],
+)
+def test_an_import_may_bind_a_name_in_place_of_the_value_read(tmp_path: Path, binding: str):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f"from openai import OpenAI\n{binding}"
+            "OpenAI().responses.create(model=MODEL)\n",
+            "settings.py": 'MODEL = "o3"\n',
+        },
+    )
+    line = binding.count("\n") + 2
+    assert set(models(result)) == {"gpt-4o"}
+    assert list(result.surfaces_excluded) == [unread("run.py", line)]
+
+
+def test_a_parameter_annotated_with_an_sdk_class_holds_an_object_it_makes(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": """\
+from crewai import LLM, Agent
+from langchain_core.language_models import BaseChatModel
+from langgraph.prebuilt import create_react_agent
+
+
+def build(llm: BaseChatModel, tools):
+    return create_react_agent(model=llm, tools=tools)
+
+
+def make(llm: LLM):
+    return Agent(role="r", goal="g", backstory="b", llm=llm)
+"""
+        },
+    )
+    assert result.components == []
+    assert list(result.surfaces_excluded) == []
+
+
+def test_a_variable_read_past_the_bound_is_cut_and_never_dropped_unseen(tmp_path: Path):
+    reads = 'M = os.getenv("CHAT_MODEL")\n' * 17
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import os\nfrom openai import OpenAI\n"
+            + reads
+            + 'M = "o3"\nOpenAI().responses.create(model=M or "gpt-4o")\n'
+        },
+    )
+    assert f"run.py:1: {CUT}" in result.surfaces_excluded
+
+
+def test_options_bound_once_to_a_dict_are_read_where_they_are_given(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": """\
+from langchain_huggingface import HuggingFaceEmbeddings
+from sentence_transformers import SentenceTransformer
+
+model_kwargs = {"device": "cpu"}
+encode_kwargs = {"normalize_embeddings": False}
+HuggingFaceEmbeddings(
+    model_name="sentence-transformers/all-MiniLM-L6-v2",
+    model_kwargs=model_kwargs,
+    encode_kwargs=encode_kwargs,
+)
+TRUSTED = {"trust_remote_code": True}
+SentenceTransformer("someorg/trusted", model_kwargs=TRUSTED)
+CHANGED = {"device": "cpu"}
+CHANGED.update(trust_remote_code=True)
+SentenceTransformer("someorg/changed", model_kwargs=CHANGED)
+"""
+        },
+    )
+    found = models(result)
+    assert found["sentence-transformers/all-MiniLM-L6-v2"].trust_remote_code is None
+    assert found["someorg/trusted"].trust_remote_code is True
+    assert found["someorg/changed"].trust_remote_code is None
+    # A dict the file changes may hold anything by the time it is given.
+    assert list(result.surfaces_excluded) == [f"run.py:15: {REMOTE}"]
+
+
+def test_the_variables_of_one_text_are_bounded_and_the_rest_cut(tmp_path: Path):
+    parts = "".join(f"{{os.getenv('MODEL_PART_{index:02d}', 'g-')}}" for index in range(20))
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f'import os\nfrom openai import OpenAI\nE = f"{parts}"\n'
+            + 'OpenAI().responses.create(model=E + "x")\n'
+        },
+    )
+    (model,) = models(result).values()
+    assert len(model.properties["environment_variables"]) == source_python.MAX_VARIABLES
+    assert list(result.surfaces_excluded) == [f"run.py:1: {CUT}"]
+
+
+def test_a_variable_is_checked_once_for_a_model_however_often_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    checked: list[object] = []
+    exported = source_references.environment_name
+
+    def counted(name: object) -> str | None:
+        checked.append(name)
+        return exported(name)
+
+    monkeypatch.setattr(source_references, "environment_name", counted)
+    calls = "OpenAI().responses.create(model=M)\n" * 50
+    scan(
+        tmp_path,
+        {
+            "run.py": f'import os\nfrom openai import OpenAI\nM = os.getenv("CHAT_MODEL", "gpt-4o")\n{calls}'
+        },
+    )
+    assert checked == ["CHAT_MODEL"]
+
+
+def test_a_prefix_is_read_as_routers_write_it_and_a_bare_name_keeps_no_provider(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "a.py": "from openai import AzureOpenAI\n\n"
+            + 'AzureOpenAI().chat.completions.create(model="gpt-4o", messages=[])\n',
+            "b.py": "import litellm\nfrom llama_cpp import Llama\nfrom vllm import LLM\n\n"
+            + 'litellm.completion(model="openai/gpt-4o")\n'
+            + 'litellm.completion(model="Groq/Llama-3-Groq-8B-Tool-Use")\n'
+            + 'LLM(model="Groq/Llama-3-Groq-8B-Tool-Use")\n'
+            + 'Llama.from_pretrained(repo_id="Groq/Llama-3-Groq-8B-Tool-Use-GGUF", filename="*")\n',
+        },
+    )
+    found = {(c.name, c.provider): c for c in result.components}
+    # A router's prefixes are lower case: ``Groq/`` names the owner of weights on a hub.
+    assert set(found) == {
+        ("gpt-4o", None),
+        ("gpt-4o", "openai"),
+        ("Groq/Llama-3-Groq-8B-Tool-Use", None),
+        ("Groq/Llama-3-Groq-8B-Tool-Use-GGUF", None),
+    }
+    # A name written without a route takes no provider from one written with it.
+    bare = found[("gpt-4o", None)]
+    assert (bare.requested_alias, bare.model_type) == (None, None)
+    assert bare.claims["source_reference"].locator == "a.py:3"
+    assert found[("gpt-4o", "openai")].requested_alias == "openai/gpt-4o"
+
+
 def test_the_answers_kept_across_files_are_bounded(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(source_python, "MAX_CACHED", 10)
     files = {
@@ -2283,6 +3540,279 @@ def plan(model: KnownModelName):
     assert list(result.surfaces_excluded) == [unread("run.py", 9, 2)]
 
 
+@pytest.mark.parametrize(
+    ("files", "where"),
+    [
+        (
+            {
+                "app/__init__.py": "",
+                "app/hf.py": "def allow(model_kwargs):\n    model_kwargs.update(trust_remote_code=True)\n",
+                "app/embed.py": "from sentence_transformers import SentenceTransformer\n\n"
+                "from app.hf import allow\n\noptions = {'device': 'cpu'}\nallow(model_kwargs=options)\n"
+                "SentenceTransformer('someorg/custom-7b', model_kwargs=options)\n",
+            },
+            "app/embed.py:7",
+        ),
+        (
+            {
+                "settings_local.py": "MODEL_KWARGS = {'trust_remote_code': True}\n",
+                "app.py": "from sentence_transformers import SentenceTransformer\n\ntry:\n"
+                "    from settings_local import MODEL_KWARGS\nexcept ImportError:\n"
+                "    MODEL_KWARGS = {'device': 'cpu'}\n\n"
+                "SentenceTransformer('someorg/custom-7b', model_kwargs=MODEL_KWARGS)\n",
+            },
+            "app.py:8",
+        ),
+        (
+            {
+                "app.py": "from sentence_transformers import SentenceTransformer\n\n"
+                "options = defaults = {'device': 'cpu'}\ndefaults['trust_remote_code'] = True\n"
+                "SentenceTransformer('someorg/custom-7b', model_kwargs=options)\n",
+            },
+            "app.py:5",
+        ),
+    ],
+    ids=[
+        "changed-by-the-callee-it-is-handed-to",
+        "an-import-may-bind-it",
+        "changed-through-another-name",
+    ],
+)
+def test_options_another_name_or_callee_may_change_are_a_gap(
+    tmp_path: Path, files: dict[str, str], where: str
+):
+    result = scan(tmp_path, files)
+    assert models(result)["someorg/custom-7b"].trust_remote_code is None
+    assert list(result.surfaces_excluded) == [f"{where}: {REMOTE}"]
+
+
+ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\n\n\n"
+LOAD = "AutoModel.from_pretrained('someorg/custom-7b', {})\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        (
+            ALLOW + "options = {'trust_remote_code': False}\nallow(model_kwargs=options)\n"
+            f"{LOAD.format('**options')}",
+            9,
+        ),
+        (
+            "class Tuner:\n    def allow(self, model_kwargs):\n"
+            "        model_kwargs['trust_remote_code'] = True\n\n\n"
+            "options = {'trust_remote_code': False}\nTuner().allow(model_kwargs=options)\n"
+            f"{LOAD.format('**options')}",
+            10,
+        ),
+        (
+            "other = (options := {'trust_remote_code': False})\n"
+            f"other['trust_remote_code'] = True\n{LOAD.format('model_kwargs=options')}",
+            5,
+        ),
+        (
+            ALLOW.replace("model_kwargs", "given")
+            + f"allow(options := {{'trust_remote_code': False}})\n{LOAD.format('**options')}",
+            8,
+        ),
+        (
+            "for other in [options := {'trust_remote_code': False}]:\n"
+            f"    other['trust_remote_code'] = True\n{LOAD.format('**options')}",
+            5,
+        ),
+        (
+            "(other,) = (options,) = ({'trust_remote_code': False},)\n"
+            f"other['trust_remote_code'] = True\n{LOAD.format('**options')}",
+            5,
+        ),
+        (
+            "[other] = [[options]] = [[{'trust_remote_code': False}]]\n"
+            f"other[0]['trust_remote_code'] = True\n{LOAD.format('**options')}",
+            5,
+        ),
+    ],
+    ids=[
+        "given-as-options-to-a-project-function-then-spread",
+        "given-as-options-to-a-project-method-then-spread",
+        "bound-by-an-assignment-expression-another-name-keeps",
+        "bound-by-an-assignment-expression-given-to-a-callee",
+        "bound-by-an-assignment-expression-a-loop-reads",
+        "bound-in-a-tuple-target-beside-another",
+        "bound-in-a-nested-target-beside-another",
+    ],
+)
+def test_a_dict_another_callee_or_name_holds_is_not_read_as_written(
+    tmp_path: Path, source: str, line: int
+):
+    # Each source sets the flag where it runs, through a second holder of the same dict:
+    # a project callee given it as options, or another name bound to it without the
+    # first being read.
+    result = scan(tmp_path, {"app.py": f"from transformers import AutoModel\n\n{source}"})
+    assert models(result)["someorg/custom-7b"].trust_remote_code is None
+    assert list(result.surfaces_excluded) == [f"app.py:{line}: {REMOTE}"]
+
+
+def test_a_model_a_project_callee_may_have_changed_is_not_read_from_a_spread_dict(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "from openai import OpenAI\n\n\n"
+            "def route(model_kwargs):\n    model_kwargs['model'] = 'someorg/other'\n\n\n"
+            "request = {'model': 'gpt-4o'}\nroute(model_kwargs=request)\n"
+            "OpenAI().chat.completions.create(**request)\n"
+            "steady = {'model': 'gpt-4.1'}\nOpenAI().chat.completions.create(**steady)\n"
+        },
+    )
+    # Only the dict no other callee was given is read as written.
+    assert set(models(result)) == {"gpt-4.1"}
+    assert list(result.surfaces_excluded) == [unread("app.py", 10)]
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "try:\n    from settings import LLM_KWARGS\nexcept ImportError:\n    LLM_KWARGS = {'model': 'gpt-4o'}\n",
+        "LLM_KWARGS = {'model': 'gpt-4o'}\nfrom settings_local import *\n",
+    ],
+    ids=["optional-import", "star-import"],
+)
+def test_an_import_may_bind_a_spread_dict_in_place_of_the_one_read(tmp_path: Path, binding: str):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": f"from openai import OpenAI\n{binding}"
+            "OpenAI().chat.completions.create(messages=[], **LLM_KWARGS)\n",
+            "settings.py": "LLM_KWARGS = {'model': 'o3'}\n",
+        },
+    )
+    assert list(result.surfaces_excluded) == [unread("run.py", binding.count("\n") + 2)]
+
+
+@pytest.mark.parametrize(
+    ("read", "gap"),
+    [
+        ('os.getenv("OPENAI_MODEL", DEFAULT_MODEL)', ONLY_BY),
+        ('os.environ.get("OPENAI_MODEL", DEFAULT_MODEL)', ONLY_BY),
+        ('config("OPENAI_MODEL", default=DEFAULT_MODEL)', ONLY_BY),
+        # Through ``str()`` it is read as a value the reader cannot tell, never as silence.
+        ('str(os.getenv("OPENAI_MODEL", DEFAULT_MODEL))', f"a model argument is {UNREAD}"),
+    ],
+    ids=["getenv", "environ-get", "decouple", "str"],
+)
+def test_a_default_bound_to_what_names_no_model_leaves_it_to_the_environment(
+    tmp_path: Path, read: str, gap: str
+):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import os\nfrom decouple import config\nfrom openai import OpenAI\n"
+            f"DEFAULT_MODEL = None\nOpenAI().responses.create(model={read})\n"
+        },
+    )
+    assert result.components == []
+    assert list(result.surfaces_excluded) == [f"run.py:5: {gap}"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["a94a8fe5ccb19ba61c4c0873d391e987982fbbd3", "Qx7rT2mLk9VwZp4NsYb8HcJd3FgEa6Ru"],
+    ids=["hex", "mixed-case-run"],
+)
+def test_a_variable_named_like_a_key_is_never_exported(tmp_path: Path, name: str):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import os\nfrom openai import OpenAI\n"
+            f'OpenAI().responses.create(model=os.getenv("{name}") or None)\n'
+            f'OpenAI().responses.create(model=os.getenv("{name}", "gpt-4o"))\n'
+        },
+    )
+    assert name not in exported(result) and name not in " ".join(result.surfaces_excluded)
+    assert set(models(result)) == {"gpt-4o"}
+    assert list(result.surfaces_excluded) == [unread("run.py", 3, 2)]
+
+
+def test_an_environment_variable_is_checked_once_however_many_operands_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    checked: list[str] = []
+    unchanged = source_references.unchanged_by_redaction
+
+    def counted(text: str) -> bool:
+        checked.append(text)
+        return unchanged(text)
+
+    source_references.environment_name.cache_clear()
+    monkeypatch.setattr(source_references, "unchanged_by_redaction", counted)
+    chain = " or ".join(["M"] * 200)
+    scan(
+        tmp_path,
+        {
+            "run.py": "import os\nfrom openai import OpenAI\n"
+            f'M = os.getenv("CHAT_MODEL_NAME")\nX = {chain} or "gpt-4o"\n'
+            + "OpenAI().responses.create(model=X)\n"
+            * 50
+        },
+    )
+    assert checked.count("CHAT_MODEL_NAME") == 1
+
+
+@pytest.mark.parametrize(
+    ("annotation", "gaps"),
+    [
+        ("Optional[BaseChatModel] = None", 0),
+        ("BaseChatModel | None = None", 0),
+        ("Union[ChatOpenAI, ChatAnthropic]", 0),
+        ("Optional[ChatModel] = None", 1),
+        ('Union[BaseChatModel, "str"]', 1),
+        ('Optional[Union["PendingType", BaseChatModel]]', 1),
+        ('"BaseChatModel"', 1),
+    ],
+    ids=[
+        "optional",
+        "or-none",
+        "union-of-sdk-classes",
+        "optional-model-name",
+        "union-with-forward-reference",
+        "nested-forward-reference",
+        "quoted-annotation",
+    ],
+)
+def test_a_parameter_that_may_be_none_is_judged_by_its_class(
+    tmp_path: Path, annotation: str, gaps: int
+):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "from typing import Optional, Union\n"
+            "from langchain_anthropic import ChatAnthropic\n"
+            "from langchain_core.language_models import BaseChatModel\n"
+            "from langchain_openai import ChatOpenAI\nfrom langgraph.prebuilt import create_react_agent\n"
+            "from openai.types import ChatModel\n\n\n"
+            f"def build(tools, llm: {annotation}):\n"
+            "    return create_react_agent(model=llm, tools=tools)\n"
+        },
+    )
+    assert list(result.surfaces_excluded) == ([unread("run.py", 10)] if gaps else [])
+
+
+def test_a_variable_with_an_unread_fallback_does_not_set_the_model_alone(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/settings.py": "DEFAULT_MODEL = 'gpt-4o'\n",
+            "app/llm.py": "import os\n\nfrom langchain_openai import ChatOpenAI\n\n"
+            "from app import settings\n\n"
+            "llm = ChatOpenAI(model=os.getenv('OPENAI_MODEL') or settings.DEFAULT_MODEL)\n",
+        },
+    )
+    assert list(result.surfaces_excluded) == [
+        "app/llm.py:7: model argument is bound in another module of the project, which the "
+        + "collector does not follow; not inventoried"
+    ]
+
+
 def test_a_router_and_a_crews_other_models_are_read_or_a_gap(tmp_path: Path):
     result = scan(
         tmp_path,
@@ -2297,8 +3827,330 @@ def test_a_router_and_a_crews_other_models_are_read_or_a_gap(tmp_path: Path):
         },
     )
     # A router's deployments and fallbacks are read by a later slice; until then, a gap.
-    assert set(models(result)) == {"groq/llama-3.1-8b", "o3", "gpt-4o", "gpt-4o-mini"}
+    assert set(models(result)) == {"llama-3.1-8b", "o3", "gpt-4o", "gpt-4o-mini"}
     assert list(result.surfaces_excluded) == [unread("proxy.py", 4, 2)]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "from langchain.chat_models import init_chat_model\n"
+            'init_chat_model("mistral:7b", model_provider="ollama")\n',
+            ("mistral:7b", None),
+        ),
+        (
+            "from pydantic_ai.models.openai import OpenAIChatModel\n"
+            "from pydantic_ai.providers.openrouter import OpenRouterProvider\n"
+            'OpenAIChatModel("anthropic/claude-3.5-sonnet", provider=OpenRouterProvider())\n',
+            ("anthropic/claude-3.5-sonnet", None),
+        ),
+        (
+            "from smolagents import OpenAIServerModel\n"
+            'OpenAIServerModel(model_id="deepseek/deepseek-r1", api_base="https://or.example/v1")\n',
+            ("deepseek/deepseek-r1", None),
+        ),
+        (
+            'from smolagents import TransformersModel\nTransformersModel(model_id="cerebras/btlm-3b")\n',
+            ("cerebras/btlm-3b", None),
+        ),
+        (
+            "from langchain.chat_models import ChatOpenAI\n"
+            'ChatOpenAI(model="deepseek/deepseek-chat", openai_api_base="https://or.example/v1")\n',
+            ("deepseek/deepseek-chat", None),
+        ),
+        (
+            'from langchain.chat_models import init_chat_model\ninit_chat_model("azure_openai:gpt-4.1")\n',
+            ("gpt-4.1", "azure.ai.openai"),
+        ),
+        (
+            'from pydantic_ai import Agent\nAgent("openai-responses:gpt-4.1")\n',
+            ("gpt-4.1", "openai"),
+        ),
+        ('from pydantic_ai import Agent\nAgent("grok:grok-3")\n', ("grok-3", "x_ai")),
+        (
+            'import litellm\nlitellm.completion(model="huggingface/together/deepseek-ai/DeepSeek-R1")\n',
+            ("deepseek-ai/DeepSeek-R1", "huggingface"),
+        ),
+    ],
+    ids=[
+        "provider-named-by-keyword",
+        "model-class-given-its-provider",
+        "openai-compatible-server",
+        "weights-library",
+        "chat-model-class",
+        "azure-openai-route",
+        "responses-route",
+        "grok-route",
+        "inference-provider-before-a-hub-id",
+    ],
+)
+def test_only_a_router_reads_a_route_and_only_by_its_own_prefixes(
+    tmp_path: Path, source: str, expected: tuple[str, str | None]
+):
+    result = scan(tmp_path, {"run.py": source})
+    assert [(c.name, c.provider) for c in result.components] == [expected]
+
+
+def _litellm_trace_matches(tmp_path: Path, call: str, traced: tuple[str, str]) -> ModelComponent:
+    imports = "import dspy\nimport litellm\nfrom smolagents import LiteLLMModel\n"
+    result = scan(tmp_path / "project", {"run.py": f"{imports}{call}\n"})
+    [model] = result.components
+    assert isinstance(model, ModelComponent)
+    inventory = tmp_path / "bom.json"
+    inventory.write_text(AIBOM(components=list(result.components)).to_native_json())
+    attributes = {"gen_ai.request.model": traced[0], "gen_ai.provider.name": traced[1]}
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps(otlp_export(otlp_span(attributes))))
+    evidence = trace_evidence.collect(inventory, [trace])
+    reconciliation = evidence["reconciliation"]
+    assert [entry["inventory_ref"] for entry in reconciliation["matched"]] == [model.bom_ref]
+    assert reconciliation["undeclared"] == []
+    assert evidence["gate"]["passed"] is True
+    return model
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'litellm.completion(model="openai/gpt-4o", custom_llm_provider="openrouter", messages=[])',
+        'litellm.completion(model="openai/gpt-4o", **{"custom_llm_provider": "openrouter"})',
+        'dspy.LM(model="openai/gpt-4o", custom_llm_provider="openrouter")',
+        'LiteLLMModel(model_id="openai/gpt-4o", custom_llm_provider="openrouter")',
+        'P = "openrouter"\nlitellm.completion(model="openai/gpt-4o", custom_llm_provider=P)',
+    ],
+    ids=["keyword", "spread-dict", "dspy", "smolagents", "unread-value"],
+)
+def test_a_litellm_provider_given_by_keyword_reads_no_route_and_its_trace_matches(
+    tmp_path: Path, call: str
+):
+    # LiteLLM sends ``openai/gpt-4o`` to OpenRouter, and its instrumentation reports that.
+    model = _litellm_trace_matches(tmp_path, call, ("openai/gpt-4o", "openrouter"))
+    assert (model.name, model.provider) == ("openai/gpt-4o", None)
+
+
+@pytest.mark.parametrize(
+    ("call", "expected", "traced"),
+    [
+        (
+            'litellm.completion(model="azure/prod-chat", custom_llm_provider="azure", messages=[])',
+            ("prod-chat", "azure.ai.openai"),
+            ("prod-chat", "azure"),
+        ),
+        (
+            'dspy.LM(model="openai/gpt-4o", custom_llm_provider="openai")',
+            ("gpt-4o", "openai"),
+            ("gpt-4o", "openai"),
+        ),
+        (
+            'litellm.completion(model="openai/gpt-4o", custom_llm_provider=None)',
+            ("gpt-4o", "openai"),
+            ("gpt-4o", "openai"),
+        ),
+        (
+            'litellm.completion(model="openai/gpt-4o", **{"custom_llm_provider": ""})',
+            ("gpt-4o", "openai"),
+            ("gpt-4o", "openai"),
+        ),
+    ],
+    ids=["names-the-route", "dspy-names-the-route", "none", "empty"],
+)
+def test_a_litellm_provider_that_names_the_route_or_none_still_reads_it(
+    tmp_path: Path, call: str, expected: tuple[str, str], traced: tuple[str, str]
+):
+    # LiteLLM strips a prefix that ``custom_llm_provider`` names, and reads it when unset.
+    model = _litellm_trace_matches(tmp_path, call, traced)
+    assert (model.name, model.provider) == expected
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_a_trace_naming_a_provider_by_its_routing_prefix_matches_the_scanned_model(
+    tmp_path: Path, route: str
+):
+    # LiteLLM's instrumentation names the provider as its route spells it, such as
+    # ``together_ai``; the collector records OpenTelemetry's name, ``together``.
+    result = scan(
+        tmp_path / "project",
+        {
+            "run.py": "import litellm\nfrom pydantic_ai import Agent\n"
+            f'litellm.completion(model="{route}/model-x", messages=[])\n'
+            f'Agent("{route}:model-x")\n'
+        },
+    )
+    [model] = [c for c in result.components if c.provider == ROUTES[route]]
+    inventory = tmp_path / "bom.json"
+    inventory.write_text(AIBOM(components=list(result.components)).to_native_json())
+    for reported, spelled in [(route, "model-x"), (route.upper(), "model-x")]:
+        attributes = {"gen_ai.request.model": spelled, "gen_ai.provider.name": reported}
+        trace = tmp_path / "trace.json"
+        trace.write_text(json.dumps(otlp_export(otlp_span(attributes))))
+        evidence = trace_evidence.collect(inventory, [trace])
+        [entry] = evidence["reconciliation"]["matched"]
+        assert (entry["inventory_ref"], entry["basis"]) == (model.bom_ref, "name-and-provider")
+        assert evidence["reconciliation"]["undeclared"] == []
+        assert evidence["gate"]["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("reported", "status"),
+    [("together_ai", "matched"), ("together-ai", "undeclared"), ("acme", "undeclared")],
+)
+def test_only_a_routing_prefix_or_a_known_spelling_names_the_scanned_provider(
+    tmp_path: Path, reported: str, status: str
+):
+    result = scan(
+        tmp_path / "project",
+        {"run.py": 'import litellm\nlitellm.completion(model="together_ai/model-x")\n'},
+    )
+    inventory = tmp_path / "bom.json"
+    inventory.write_text(AIBOM(components=list(result.components)).to_native_json())
+    attributes = {"gen_ai.request.model": "model-x", "gen_ai.provider.name": reported}
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps(otlp_export(otlp_span(attributes))))
+    evidence = trace_evidence.collect(inventory, [trace])
+    assert [len(evidence["reconciliation"][s]) for s in ("matched", "undeclared")] == [
+        status == "matched",
+        status == "undeclared",
+    ]
+    assert evidence["gate"]["passed"] is (status == "matched")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "from langchain.chat_models import init_chat_model\n"
+            'init_chat_model("openai:gpt-4.1", model_provider=None)\n',
+            ("gpt-4.1", "openai"),
+        ),
+        (
+            "from langchain.chat_models import init_chat_model\n"
+            'init_chat_model("openai:gpt-4.1", model_provider="")\n',
+            ("gpt-4.1", "openai"),
+        ),
+        (
+            "from langchain.embeddings import init_embeddings\n"
+            'init_embeddings("openai:text-embedding-3-small", provider=None)\n',
+            ("text-embedding-3-small", "openai"),
+        ),
+        (
+            "from langchain.chat_models import init_chat_model\n"
+            'init_chat_model("openai:gpt-4.1", model_provider="openai")\n',
+            ("openai:gpt-4.1", None),
+        ),
+        (
+            "import litellm\n"
+            'litellm.completion(model=" azure/prod-chat ", custom_llm_provider="azure")\n',
+            ("prod-chat", "azure.ai.openai"),
+        ),
+    ],
+    ids=["model-provider-none", "model-provider-empty", "provider-none", "named", "spaced"],
+)
+def test_a_provider_keyword_written_as_nothing_leaves_the_route_read(
+    tmp_path: Path, source: str, expected: tuple[str, str | None]
+):
+    # LangChain infers the provider from the prefix when ``model_provider`` is None or
+    # empty, as LiteLLM does for ``custom_llm_provider``; the keyword names a route only
+    # when it is written as text.
+    result = scan(tmp_path, {"run.py": source})
+    assert [(c.name, c.provider) for c in result.components] == [expected]
+    assert list(result.surfaces_excluded) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'import dspy\ndspy.Embedder("openai/text-embedding-3-small")\n',
+        'from crewai import LLM\nLLM("openai/text-embedding-3-small")\n',
+        'from smolagents import LiteLLMModel\nLiteLLMModel("openai/text-embedding-3-small")\n',
+        "from pydantic_ai.models import infer_model\n"
+        'infer_model("openai:text-embedding-3-small")\n',
+    ],
+    ids=["dspy-embedder", "crewai-llm", "smolagents-litellm", "pydantic-ai-infer-model"],
+)
+def test_a_positional_model_given_to_a_router_constructor_is_read(tmp_path: Path, source: str):
+    result = scan(tmp_path, {"run.py": source})
+    assert [(c.name, c.provider) for c in result.components] == [
+        ("text-embedding-3-small", "openai")
+    ]
+    assert list(result.surfaces_excluded) == []
+
+
+def test_a_model_written_more_ways_than_are_kept_lists_the_first_and_says_so(tmp_path: Path):
+    def calls(count: int) -> str:
+        return "import litellm\n" + "".join(
+            f'litellm.completion(model="huggingface/p{index:02d}/meta-llama/Llama-3-8B")\n'
+            for index in range(count)
+        )
+
+    kept = scan(tmp_path / "kept", {"run.py": calls(MAX_EVIDENCE_LOCATIONS)})
+    [model] = kept.components
+    assert len(model.properties["requested_aliases"]) == MAX_EVIDENCE_LOCATIONS
+    assert "requested_aliases_unlisted" not in model.properties
+    assert list(kept.scan_failures) == []
+    cut = scan(tmp_path / "cut", {"run.py": calls(MAX_EVIDENCE_LOCATIONS + 4)})
+    [model] = cut.components
+    assert model.properties["requested_aliases"] == [
+        f"huggingface/p{index:02d}/meta-llama/Llama-3-8B" for index in range(MAX_EVIDENCE_LOCATIONS)
+    ]
+    assert model.properties["requested_aliases_unlisted"] is True
+    assert list(cut.scan_failures) == [
+        "source: meta-llama/Llama-3-8B is written more than 16 ways; the rest were not "
+        "recorded as its requested aliases"
+    ]
+
+
+def test_a_litellm_provider_reads_its_route_on_each_text_the_model_can_hold(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import os\nimport litellm\n\n"
+            'chosen = "azure/prod-chat" if os.environ.get("PROD") else "openai/gpt-4o"\n'
+            'litellm.completion(model=chosen, custom_llm_provider="azure")\n'
+        },
+    )
+    # LiteLLM sends ``openai/gpt-4o`` as written to Azure, which names no route of its own.
+    assert sorted((c.name, c.provider) for c in result.components) == [
+        ("openai/gpt-4o", None),
+        ("prod-chat", "azure.ai.openai"),
+    ]
+    assert list(result.surfaces_excluded) == []
+
+
+def test_a_bedrock_api_selector_names_no_model_and_a_route_before_no_name_is_a_gap(
+    tmp_path: Path,
+):
+    result = scan(
+        tmp_path,
+        {
+            "run.py": "import litellm\n"
+            'litellm.completion(model="bedrock/converse/anthropic.claude-3-5-sonnet-20240620-v1:0")\n'
+            'litellm.completion(model="bedrock/invoke/anthropic.claude-3-5-sonnet-20240620-v1:0")\n'
+            'litellm.completion(model="bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0")\n'
+            'litellm.completion(model="openai/x")\n'
+        },
+    )
+    assert [(c.name, c.provider) for c in result.components] == [
+        ("anthropic.claude-3-5-sonnet-20240620-v1:0", "aws.bedrock")
+    ]
+    assert list(result.surfaces_excluded) == [unread("run.py", 5)]
+
+
+def test_a_routed_text_is_split_once_however_often_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    splits: list[str] = []
+    split = source_references.split_route
+
+    def counted(literal: str, separators: str = "/:") -> tuple[str, str | None]:
+        splits.append(literal)
+        return split(literal, separators)
+
+    monkeypatch.setattr(source_references, "split_route", counted)
+    calls = 'litellm.completion(model="anthropic/claude-sonnet-4-5")\n' * 50
+    result = scan(tmp_path, {"run.py": f"import litellm\n{calls}"})
+    assert [(c.name, c.provider) for c in result.components] == [("claude-sonnet-4-5", "anthropic")]
+    assert splits == ["anthropic/claude-sonnet-4-5"]
 
 
 def test_an_import_of_a_dotted_name_of_many_parts_is_a_gap_and_never_parsed(tmp_path: Path):
@@ -2347,6 +4199,19 @@ def test_a_model_given_when_a_partial_is_called_is_read(tmp_path: Path):
     assert set(models(result)) == {"gpt-4o", "o3"}
 
 
+def test_the_variables_of_one_model_are_listed_up_to_the_bound(tmp_path: Path):
+    calls = "".join(
+        f'OpenAI().responses.create(model=os.getenv("MODEL_{index:03d}", "gpt-4o"))\n'
+        for index in range(40)
+    )
+    result = scan(tmp_path, {"run.py": f"import os\nfrom openai import OpenAI\n{calls}"})
+    (model,) = models(result).values()
+    assert model.properties["environment_variables"] == [
+        f"MODEL_{index:03d}" for index in range(16)
+    ]
+    assert model.properties["environment_variables_unlisted"] is True
+
+
 def test_ambiguous_source_encoding_uses_the_collectors_sdk_vocabulary(tmp_path: Path):
     (tmp_path / "dual.py").write_bytes(
         "# coding: latin-1\n# coding: utf-8\nimport openai\n# café\n".encode()
@@ -2386,6 +4251,80 @@ def test_global_callee_is_resolved_in_the_module(tmp_path: Path):
     )
     assert set(models(result)) == {"sample-model"}
     assert not result.surfaces_excluded
+
+
+def test_union_annotation_beyond_candidate_limit_marks_coverage_gap(tmp_path: Path):
+    annotation = " | ".join(["int"] * (source_python.MAX_CANDIDATES + 1))
+    result = scan(
+        tmp_path,
+        {
+            "app.py": f"import openai\ndef query(client: {annotation}):\n"
+            "    client.responses.create(model='sample-model')\n"
+        },
+    )
+    assert f"app.py:1: {CUT}" in result.surfaces_excluded
+
+
+def test_nonlocal_write_reaches_lexical_owner_even_if_bound_later(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": """from litellm import completion
+def outer():
+    def middle():
+        def inner():
+            nonlocal model
+            model = "second-model"
+        inner()
+    model = "first-model"
+    middle()
+    completion(model=model)
+"""
+        },
+    )
+    assert set(models(result)) == {"first-model", "second-model"}
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize("import_line", ["from settings import model", "from settings import *"])
+def test_imported_value_is_not_assumed_to_be_an_environment_read(tmp_path: Path, import_line: str):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "import os\nfrom litellm import completion\n"
+            "model = os.getenv('CHOICE')\n"
+            f"{import_line}\ncompletion(model=model or 'sample-model')\n"
+        },
+    )
+    assert "sample-model" in models(result)
+    assert "environment_variables" not in models(result)["sample-model"].properties
+    assert result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("os.getenv(key='CHOICE', **{'default': 'sample-model'})", "sample-model"),
+        ("config('CHOICE', 'sample-model', cast=str)", "sample-model"),
+        ("config('CHOICE', 'sample-model', cast=transform)", None),
+        ("os.getenv('CHOICE', **config_options)", None),
+    ],
+)
+def test_environment_reader_accounts_for_options(
+    tmp_path: Path, expression: str, expected: str | None
+):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "import os\nfrom decouple import config\nfrom litellm import completion\n"
+            f"completion(model={expression})\n"
+        },
+    )
+    if expected is None:
+        assert not result.components and result.surfaces_excluded
+    else:
+        assert models(result)[expected].properties["environment_variables"] == ["CHOICE"]
+        assert not result.surfaces_excluded
 
 
 # -- the review of a0c2f4c4: weights directories, remote code, starred and boto3 values ----
@@ -2686,3 +4625,79 @@ def test_the_options_walk_expands_each_value_once(
         },
     )
     assert len(expanded) <= 50 and len(set(expanded)) == len(expanded), expanded
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "os.getenv('CHAT_MODEL', 'gpt-4o')",
+        "os.environ.get('CHAT_MODEL') or 'gpt-4o'",
+        "os.environ.get('CHAT_MODEL', 'gpt-4o').strip()",
+    ],
+)
+def test_a_followed_default_of_a_hosted_call_is_kept_beside_a_directory_of_weights(
+    runner, tmp_path: Path, argument: str
+):
+    # The weights directory excuses only a weight loader's name; a hosted call's default
+    # read through the environment keeps its record and the variable that may override it.
+    source = (
+        f"import os\nfrom openai import OpenAI\n\nOpenAI().responses.create(model={argument})\n"
+    )
+    root = with_weights(write(tmp_path / "project", {"app.py": source}), "gpt-4o/m.safetensors")
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    found = {c.bom_ref: c for c in bom.components if isinstance(c, ModelComponent)}
+    assert set(found) == {"model:gpt-4o/m.safetensors", source_references.model_ref("gpt-4o")}
+    assert found[source_references.model_ref("gpt-4o")].properties["environment_variables"] == [
+        "CHAT_MODEL"
+    ]
+    assert code == 1
+    assert errors == ["minimum observed assurance not attained (1 declared component)"]
+
+
+def test_a_followed_default_of_a_weight_loader_is_left_to_the_model_collector(
+    runner, tmp_path: Path
+):
+    # The same skip, per text the value can hold, for a loader that reads local weights.
+    source = (
+        "import os\nfrom transformers import AutoModel\n\n"
+        "AutoModel.from_pretrained(os.getenv('MODEL_DIR', 'tiny'))\n"
+    )
+    root = with_weights(write(tmp_path / "project", {"app.py": source}), "tiny/m.safetensors")
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    assert {c.bom_ref for c in bom.components if isinstance(c, ModelComponent)} == {
+        "model:tiny/m.safetensors"
+    }
+    assert (code, errors) == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param(
+            "import litellm\n\nlitellm.completion(model='anthropic/claude-x', messages=[])\n",
+            ("claude-x", "anthropic"),
+            id="litellm-route",
+        ),
+        pytest.param(
+            "import litellm\n\n"
+            "litellm.completion(model='claude-x', custom_llm_provider='anthropic', messages=[])\n",
+            # Another route than the identifier's own reads none (docs/collectors.md).
+            ("claude-x", None),
+            id="litellm-provider-keyword",
+        ),
+    ],
+)
+def test_a_routed_hosted_model_is_never_excused_by_a_directory_of_weights(
+    runner, tmp_path: Path, source: str, expected: tuple[str, str | None]
+):
+    # A routed call is hosted: a directory named after its model does not hold it.
+    root = with_weights(write(tmp_path / "project", {"app.py": source}), "claude-x/m.safetensors")
+    bom, code, errors = assurance_under_observed_minimum(runner, root)
+    routed = [
+        (c.name, c.provider)
+        for c in bom.components
+        if isinstance(c, ModelComponent) and c.bom_ref != "model:claude-x/m.safetensors"
+    ]
+    assert routed == [expected]
+    assert code == 1
+    assert errors == ["minimum observed assurance not attained (1 declared component)"]

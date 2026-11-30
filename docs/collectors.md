@@ -76,13 +76,57 @@ as framework state count when their names suggest an SDK method (e.g. `chat`, `c
 opaque keywords through a wrapper provides no declaration. A library function, a method of
 its result and a library class's method are skipped. A project class's method is a gap.
 
-A model identifier written as a literal argument becomes one `model` component for the
-project at `declared` assurance. Its `source_reference` claim names the file and the
-line of the argument, up to 16 places, and `references_unlisted` counts the rest. The
-identifier is kept as written, routing prefix and all, and no provider is recorded. Any
-`trust_remote_code` but a false literal, given to a call or in a dict of its options, such as
-`model_kwargs`, records that the model may run its own code. Without it, the model collector
-reads a `./` or `../` path, a weight file and a weight loader's directory of recorded weights.
+A model argument is followed within its file, to each text it can hold: through names
+and `:=`, conditionals (`if`/`else`, `or`, `and`), an environment variable's default
+(`os.getenv`, `os.environ.get`, `decouple.config`), joined text (`+`, `+=` and
+f-strings), `str()`, `.lower()`, `.upper()` and `.strip()`, and a dict spread with `**`
+that is written out there or bound once to a name the file reads only to spread it. A
+dict given as `model_kwargs` or `config_kwargs` is read the same way where only SDK calls
+are given it. A name is looked up as Python looks it up: in its function, honouring
+`global` and `nonlocal`, then in the scopes around it, skipping a class body from its
+methods. A parameter's default and a decorator, annotation or base class are read in the
+scope around their function or class. In `or`, a variable read with no default falls
+through to what follows when it is unset, so `os.environ.get("CHAT_MODEL") or
+"gpt-4o"` gives `gpt-4o`.
+
+Each model identifier becomes one `model` component for the project at `declared`
+assurance. Its `source_reference` claim names the file and the line of the argument,
+up to 16 places, and `references_unlisted` counts the rest. The environment variables
+that may give a model in place of a value read are listed in `environment_variables`,
+the first 16 in order, with `environment_variables_unlisted` when there are more, unless
+a name is shaped like a key, which is never exported.
+Where the call routes by a prefix on the identifier, the prefix names the provider.
+LiteLLM's functions, CrewAI's `LLM`, `Agent` and `Crew`, DSPy's `LM` and `Embedder` and
+smolagents' `LiteLLMModel` read `anthropic/claude-sonnet-4-5`, and PydanticAI's `Agent`
+and `infer_model` and LangChain's `init_chat_model` and `init_embeddings` read
+`anthropic:claude-sonnet-4-5`, as the model `claude-sonnet-4-5` with provider
+`anthropic`. The text as written is kept in `requested_alias`, or in `requested_aliases`
+when it is written more than one way, the first 16 in order, with
+`requested_aliases_unlisted` and a scan failure when there are more. A provider is named
+as OpenTelemetry's
+`gen_ai.provider.name` names it, where it names one (`aws.bedrock`, `gcp.vertex_ai`,
+`azure.ai.openai`), and LiteLLM's `bedrock/converse/` and `bedrock/invoke/`, which choose
+an API, are no part of the name. A prefix is read as written, in lower case as routers
+spell them, so `Groq/` is an owner on a model hub, and a call that names its provider by
+keyword (`model_provider=`, `provider=`) reads no route, unless the keyword is written as
+`None` or empty, which the routers read as unset. LiteLLM's `custom_llm_provider=`
+is read as LiteLLM reads it: one that names the identifier's own route, or is `None` or
+empty, leaves that route read, so `azure/prod-chat` given `custom_llm_provider="azure"`
+is `prod-chat` at `azure.ai.openai`, and any other, or one not written as text, reads no
+route and records none, as LiteLLM sends `openai/gpt-4o` given
+`custom_llm_provider="openrouter"` to OpenRouter. Elsewhere an identifier is kept
+as written: Replicate's `owner/name`, a weights library's `owner/name`, and the names a
+model class or an OpenAI-compatible gateway is given. A route before what is no
+identifier, such as `openai/x`, is a coverage gap. A name routed to two providers is two
+components, and one written without a route is another, since an opaque name such as an
+Azure deployment may name different models at each. A model of no other kind whose
+provider does not serve local weights (`ollama`) is `hosted`, which `trace-diff` lists as
+`unobserved` when no trace names it; `trace-diff` reads a provider's other spellings,
+such as LiteLLM's `bedrock`, as OpenTelemetry's.
+Any `trust_remote_code` but a false literal, given to a call or in a dict of its options,
+such as `model_kwargs`, records that the model may run its own code. Without it, the model
+collector reads a `./` or `../` path, a weight file and a weight loader's directory of
+recorded weights.
 
 What the reader knows is there and cannot read is a coverage gap:
 
@@ -92,18 +136,28 @@ What the reader knows is there and cannot read is a coverage gap:
   holds more syntax nodes than `python-nodes`;
 - a file that imports an SDK by a name a module of the project also has;
 - a model argument bound in another module of the project;
-- a model argument that is not a literal, unless it is an object an SDK makes rather
-  than text or a path one returns: a name, an attribute, a parameter, a call of another
-  library, joined text, `**options` without a model, a starred positional argument, a
-  path on a host, behind a routing prefix or not, text that is no identifier, or a path or
-  placeholder a call lets run its own code;
+- what a model argument can hold besides the text read, unless it is an object an SDK
+  makes rather than text or a path one returns: a parameter, whatever its default; an
+  attribute, an item or a call other than those above; text joined to something unread,
+  or built from itself, which may grow when run again; a loop, `with`, `except` or
+  pattern variable; a dict that is changed, handed on, spread from another, bound more
+  than once, by `:=` or to two names at once, or given as options to a call that is
+  not an SDK's; `**options` without a model; a starred positional argument; a path on a host,
+  behind a routing prefix or not; a name of the module that the file also imports, or
+  that an import with `*` may bind; a path or placeholder a call lets run its own code;
+  and text that is no identifier, or a default a
+  variable that cannot be named may override;
+- a model that only an environment variable sets, once for each file that reads it so,
+  as when its default names no model, such as `None`, `""` or `"default"`;
 - options that a library loading a model here is given and the reader cannot read, such
   as `model_kwargs=options` or `**options`, which may let the model run its own code (a
   hosted endpoint, a hub client and a GGUF or ONNX runtime run none);
 - a model argument given to a function or class the project defines, or to a method of
   one of its classes, which the reader does not follow;
-- a bound the reader reached: a callee depth of 32, the directories it looks in for a
-  module, a dotted name of 256 characters, or the steps one file allows.
+- a bound the reader reached: a callee depth of 32, a following depth of 12, 16 values
+  for one argument, 16 joined texts of up to 256 characters, 16 environment variables
+  for one text, the directories it looks in for a module, a dotted name of 256
+  characters, or the steps one file allows.
 
 Unread arguments, and those given to the project's callees, are each counted in one gap
 for the file, at the first of them; an argument bound in another module is a gap of its own.
