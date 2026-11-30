@@ -2481,6 +2481,13 @@ _LIST_FIELDS = _names(
 )
 _MAP_FIELDS = frozenset({"env", "headers", "http_headers", "env_http_headers"})
 _CODEX_FORWARDING_FIELDS = frozenset({"env_vars", "env_http_headers", "bearer_token_env_var"})
+# Codex picks stdio for a `command`, else HTTP for a `url`, and reads no `type`; it refuses
+# either beside a field of the other transport.
+_CODEX_STDIO_REFUSED = _names(
+    "url bearer_token_env_var bearer_token http_headers_helper http_headers env_http_headers "
+    "oauth oauth_resource auth"
+)
+_CODEX_HTTP_REFUSED = _names("args env env_vars cwd bearer_token")
 _CODEX_NAME_DECLARING_FIELDS = frozenset(
     {
         "env_key",
@@ -2916,55 +2923,56 @@ def _is_codex_name_field(field: str) -> bool:
 
 
 def _codex_env_references(
-    config: dict[str, Any], transport: str, names: _Names, protected: KnownValues
-) -> tuple[dict[str, Any], int, int]:
-    """Declared variable names by source, plus counts of withheld and value-shaped entries."""
+    config: dict[str, Any], names: _Names, protected: KnownValues
+) -> tuple[dict[str, Any], list[str], int]:
+    """Declared variable names by source, coverage gaps, and the count of value-shaped entries.
+
+    Codex refuses a server with neither a command nor a url, one with a field of the other
+    transport, and a local stdio server with a remote source. Such a server forwards
+    nothing, so its names are withheld with a gap and the value-shaped ones still counted.
+    """
     local: set[str] = set()
     remote: set[str] = set()
     remote_host = config.get("environment_id", "local") != "local"
-    if transport == "stdio" and config.get("command"):
-        if any(
-            k in config
-            for k in (
-                "url",
-                "http_headers",
-                "env_http_headers",
-                "bearer_token_env_var",
-                "bearer_token",
-                "http_headers_helper",
-                "oauth",
-                "oauth_resource",
-                "auth",
-            )
-        ):
-            return {}, 0, 0
+    stdio = "command" in config
+    entries = list(config.get("env_vars", ()))
+    remote_entry = any(isinstance(e, dict) and e.get("source") == "remote" for e in entries)
+    if (
+        not (stdio or "url" in config)
+        or not (_CODEX_STDIO_REFUSED if stdio else _CODEX_HTTP_REFUSED).isdisjoint(config)
+        or (stdio and remote_entry and not remote_host)
+    ):
+        declared = [entry if isinstance(entry, str) else entry["name"] for entry in entries]
+        declared.extend(config.get("env_http_headers", {}).values())
+        if "bearer_token_env_var" in config:
+            declared.append(config["bearer_token_env_var"])
+        refused = (
+            f"declares {len(declared)} environment variable reference(s) in a server "
+            "configuration Codex refuses; withheld from export"
+        )
+        suspected = sum(1 for name in declared if _codex_env_value_shaped(name))
+        return {}, [refused] if declared else [], suspected
+    # An entry Codex does not forward still counts when a secret is pasted into it.
+    dropped = 0
+    if stdio:
         overrides = {_codex_stdio_override_key(k, remote_host) for k in config.get("env", {})}
-        entries = list(config.get("env_vars", ()))
-        if not remote_host and any(
-            isinstance(entry, dict) and entry.get("source") == "remote" for entry in entries
-        ):
-            # Codex rejects remote-sourced env_vars on a local stdio server before applying
-            # literal overrides; still check entries for pasted secrets and record a gap.
-            suspected = sum(
-                1
-                for entry in entries
-                if _codex_env_value_shaped(entry if isinstance(entry, str) else entry["name"])
-            )
-            return {}, max(1, suspected), suspected
         for entry in entries:
             name = entry if isinstance(entry, str) else entry["name"]
             remote_source = isinstance(entry, dict) and entry.get("source") == "remote"
             override_key = _codex_stdio_override_key(name, remote_host)
             if override_key not in overrides and not _codex_stdio_blocks(name):
                 (remote if remote_source else local).add(name)
-    elif transport in ("streamable-http", "sse") and config.get("url"):
-        if any(k in config for k in ("command", "args", "env", "env_vars", "cwd", "bearer_token")):
-            return {}, 0, 0
+            else:
+                dropped += _codex_env_value_shaped(name)
+    else:
+        dropped = sum(
+            _codex_env_value_shaped(name)
+            for header, name in config.get("env_http_headers", {}).items()
+            if not _CODEX_HTTP_HEADER_NAME.fullmatch(header)
+        )
         if remote_host:
-            # The Codex config does not establish where a remote HTTP connector reads
-            # these variables. Avoid associating them with a local host credential,
-            # while still checking for value-shaped pasted secrets so environment_id
-            # cannot disable credential_exposure detection.
+            # A remote connector's variables are not the local host's, but they are still
+            # checked for pasted secrets, so environment_id cannot hide credential_exposure.
             remote_candidates: set[str] = set()
             if "bearer_token_env_var" in config:
                 remote_candidates.add(config["bearer_token_env_var"])
@@ -2974,7 +2982,7 @@ def _codex_env_references(
                 if _CODEX_HTTP_HEADER_NAME.fullmatch(header)
             )
             suspected = sum(1 for name in remote_candidates if _codex_env_value_shaped(name))
-            return {}, 0, suspected
+            return {}, [], suspected + dropped
         if "bearer_token_env_var" in config:
             local.add(config["bearer_token_env_var"])
         local.update(
@@ -2982,10 +2990,8 @@ def _codex_env_references(
             for header, name in config.get("env_http_headers", {}).items()
             if _CODEX_HTTP_HEADER_NAME.fullmatch(header)
         )
-    # Export composite per-segment single-case (or credential-named) identifiers in clear.
-    # Non-composite/mixed-case identifiers become quiet [redacted-n] placeholders with no
-    # finding or coverage gap; value-shaped or masked-value-colliding entries record a gap
-    # (and value-shaped entries raise a high credential_exposure finding).
+    # Composite single-case or credential names are shown; others become [redacted-n], with a
+    # gap when value-shaped (and credential_exposure) or equal to a masked value.
     properties: dict[str, Any] = {}
     placeholder_n = 0
     gap_count = 0
@@ -3009,7 +3015,9 @@ def _codex_env_references(
                 shown.append(name)
         if shown:
             properties[key] = sorted(shown)
-    return properties, gap_count, suspected_secrets
+    gap_count += dropped
+    withheld = f"had {gap_count} forwarded environment variable reference(s) withheld from export"
+    return properties, [withheld] if gap_count else [], suspected_secrets + dropped
 
 
 def _field_names(config: dict[str, Any], shape: str, names: _Names | None = None) -> list[str]:
@@ -4003,11 +4011,9 @@ def _configured_values(
         if isinstance(node, dict):
             if id(node) in declarations:
                 node = {k: v for k, v in node.items() if k not in _CODEX_FORWARDING_FIELDS}
-            if forwarding_shape == "codex":
-                # Never index name-declaring fields (model-provider env_key,
-                # env_key_instructions, or name-only env_http_headers entries) as
-                # protected values; pasted value-shaped secrets in those fields are
-                # still indexed as protected values.
+            if forwarding_shape == "codex" and key not in _VALUE_MAPS:
+                # A name-declaring field (env_key, env_key_instructions, env_http_headers)
+                # is a protected value only when value-shaped; a value map's entry always is.
                 filtered: dict[str, Any] = {}
                 for k, v in node.items():
                     if (
@@ -4997,14 +5003,15 @@ class MCPScanner(Scanner):
         )
         binding = _keyed_binding(key, config, resolver) if key is not None else {}
 
-        # Codex strips restricted keys after applying explicit stdio environment overrides.
+        # Codex strips restricted keys after applying explicit stdio environment overrides;
+        # a command selects stdio whatever the declared type.
         effective_env = env
-        if dialect.shape == "codex" and transport == "stdio":
+        if dialect.shape == "codex" and "command" in config:
             effective_env = {k: v for k, v in env.items() if not _codex_stdio_blocks(k)}
         codex_ref_props: dict[str, Any] = {}
         if dialect.shape == "codex" and protected_references is not None:
-            codex_ref_props, ref_withheld, ref_suspected = _codex_env_references(
-                config, transport, names, protected_references
+            codex_ref_props, ref_gaps, ref_suspected = _codex_env_references(
+                config, names, protected_references
             )
             if ref_suspected:
                 risks.append(
@@ -5023,19 +5030,15 @@ class MCPScanner(Scanner):
                         ),
                     )
                 )
-            if ref_withheld:
-                gaps.append(
-                    f"had {ref_withheld} forwarded environment variable reference(s) "
-                    "withheld from export"
-                )
+            gaps.extend(ref_gaps)
         if dialect.shape == "codex" and config.get("environment_id", "local") != "local":
-            if transport in ("streamable-http", "sse"):
+            if "command" in config:
+                gaps.append("runs in a Codex remote environment; launch analysis is local-only")
+            else:
                 gaps.append(
                     "runs in a Codex remote environment; remote execution and HTTP "
                     "credential references are not analyzed"
                 )
-            else:
-                gaps.append("runs in a Codex remote environment; launch analysis is local-only")
         server_comp = MCPServerComponent(
             bom_ref=server_ref,
             name=name,

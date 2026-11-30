@@ -23,7 +23,15 @@ An optional [`agent.yaml` manifest](agent-manifest.md) at the project root names
 In a Codex `.codex/config.toml`, MCP servers can declare host environment-variable
 names through stdio `env_vars`, or through HTTP `bearer_token_env_var` and
 `env_http_headers`. The native server's `properties.env_vars_referenced` lists
-safe local names. A literal stdio environment override takes precedence.
+safe local names. Codex runs a server that has `command` over stdio and one that
+has only `url` over HTTP, ignoring `type` and `transport`, and the collector reads
+the references the same way. Codex refuses a server with neither field, one that
+sets a field of the other transport (such as `env_vars` beside `url`, or `url` or
+`bearer_token_env_var` beside `command`), and a local stdio server with a `remote`
+`env_vars` source. Such a server forwards nothing: the collector exports none of
+its names, records a coverage gap when it declares any, and still raises the high
+`credential_exposure` finding for a value-shaped one. [Codex transport selection](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/config/src/mcp_types.rs#L519-L574)
+A literal stdio environment override takes precedence.
 On Linux and macOS, local Codex stdio compares its custom CA variable names
 without regard to ASCII case when applying overrides. Managed stdio uses exact
 names. [Codex custom CA variables](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/network-proxy/src/certs.rs#L274-L286)
@@ -56,7 +64,9 @@ MCP client files are replaced with `[redacted-n]` and recorded as a coverage gap
 `credential_exposure` finding. Codex name-declaring fields such as
 model-provider `env_key`, `env_key_instructions`, and name-only
 `env_http_headers` entries do not suppress matching variable names unless they
-hold a value-shaped literal. The collector reads declarations without looking up
+hold a value-shaped literal. A key named like one of them inside an `env`, header,
+query-parameter or `shell_environment_policy.set` map holds a value, so a
+matching name is withheld. The collector reads declarations without looking up
 the variables. Runtime access and the equality of credential values remain
 unknown.
 

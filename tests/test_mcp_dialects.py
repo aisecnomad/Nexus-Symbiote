@@ -1661,3 +1661,184 @@ def test_codex_value_shape_boundaries_remote_gap_floor_and_budget_refusal(tmp_pa
         },
     )
     assert servers(hs4_res)["api"].properties["env_vars_referenced"] == ["[redacted-1]"]
+
+
+CODEX_PAT = "ghp_" + "1234567890abcdef" * 2 + "abcd"
+CODEX_WITHHELD = "had 1 forwarded environment variable reference(s) withheld from export"
+CODEX_REFUSED = (
+    "declares 1 environment variable reference(s) in a server configuration Codex refuses; "
+    "withheld from export"
+)
+
+
+@pytest.mark.parametrize("field", ["type", "transport", "transportType"])
+def test_codex_reads_references_by_the_transport_its_fields_select(tmp_path, field):
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+    from nexus_symbiote.core.aibom import AIBOM
+    from nexus_symbiote.graph import blast_radius
+
+    # Codex has no type field: a command runs over stdio, otherwise a url over HTTP.
+    toml = f"""
+[mcp_servers.stdio]
+{field} = "http"
+command = "catalog"
+env_vars = ["SHARED_API_TOKEN", {{ name = "{CODEX_PAT}" }}]
+env = {{ NODE_REPL_AUTH_TOKEN = "synthetic", DIRECT_KEY = "neutral" }}
+[mcp_servers.http]
+{field} = "stdio"
+url = "https://catalog.example.test/mcp"
+bearer_token_env_var = "SHARED_API_TOKEN"
+env_http_headers = {{ X-Auth = "HEADER_API_TOKEN" }}
+"""
+    result = scan(tmp_path, {".codex/config.toml": toml})
+    assert not result.scan_failures
+    found = servers(result)
+    stdio, http = found["stdio"], found["http"]
+    assert stdio.properties["env_vars_referenced"] == ["SHARED_API_TOKEN", "[redacted-1]"]
+    assert stdio.env == {"DIRECT_KEY": "***"}
+    assert any(
+        risk.category == "credential_exposure" and risk.severity.value == "high"
+        for risk in stdio.risks
+    )
+    assert http.properties["env_vars_referenced"] == ["HEADER_API_TOKEN", "SHARED_API_TOKEN"]
+    assert result.surfaces_excluded == [f".codex/config.toml: MCP server 'stdio' {CODEX_WITHHELD}"]
+    shared = blast_radius(AIBOM(components=result.components), http.bom_ref)
+    assert shared["shared_credential_surfaces"] == {
+        "SHARED_API_TOKEN": sorted([stdio.bom_ref, http.bom_ref])
+    }
+    assert CODEX_PAT not in json.dumps([c.model_dump(mode="json") for c in result.components])
+    cli = CliRunner().invoke(main, ["scan", str(tmp_path), "--no-project-policy", "--check"])
+    assert cli.exit_code == 1, cli.output
+
+
+def test_codex_remote_environment_gap_follows_the_transport_codex_selects(tmp_path):
+    toml = """
+[mcp_servers.stdio]
+type = "http"
+command = "catalog"
+environment_id = "remote-catalog"
+[mcp_servers.http]
+type = "stdio"
+url = "https://catalog.example.test/mcp"
+environment_id = "remote-catalog"
+"""
+    result = scan(tmp_path, {".codex/config.toml": toml})
+    assert sorted(result.surfaces_excluded) == [
+        ".codex/config.toml: MCP server 'http' runs in a Codex remote environment; remote "
+        "execution and HTTP credential references are not analyzed",
+        ".codex/config.toml: MCP server 'stdio' runs in a Codex remote environment; launch "
+        "analysis is local-only",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("server", "referenced", "gap", "flagged"),
+    [
+        pytest.param(
+            'command = "catalog"\nenv_vars = [{ name = "PAT" }]',
+            ["[redacted-1]"],
+            CODEX_WITHHELD,
+            True,
+            id="stdio-control",
+        ),
+        pytest.param(
+            'type = "http"\ncommand = "catalog"\nenv_vars = [{ name = "PAT" }]',
+            ["[redacted-1]"],
+            CODEX_WITHHELD,
+            True,
+            id="stdio-declaring-http",
+        ),
+        pytest.param(
+            'url = "https://a.example.test/mcp"\nenv_vars = [{ name = "PAT" }]',
+            None,
+            CODEX_REFUSED,
+            True,
+            id="env-vars-beside-url",
+        ),
+        pytest.param(
+            'serverUrl = "https://a.example.test/mcp"\nbearer_token_env_var = "PAT"',
+            None,
+            CODEX_REFUSED,
+            True,
+            id="neither-command-nor-url",
+        ),
+        pytest.param(
+            'command = "catalog"\nurl = "https://a.example.test/mcp"\n'
+            'bearer_token_env_var = "GITHUB_TOKEN"',
+            None,
+            CODEX_REFUSED,
+            False,
+            id="bearer-beside-command",
+        ),
+        # Codex forwards neither of these, but the pasted secret is still in the file.
+        pytest.param(
+            'url = "https://a.example.test/mcp"\n'
+            'env_http_headers = { "Authorization: Bearer" = "PAT" }',
+            None,
+            CODEX_WITHHELD,
+            True,
+            id="header-name-codex-cannot-send",
+        ),
+        pytest.param(
+            'command = "catalog"\nenv_vars = ["PAT"]\nenv = { "PAT" = "x" }',
+            None,
+            CODEX_WITHHELD,
+            True,
+            id="name-overridden-by-env",
+        ),
+    ],
+)
+def test_codex_forwarded_names_fail_closed_in_every_server_shape(
+    tmp_path, server, referenced, gap, flagged
+):
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+
+    toml = "[mcp_servers.s]\n" + server.replace("PAT", CODEX_PAT) + "\n"
+    result = scan(tmp_path, {".codex/config.toml": toml})
+    assert not result.scan_failures
+    record = servers(result)["s"]
+    assert record.properties.get("env_vars_referenced") == referenced
+    assert result.surfaces_excluded == [f".codex/config.toml: MCP server 's' {gap}"]
+    high = [r for r in record.risks if r.severity.value == "high"]
+    assert any(r.category == "credential_exposure" for r in high) is flagged
+    assert CODEX_PAT not in json.dumps([c.model_dump(mode="json") for c in result.components])
+    cli = CliRunner().invoke(main, ["scan", str(tmp_path), "--no-project-policy", "--check"])
+    assert cli.exit_code == 1, cli.output
+
+
+def test_codex_value_map_entries_stay_protected_under_name_like_keys(tmp_path):
+    from nexus_symbiote.core.aibom import AIBOM
+    from nexus_symbiote.generators import CycloneDXGenerator
+
+    toml = """
+[shell_environment_policy.set]
+deploy_env_key = "cobalt_label"
+[model_providers.corp]
+env_key = "PUBLIC_LABEL"
+[mcp_servers.holder]
+command = "catalog"
+env = { region_env_var = "us_east_label" }
+[mcp_servers.reader]
+command = "catalog"
+env_vars = ["us_east_label", "cobalt_label", "PUBLIC_LABEL"]
+"""
+    result = scan(tmp_path, {".codex/config.toml": toml})
+    assert not result.scan_failures
+    reader = servers(result)["reader"]
+    assert reader.properties["env_vars_referenced"] == [
+        "PUBLIC_LABEL",
+        "[redacted-1]",
+        "[redacted-2]",
+    ]
+    assert result.surfaces_excluded == [
+        ".codex/config.toml: MCP server 'reader' had 2 forwarded environment variable "
+        "reference(s) withheld from export"
+    ]
+    bom = AIBOM(components=result.components)
+    for payload in (bom.model_dump_json(), json.dumps(CycloneDXGenerator().generate(bom))):
+        assert "us_east_label" not in payload
+        assert "cobalt_label" not in payload
