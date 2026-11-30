@@ -42,6 +42,7 @@ MAX_FRAME_DEPTH = 32
 MAX_REQUEST_ID_CHARS = 256
 MAX_FILTER_CHARS = 512
 MAX_FIELD_CHARS = 2048
+REDACT_WINDOW = 4096
 MAX_REPLY_BYTES = 256 * 1024
 DEFAULT_MAX_ITEMS = 200
 DEFAULT_LIST_LIMIT = 50
@@ -209,7 +210,9 @@ class FrameError(ValueError):
 
 def _clean_text(value: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
     raw = str(value)
-    # Redact the full string before slicing so long quoted secrets or shrinking prefixes never leak.
+    if len(raw) > REDACT_WINDOW:
+        return f"[withheld: {len(raw)} characters exceed the display bound]"
+    # Redact the whole string before slicing so a quoted secret closing anywhere is masked.
     cleaned = neutralize(redact_text(raw))
     if len(raw) > max_chars or len(cleaned) > max_chars:
         head = cleaned[:max_chars]

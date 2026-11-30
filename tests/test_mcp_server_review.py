@@ -258,12 +258,12 @@ def test_clean_text_masks_long_quoted_cookie_and_shrinking_prefix_secret() -> No
     from nexus_symbiote.core.enums import RiskSeverity
     from nexus_symbiote.core.models import RiskAssessment
 
-    cookie_raw = 'Cookie: session="FIRST_WORD LEAKED_COOKIE_SECRET ' + "x " * 5500 + '"'
+    cookie_raw = 'Cookie: session="FIRST_WORD LEAKED_COOKIE_SECRET ' + "x " * 1500 + '"'
     assert "LEAKED_COOKIE_SECRET" not in _clean_text(cookie_raw)
     assert "Cookie: session=***" in _clean_text(cookie_raw)
 
     secret_words = " ".join(f"LEAKED_SECRET_{i:03d}" for i in range(60))
-    shrinking_raw = "password=" + "A" * 9700 + f' secret="{secret_words}"'
+    shrinking_raw = "password=" + "A" * 2500 + f' secret="{secret_words}"'
     cleaned = _clean_text(shrinking_raw)
     assert "LEAKED_SECRET_000" not in cleaned
     assert "LEAKED_SECRET_001" not in cleaned
@@ -325,3 +325,90 @@ def test_request_id_recovery_rejects_lone_surrogates_and_duplicate_top_level_ids
         assert err is not None
         assert (err["id"], err["error"]["code"]) == (None, -32600)
         assert parse_json_strict(json.dumps(err)) == err
+
+
+def _count_redacted(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    import nexus_symbiote.mcp_server as mod
+
+    seen: list[int] = []
+    real = mod.redact_text
+
+    def counting(text: str) -> str:
+        seen.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(mod, "redact_text", counting)
+    return seen
+
+
+def _findings_bom(n: int, size: int, *, names: int = 0) -> AIBOM:
+    from nexus_symbiote.core.enums import RiskSeverity
+    from nexus_symbiote.core.models import RiskAssessment
+
+    big = "z" * size
+    risks = [
+        RiskAssessment(severity=RiskSeverity.HIGH, category=big, detail=big, recommendation=big)
+        for _ in range(n)
+    ]
+    comps = [ToolComponent(bom_ref="tool:holder", name="holder", risks=risks)]
+    comps += [ToolComponent(bom_ref=f"tool:n{i}", name=big) for i in range(names)]
+    return AIBOM(components=comps)
+
+
+def test_redaction_work_is_bounded_per_page_and_at_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nexus_symbiote.mcp_server import REDACT_WINDOW
+
+    seen = _count_redacted(monkeypatch)
+    server = OfflineMCPServer(_findings_bom(100, 1_000_000, names=200))
+    assert sum(seen) <= (1 + 200 * 2) * REDACT_WINDOW
+    seen.clear()
+    _call(server, "get_findings", {"limit": 100})
+    assert sum(seen) <= 100 * 3 * REDACT_WINDOW + 4 * REDACT_WINDOW
+
+
+def test_window_boundary_is_shown_and_one_longer_is_withheld() -> None:
+    from nexus_symbiote.mcp_server import REDACT_WINDOW
+
+    exact = "w " * (REDACT_WINDOW // 2)
+    shown = _clean_text(exact)
+    assert len(exact) == REDACT_WINDOW and shown.startswith("w w w")
+    assert _clean_text("token=" + "A" * 40 + " " + exact[: REDACT_WINDOW - 47]).startswith(
+        "token=***"
+    )
+    over = exact + "x"
+    assert _clean_text(over) == f"[withheld: {len(over)} characters exceed the display bound]"
+
+
+def test_withheld_text_shows_no_content_in_any_tool_reply() -> None:
+    from nexus_symbiote.core.enums import RiskSeverity
+    from nexus_symbiote.core.models import RiskAssessment
+
+    marker = "SENTINEL_" + "Q" * 5000
+    bom = AIBOM(
+        components=[
+            ToolComponent(
+                bom_ref="tool:victim",
+                name=marker,
+                risks=[
+                    RiskAssessment(
+                        severity=RiskSeverity.HIGH,
+                        category="c",
+                        detail=marker,
+                        recommendation=marker,
+                    )
+                ],
+            )
+        ]
+    )
+    server = OfflineMCPServer(bom)
+    for name, args in (
+        ("get_findings", {}),
+        ("get_advisories", {}),
+        ("blast_radius", {"component_ref": "tool:victim"}),
+        ("list_components", {}),
+    ):
+        text = json.dumps(_call(server, name, args))
+        assert "SENTINEL" not in text and "QQQQ" not in text
+    assert "withheld" in json.dumps(_call(server, "get_findings", {}))
