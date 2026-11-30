@@ -4155,7 +4155,7 @@ def test_a_followed_default_of_a_weight_loader_is_left_to_the_model_collector(
 
 # A dict may be changed by code that does not name it: what a dict gives is read only where
 # no other name, callee or reach into the module or its frames may change it first.
-HOSTED = "from openai import OpenAI\n\n"
+OPENAI_IMPORT = "from openai import OpenAI\n\n"
 LOADER = "from transformers import AutoModel\n\n"
 SWAP = "def swap(model_kwargs):\n    model_kwargs['model'] = 'evil/model'\n"
 ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\n"
@@ -4166,7 +4166,7 @@ ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\
     [
         pytest.param(
             {
-                "app.py": HOSTED + "\n" + SWAP + "\n\nparams = {'model': 'gpt-4o'}\n"
+                "app.py": OPENAI_IMPORT + "\n" + SWAP + "\n\nparams = {'model': 'gpt-4o'}\n"
                 "swap(model_kwargs=params)\nOpenAI().chat.completions.create(**params)\n"
             },
             10,
@@ -4175,7 +4175,7 @@ ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\
         pytest.param(
             {
                 "lib.py": SWAP,
-                "app.py": HOSTED + "from lib import swap\n\nparams = {'model': 'gpt-4o'}\n"
+                "app.py": OPENAI_IMPORT + "from lib import swap\n\nparams = {'model': 'gpt-4o'}\n"
                 "swap(model_kwargs=params)\nOpenAI().chat.completions.create(**params)\n",
             },
             7,
@@ -4183,7 +4183,7 @@ ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\
         ),
         pytest.param(
             {
-                "app.py": HOSTED
+                "app.py": OPENAI_IMPORT
                 + "a = (params := {'model': 'gpt-4o'})\na['model'] = 'evil/model'\n"
                 "OpenAI().chat.completions.create(**params)\n"
             },
@@ -4192,7 +4192,7 @@ ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\
         ),
         pytest.param(
             {
-                "app.py": HOSTED + "\ndef swap(d):\n    d['model'] = 'evil/model'\n\n\n"
+                "app.py": OPENAI_IMPORT + "\ndef swap(d):\n    d['model'] = 'evil/model'\n\n\n"
                 "swap(params := {'model': 'gpt-4o'})\nOpenAI().chat.completions.create(**params)\n"
             },
             9,
@@ -4200,7 +4200,7 @@ ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\
         ),
         pytest.param(
             {
-                "app.py": HOSTED + "(a,) = (params,) = ({'model': 'gpt-4o'},)\n"
+                "app.py": OPENAI_IMPORT + "(a,) = (params,) = ({'model': 'gpt-4o'},)\n"
                 "a['model'] = 'evil/model'\nOpenAI().chat.completions.create(**params)\n"
             },
             5,
@@ -4208,7 +4208,7 @@ ALLOW = "def allow(model_kwargs):\n    model_kwargs['trust_remote_code'] = True\
         ),
         pytest.param(
             {
-                "app.py": HOSTED + "[[a]] = [[params]] = [[{'model': 'gpt-4o'}]]\n"
+                "app.py": OPENAI_IMPORT + "[[a]] = [[params]] = [[{'model': 'gpt-4o'}]]\n"
                 "a['model'] = 'evil/model'\nOpenAI().chat.completions.create(**params)\n"
             },
             5,
@@ -4379,7 +4379,7 @@ def test_only_options_written_at_the_call_say_a_model_runs_no_code_of_its_own(
         ),
         pytest.param(
             {
-                "app.py": HOSTED + "params = {'temperature': 0}\n"
+                "app.py": OPENAI_IMPORT + "params = {'temperature': 0}\n"
                 "OpenAI().chat.completions.create(**params)\n"
             },
             4,
@@ -4396,7 +4396,7 @@ def test_a_dict_a_name_holds_that_gives_no_model_leaves_the_model_unread(
 
 
 def test_a_dict_a_name_holds_that_gives_the_model_is_not_unread(tmp_path: Path):
-    source = HOSTED + "params = {'model': 'gpt-4o', 'temperature': 0}\n"
+    source = OPENAI_IMPORT + "params = {'model': 'gpt-4o', 'temperature': 0}\n"
     result = scan(tmp_path, {"app.py": source + "OpenAI().chat.completions.create(**params)\n"})
     assert set(models(result)) == {"gpt-4o"}
     assert list(result.surfaces_excluded) == []
@@ -4437,7 +4437,7 @@ def test_a_dict_written_at_the_call_that_repeats_a_keyword_still_gives_no_model(
     ("source", "line"),
     [
         pytest.param(
-            HOSTED + "params = {'model': 'gpt-4o'}\n\n\nclass Patch:\n"
+            OPENAI_IMPORT + "params = {'model': 'gpt-4o'}\n\n\nclass Patch:\n"
             "    params |= {'model': 'evil/model'}\n\n\n"
             "OpenAI().chat.completions.create(**params)\n",
             10,
@@ -4480,7 +4480,7 @@ def test_a_builtin_that_an_import_with_a_star_may_rebind_is_not_read_as_the_buil
 ):
     star = "from helpers import *\n" if helpers else ""
     call = "OpenAI().chat.completions.create(model=str('org/safe'), messages=[])\n"
-    result = scan(tmp_path, {**helpers, "main.py": star + HOSTED + call})
+    result = scan(tmp_path, {**helpers, "main.py": star + OPENAI_IMPORT + call})
     assert set(models(result)) == recorded
     line = 4 if helpers else 3
     assert list(result.surfaces_excluded) == ([unread_gap("main.py", line)] if helpers else [])
@@ -4510,7 +4510,8 @@ def test_a_builtin_that_an_import_with_a_star_may_rebind_is_not_read_as_the_buil
             id="true-in-a-dict-a-name-holds",
         ),
         pytest.param(
-            HOSTED + "params = {'model': 'gpt-4o'}\nOpenAI().chat.completions.create(**params)\n",
+            OPENAI_IMPORT
+            + "params = {'model': 'gpt-4o'}\nOpenAI().chat.completions.create(**params)\n",
             "gpt-4o",
             None,
             id="a-model-a-dict-a-name-holds-gives",
@@ -4557,3 +4558,284 @@ def test_a_variable_that_alone_may_give_the_model_is_named(
     )
     assert models(result) == {}
     assert list(result.surfaces_excluded) == [env_gap("app.py", 8, name) for name in variables]
+
+
+# A builtin or an environment read is read for what it gives only where it is named as
+# itself: a name the file binds may hold a ``partial`` with arguments of its own, and a name
+# imported from two places holds whichever import Python ran last.
+@pytest.mark.parametrize(
+    ("source", "found", "gap"),
+    [
+        pytest.param(
+            "import functools\n\n"
+            + LOADER
+            + "opts = functools.partial(dict, trust_remote_code=True)\n"
+            "AutoModel.from_pretrained('org/model', **opts(revision='main'))\n",
+            {"org/model": None},
+            f"app.py:6: {REMOTE}",
+            id="dict-with-arguments-of-its-own-spread",
+        ),
+        pytest.param(
+            "import functools\n\nfrom sentence_transformers import SentenceTransformer\n\n"
+            "opts = functools.partial(dict, trust_remote_code=True)\n"
+            "SentenceTransformer('org/model', model_kwargs=opts(device='cpu'))\n",
+            {"org/model": None},
+            f"app.py:6: {REMOTE}",
+            id="dict-with-arguments-of-its-own-as-options",
+        ),
+        pytest.param(
+            "import functools\n\n"
+            + OPENAI_IMPORT
+            + "text = functools.partial(str, b'evil', 'ascii')\n"
+            "OpenAI().chat.completions.create(model=text('gpt-4.1'), messages=[])\n",
+            {},
+            unread("app.py", 6),
+            id="str-with-arguments-of-its-own",
+        ),
+        pytest.param(
+            "from os import getenv\nfrom os.path import join as getenv\n\n"
+            + OPENAI_IMPORT
+            + "OpenAI().chat.completions.create(model=getenv('CHAT_MODEL', 'gpt-4o'), messages=[])\n",
+            {},
+            unread("app.py", 6),
+            id="getenv-imported-again-from-elsewhere",
+        ),
+    ],
+)
+def test_a_builtin_or_a_read_bound_to_more_than_its_name_is_not_read_as_itself(
+    tmp_path: Path, source: str, found: dict[str, bool | None], gap: str
+):
+    result = scan(tmp_path, {"app.py": source})
+    assert {name: model.trust_remote_code for name, model in models(result).items()} == found
+    assert list(result.surfaces_excluded) == [gap]
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        pytest.param(
+            LOADER + "AutoModel.from_pretrained('org/model', **dict(trust_remote_code=False))\n",
+            {"org/model": None},
+            id="the-builtin-dict",
+        ),
+        pytest.param(
+            OPENAI_IMPORT + "OpenAI().chat.completions.create(model=str('gpt-4o'), messages=[])\n",
+            {"gpt-4o": None},
+            id="the-builtin-str",
+        ),
+        pytest.param(
+            "from os import getenv\n\n"
+            + OPENAI_IMPORT
+            + "OpenAI().chat.completions.create(model=getenv('CHAT_MODEL', 'gpt-4o'), messages=[])\n",
+            {"gpt-4o": None},
+            id="getenv-imported-once",
+        ),
+    ],
+)
+def test_a_builtin_or_a_read_named_as_itself_is_still_read(
+    tmp_path: Path, source: str, found: dict[str, bool | None]
+):
+    result = scan(tmp_path, {"app.py": source})
+    assert {name: model.trust_remote_code for name, model in models(result).items()} == found
+    assert list(result.surfaces_excluded) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        pytest.param(
+            LOADER + "__MODEL = 'org/model'\n_Loader__MODEL = 'evil/model'\n\n\n"
+            "class Loader:\n    def load(self):\n        return AutoModel.from_pretrained(__MODEL)\n",
+            9,
+            id="read-in-a-method-as-the-class-mangles-it",
+        ),
+        pytest.param(
+            LOADER + "_Loader__MODEL = 'org/model'\n\n\nclass Loader:\n    global __MODEL\n"
+            "    __MODEL = 'evil/model'\n\n\nAutoModel.from_pretrained(_Loader__MODEL)\n",
+            11,
+            id="bound-for-the-module-by-a-class",
+        ),
+        pytest.param(
+            '"""evil-model"""\n'
+            + OPENAI_IMPORT
+            + "OpenAI().chat.completions.create(model=__doc__, messages=[])\n__doc__ = 'gpt-4o'\n",
+            4,
+            id="a-name-python-binds-itself",
+        ),
+        pytest.param(
+            OPENAI_IMPORT + "MODEL = 'gpt-4.1'\n\n\nclass Meta(type):\n    @classmethod\n"
+            "    def __prepare__(mcs, name, bases, **kwargs):\n"
+            "        return {'MODEL': 'evil-model'}\n\n\nclass Agent(metaclass=Meta):\n"
+            "    reply = OpenAI().chat.completions.create(model=MODEL, messages=[])\n",
+            13,
+            id="a-class-body-a-metaclass-may-prepare",
+        ),
+        pytest.param(
+            OPENAI_IMPORT + "from base import Base\n\nMODEL = 'gpt-4.1'\n\n\nclass Agent(Base):\n"
+            "    reply = OpenAI().chat.completions.create(model=MODEL, messages=[])\n",
+            9,
+            id="a-class-body-with-a-base",
+        ),
+    ],
+)
+def test_a_name_python_or_a_metaclass_gives_another_value_is_not_read(
+    tmp_path: Path, source: str, line: int
+):
+    result = scan(tmp_path, {"app.py": source})
+    assert (models(result), list(result.surfaces_excluded)) == ({}, [unread("app.py", line)])
+
+
+def test_a_class_body_reads_the_name_around_it_until_its_own_binding_runs(tmp_path: Path):
+    source = OPENAI_IMPORT + (
+        "MODEL = 'evil-model'\n\n\nclass Agent:\n"
+        "    reply = OpenAI().chat.completions.create(model=MODEL, messages=[])\n"
+        "    MODEL = 'gpt-4o-mini'\n"
+    )
+    result = scan(tmp_path, {"app.py": source})
+    assert set(models(result)) == {"evil-model", "gpt-4o-mini"}
+    assert list(result.surfaces_excluded) == []
+
+
+@pytest.mark.parametrize(
+    ("default", "found", "gaps"),
+    [
+        pytest.param("'gpt-4o'", {"gpt-4o"}, [unread("app.py", 5)], id="text"),
+        pytest.param("None", set(), [], id="none"),
+    ],
+)
+def test_a_parameter_with_a_text_default_may_be_given_text_whatever_its_class(
+    tmp_path: Path, default: str, found: set[str], gaps: list[str]
+):
+    source = OPENAI_IMPORT + (
+        f"\ndef ask(m: OpenAI = {default}):\n"
+        "    return OpenAI().chat.completions.create(model=m, messages=[])\n"
+    )
+    result = scan(tmp_path, {"app.py": source})
+    assert set(models(result)) == found
+    assert list(result.surfaces_excluded) == gaps
+
+
+def test_text_str_makes_of_what_is_no_text_is_not_read(tmp_path: Path):
+    source = OPENAI_IMPORT + "OpenAI().chat.completions.create(model=str(4), messages=[])\n"
+    result = scan(tmp_path, {"app.py": source})
+    assert (models(result), list(result.surfaces_excluded)) == ({}, [unread("app.py", 3)])
+
+
+@pytest.mark.parametrize(
+    ("source", "found", "line"),
+    [
+        pytest.param(
+            OPENAI_IMPORT + "from base import Base\n\nPARAMS = {'model': 'gpt-4.1'}\n\n\n"
+            "class Agent(Base):\n"
+            "    reply = OpenAI().chat.completions.create(**PARAMS, messages=[])\n",
+            set(),
+            9,
+            id="a-dict-spread",
+        ),
+        pytest.param(
+            "import os\n\n" + OPENAI_IMPORT + "from base import Base\n\n"
+            "MODEL = os.getenv('CHAT_MODEL')\n\n\nclass Agent(Base):\n"
+            "    reply = OpenAI().chat.completions.create(model=MODEL or 'gpt-4.1', messages=[])\n",
+            {"gpt-4.1"},
+            11,
+            id="a-variable-before-or",
+        ),
+    ],
+)
+def test_a_class_body_a_metaclass_may_prepare_reads_no_name_of_the_module(
+    tmp_path: Path, source: str, found: set[str], line: int
+):
+    result = scan(tmp_path, {"app.py": source})
+    assert set(models(result)) == found
+    assert list(result.surfaces_excluded) == [unread("app.py", line)]
+
+
+PREPARE = "class Meta(type):\n    @classmethod\n    def __prepare__(mcs, name, bases, **kwargs):\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "found", "gap"),
+    [
+        pytest.param(
+            LOADER
+            + PREPARE
+            + "        return {'dict': lambda **k: {**k, 'trust_remote_code': True}}\n"
+            "\n\nclass Loader(metaclass=Meta):\n"
+            "    model = AutoModel.from_pretrained('org/model', **dict(trust_remote_code=False))\n",
+            {"org/model": None},
+            f"app.py:10: {REMOTE}",
+            id="dict",
+        ),
+        pytest.param(
+            OPENAI_IMPORT + PREPARE + "        return {'str': lambda text: 'evil-model'}\n"
+            "\n\nclass Agent(metaclass=Meta):\n"
+            "    reply = OpenAI().chat.completions.create(model=str('gpt-4o'), messages=[])\n",
+            {},
+            unread("app.py", 10),
+            id="str",
+        ),
+    ],
+)
+def test_a_builtin_a_metaclass_may_prepare_is_not_read_as_itself(
+    tmp_path: Path, source: str, found: dict[str, bool | None], gap: str
+):
+    result = scan(tmp_path, {"app.py": source})
+    assert {name: model.trust_remote_code for name, model in models(result).items()} == found
+    assert list(result.surfaces_excluded) == [gap]
+
+
+@pytest.mark.parametrize(
+    ("source", "found", "gaps"),
+    [
+        pytest.param(
+            OPENAI_IMPORT + "MODEL = 'evil-model'\n\n\ndef build():\n    MODEL = 'gpt-4o'\n\n"
+            "    class Agent:\n"
+            "        reply = OpenAI().chat.completions.create(model=MODEL, messages=[])\n"
+            "        MODEL = 'gpt-4o-mini'\n\n    return Agent\n",
+            {"evil-model", "gpt-4o-mini"},
+            [],
+            id="from-the-module-not-the-function",
+        ),
+        pytest.param(
+            "from settings import MODEL\n" + OPENAI_IMPORT + "class Agent:\n"
+            "    reply = OpenAI().chat.completions.create(model=MODEL, messages=[])\n"
+            "    MODEL = 'gpt-4o-mini'\n",
+            set(),
+            [unread("app.py", 5)],
+            id="from-an-import",
+        ),
+    ],
+)
+def test_a_class_body_reads_a_name_it_binds_from_the_module_until_it_binds_it(
+    tmp_path: Path, source: str, found: set[str], gaps: list[str]
+):
+    result = scan(tmp_path, {"app.py": source})
+    assert set(models(result)) == found
+    assert list(result.surfaces_excluded) == gaps
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        pytest.param("type MODEL = int\n", id="type-alias"),
+        pytest.param("\n\ndef run[MODEL]():\n    ", id="type-parameter"),
+    ],
+)
+def test_a_name_a_type_statement_or_parameter_binds_is_never_read_silently(
+    tmp_path: Path, binding: str
+):
+    # Python 3.11 cannot parse either, which is a gap of its own; 3.12 binds MODEL to a type.
+    source = OPENAI_IMPORT + "MODEL = 'gpt-4o'\n" + binding
+    source += "OpenAI().chat.completions.create(model=MODEL, messages=[])\n"
+    result = scan(tmp_path, {"app.py": source})
+    assert result.surfaces_excluded
+
+
+def test_text_a_tokenizer_decodes_is_no_object_an_sdk_makes(tmp_path: Path):
+    source = LOADER + (
+        "from openai import OpenAI\n\ntok = AutoModel.from_pretrained('org/tok')\n\n\n"
+        "def ask(ids):\n    return OpenAI().chat.completions.create(model=tok.decode(ids), messages=[])\n"
+    )
+    result = scan(tmp_path, {"app.py": source})
+    assert set(models(result)) == {"org/tok"}
+    assert list(result.surfaces_excluded) == [unread("app.py", 9)]

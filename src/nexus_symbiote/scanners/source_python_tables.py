@@ -108,8 +108,9 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
 }  # fmt: skip
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.
 TEXT_CALLS = frozenset({
-    *dir(str), "KnownModelName", "cached_file", "get", "get_from_dict_or_env", "get_from_env",
-    "get_secret", "hf_hub_download", "hf_hub_url", "snapshot_download", "try_to_load_from_cache",
+    *dir(str), "KnownModelName", "batch_decode", "cached_file", "decode", "get",
+    "get_from_dict_or_env", "get_from_env", "get_secret", "hf_hub_download", "hf_hub_url",
+    "snapshot_download", "try_to_load_from_cache",
 })  # fmt: skip
 # Calls that read an environment variable: its name first, then its default.
 ENVIRONMENT_READS = frozenset({"decouple.config", "os.environ.get", "os.getenv"})
