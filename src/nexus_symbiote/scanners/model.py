@@ -277,6 +277,26 @@ _KERAS_DANGEROUS_BUILTINS = frozenset(
 _KERAS_ARITHMETIC_OPS = frozenset(
     {"math.add", "math.subtract", "math.multiply", "math.divide", "math.maximum", "math.minimum"}
 )
+_KERAS_DANGEROUS_CALLABLES = frozenset(
+    {
+        ("cprofile", "run"),
+        ("cprofile", "runctx"),
+        ("joblib", "load"),
+        ("keras.api.utils", "get_file"),
+        ("keras.src.utils", "get_file"),
+        ("keras.src.utils.file_utils", "get_file"),
+        ("keras.utils", "get_file"),
+        ("keras.utils.data_utils", "get_file"),
+        ("pandas", "read_pickle"),
+        ("pandas.io.pickle", "read_pickle"),
+        ("profile", "run"),
+        ("profile", "runctx"),
+        ("tensorflow.keras.utils", "get_file"),
+        ("tf_keras.utils", "get_file"),
+        ("torch", "load"),
+        ("torch.hub", "load"),
+    }
+)
 _KERAS_DANGEROUS_MODULES = frozenset(
     {
         "asyncio",
@@ -1335,11 +1355,18 @@ def _keras_config_has_code(document: object, *, required: bool) -> bool | None:
                     return True
                 if class_name in _KERAS_OP_LAMBDA_CLASSES:
                     function = cfg.get("function") if isinstance(cfg, dict) else None
-                    if (
-                        isinstance(function, str)
-                        and function.split(".", 1)[0] in _KERAS_DANGEROUS_MODULES
-                    ):
-                        return True
+                    if isinstance(function, str):
+                        norm_fn = function.strip()
+                        fn_root = norm_fn.split(".", 1)[0].lower()
+                        fn_pair = (
+                            (norm_fn.rsplit(".", 1)[0].lower(), norm_fn.rsplit(".", 1)[1])
+                            if "." in norm_fn
+                            else None
+                        )
+                        if fn_root in _KERAS_DANGEROUS_MODULES or (
+                            fn_pair is not None and fn_pair in _KERAS_DANGEROUS_CALLABLES
+                        ):
+                            return True
                     if (
                         not isinstance(module, str)
                         or not (
@@ -1358,6 +1385,12 @@ def _keras_config_has_code(document: object, *, required: bool) -> bool | None:
                         incomplete = True
                 if class_name == "function":
                     if (
+                        isinstance(module, str)
+                        and isinstance(cfg, str)
+                        and (module.strip().lower(), cfg.strip()) in _KERAS_DANGEROUS_CALLABLES
+                    ):
+                        return True
+                    if (
                         module == "builtins"
                         and isinstance(cfg, str)
                         and cfg in _KERAS_DANGEROUS_BUILTINS
@@ -1370,7 +1403,13 @@ def _keras_config_has_code(document: object, *, required: bool) -> bool | None:
                     ):
                         incomplete = True
             if isinstance(module, str) and not (module == "builtins" and class_name == "function"):
-                root_module = module.split(".", 1)[0].strip().lower()
+                norm_module = module.strip().lower()
+                if (
+                    isinstance(class_name, str)
+                    and (norm_module, class_name.strip()) in _KERAS_DANGEROUS_CALLABLES
+                ):
+                    return True
+                root_module = norm_module.split(".", 1)[0]
                 if root_module in _KERAS_DANGEROUS_MODULES and (
                     isinstance(class_name, str)
                     or isinstance(node.get("registered_name"), str)
