@@ -1618,7 +1618,10 @@ _MAX_JOINER_MARKS = 30
 
 
 def _joiner_base(text: str, index: int) -> str:
-    """The character the joiner at ``index`` attaches to, behind at most 30 marks."""
+    """The character the joiner at ``index`` attaches to, behind at most 30 marks.
+
+    An empty string means there is none within that limit, so the joiner has no base.
+    """
     import unicodedata
 
     position = index - 1
@@ -1651,7 +1654,8 @@ def _without_ordinary_joiners(text: str) -> str:
     for index, (char, neutral) in enumerate(zip(text, kept, strict=True)):
         if char in _JOINERS and neutral == char and index > 0:
             prev = text[index - 1]
-            if unicodedata.category(_joiner_base(text, index))[:1] == "L":
+            base = _joiner_base(text, index)
+            if base and unicodedata.category(base)[:1] == "L":
                 if char == "\u200d" and unicodedata.combining(prev) == 9 and index + 1 < len(text):
                     nxt = text[index + 1]
                     if unicodedata.category(nxt)[0] == "L" and _script_word(nxt) != _script_word(

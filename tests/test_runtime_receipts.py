@@ -1069,3 +1069,28 @@ def test_descriptor_gate_reads_a_joiner_by_its_base_character() -> None:
         assert not _descriptor_is_poisoned(
             {"name": "t", "description": ok_desc, "inputSchema": {"type": "object"}}
         ), ascii(ok_desc)
+
+
+def test_descriptor_gate_denies_a_joiner_behind_more_marks_than_one_sequence_holds() -> None:
+    # Unicode's stream-safe limit is 30 marks in one combining sequence. A joiner behind
+    # more has no base letter, so the descriptor is denied rather than raising TypeError.
+    from nexus_symbiote.runtime import _descriptor_is_poisoned
+
+    for marks, poisoned in ((30, False), (31, True)):
+        for desc in (
+            "\u0628" + "\u064e" * marks + "\u200c\u0628",
+            "\u0915" + "\u093c" * (marks - 1) + "\u094d\u200d\u0937",
+        ):
+            assert (
+                _descriptor_is_poisoned(
+                    {"name": "t", "description": desc, "inputSchema": {"type": "object"}}
+                )
+                is poisoned
+            ), (marks, ascii(desc))
+    assert _descriptor_is_poisoned(
+        {
+            "name": "t",
+            "description": "\U0001f600" + "\ufe0f" * 31 + "\u200d\U0001f600",
+            "inputSchema": {"type": "object"},
+        }
+    )
