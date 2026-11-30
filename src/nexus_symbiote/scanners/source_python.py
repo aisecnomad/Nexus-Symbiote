@@ -30,6 +30,7 @@ from nexus_symbiote.scanners.source_python_tables import (
     MODEL_KEYWORDS,
     POSITIONAL_MODELS,
     REPO_ID_CLASSES,
+    ROUTERS,
     TEXT_CALLS,
     WEIGHT_CLASSES,
     WEIGHT_ROOTS,
@@ -64,6 +65,8 @@ _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _SCOPES = (*_FUNCTIONS, ast.ClassDef, *_COMPREHENSIONS)
 _DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+# ``type M = int``, from Python 3.12, binds ``M`` to a type.
+_TYPE_ALIASES = tuple(kind for kind in (getattr(ast, "TypeAlias", None),) if kind is not None)
 _DISPLAYS: dict[type[ast.AST], str] = {
     ast.List: "list", ast.ListComp: "list", ast.Dict: "dict", ast.DictComp: "dict",
     ast.Set: "set", ast.SetComp: "set", ast.Tuple: "tuple", ast.JoinedStr: "str",
@@ -126,12 +129,20 @@ class Module:
     nonlocal_writes: dict[tuple[ast.AST, str], list[ast.AST]] = field(default_factory=dict)
     parameters: dict[ast.AST, dict[str, ast.arg]] = field(default_factory=dict)
     # Names the file reads other than by spreading them into a call with ``**`` or giving
-    # them as a call's options, and whether an import with ``*`` may bind any name.
+    # them as a call's options, or binds where something else holds the same value, and
+    # whether an import with ``*`` may bind any name.
     touched: set[str] = field(default_factory=set)
     spread: set[int] = field(default_factory=set)
     starred: bool = False
     # The calls each name is given to as options, which may change the dict they are given.
     options: dict[str, list[ast.Call]] = field(default_factory=dict)
+    # Names the module imports from two places, so which one Python binds last is not known.
+    reimported: set[str] = field(default_factory=set)
+    # ``_Class__name``: what Python binds or reads for ``__name`` in a class, not followed.
+    mangled: set[str] = field(default_factory=set)
+    # Each parameter's default, and the innermost class around each scope, once worked out.
+    defaults: dict[ast.arg, ast.expr] = field(default_factory=dict)
+    classes: dict[ast.AST, ast.ClassDef | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, eq=False)
@@ -180,6 +191,11 @@ def _keywords(call: ast.Call) -> dict[str, ast.expr]:
 
 def _constant(node: ast.AST | None) -> object:
     return node.value if isinstance(node, ast.Constant) else None
+
+
+def _unset(node: ast.AST) -> bool:
+    """Whether a keyword is written as nothing: None, an empty text or another false constant."""
+    return isinstance(node, ast.Constant) and not node.value
 
 
 def _ai_import(dotted: str) -> bool:
@@ -236,6 +252,28 @@ def _loads_weights(origin: str) -> bool:
     _, symbol, _ = _split(origin)
     loads = symbol in WEIGHT_CLASSES or any(_under(origin, root) for root in WEIGHT_ROOTS)
     return loads and "(" not in origin
+
+
+def _private(name: str) -> bool:
+    """Whether Python mangles ``name`` in a class: ``__name``, but not ``__name__``."""
+    return name.startswith("__") and not name.endswith("__")
+
+
+def _mangled(owner: ast.ClassDef, name: str) -> str:
+    stripped = owner.name.lstrip("_")
+    return f"_{stripped}{name}" if stripped else name
+
+
+def _makes(origin: str | None) -> bool:
+    """Whether an origin is an object an SDK makes, not text, a path or what may hold one."""
+    return (
+        origin is not None
+        and origin.endswith("()")
+        and _sdk(origin)
+        and not _under(origin, "boto3")
+        and origin[:-2].rsplit(".", 1)[-1] not in TEXT_CALLS
+        and ".types." not in origin
+    )
 
 
 def _outside(node: ast.AST) -> list[ast.AST]:
@@ -398,11 +436,26 @@ class PythonReader:
                     if keyword.arg in _KWARGS and isinstance(keyword.value, ast.Name):
                         module.options.setdefault(keyword.value.id, []).append(node)
             elif isinstance(node, ast.Assign) and len(node.targets) > 1:
-                # ``a = b = {...}`` binds one dict to two names, so one may change the other's.
-                module.touched.update(t.id for t in node.targets if isinstance(t, ast.Name))
+                # ``a = b = {...}`` binds one dict to two names, so one may change the other's,
+                # and so does ``(a,) = (b,) = ({...},)`` at any depth of unpacking.
+                module.touched.update(
+                    name.id
+                    for target in node.targets
+                    for name in ast.walk(target)
+                    if isinstance(name, ast.Name)
+                )
+            elif isinstance(node, ast.NamedExpr):
+                # ``b := {...}`` is also a value, which what holds it may keep or change.
+                module.touched.add(node.target.id)
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                # In a class body ``opts |= {...}`` updates the dict the module binds in place,
+                # though only the class binds the name again.
+                module.touched.add(node.target.id)
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 if id(node) not in module.spread:
                     module.touched.add(node.id)
+                if _private(node.id) and (holder := self._class_of(module, scope)) is not None:
+                    module.mangled.add(_mangled(holder, node.id))
             if isinstance(node, _SCOPES):
                 around.update((id(part), scope) for part in _outside(node))
             inner = node if isinstance(node, _SCOPES) else scope
@@ -467,6 +520,13 @@ class PythonReader:
             self._bind_name(module, node.rest, node, module.scopes.get(node))
         elif isinstance(node, _DEFINITIONS):
             self._bind_name(module, node.name, node, module.scopes.get(node))
+        elif isinstance(node, _TYPE_ALIASES):
+            aliased = getattr(node, "name", None)
+            if isinstance(aliased, ast.Name):
+                self._bind_name(module, aliased.id, node, module.scopes.get(node))
+        for parameter in getattr(node, "type_params", ()):
+            # ``def run[M]()`` binds ``M`` for its body to a type, whatever the module binds.
+            self._bind_name(module, parameter.name, parameter, node)
         if isinstance(node, _FUNCTIONS):
             arguments = node.args
             positional = [*arguments.posonlyargs, *arguments.args]
@@ -479,9 +539,11 @@ class PythonReader:
                 arguments.defaults,
                 strict=True,
             ):
+                module.defaults[argument] = default
                 self._bind_name(module, argument.arg, default, node)
             for argument, optional in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True):
                 if optional is not None:
+                    module.defaults[argument] = optional
                     self._bind_name(module, argument.arg, optional, node)
 
     def _bind_import(self, module: Module, alias: ast.alias, bound: str, dotted: str) -> None:
@@ -494,11 +556,20 @@ class PythonReader:
             self._bind_name(module, bound, alias, scope)
         elif not dotted:
             module.imports.pop(bound, None)
-        elif bound not in module.imports or _ai_import(dotted) or self._in_project(dotted, module):
-            # Of a module's imports of one name, the project's or an SDK's may be the one run.
-            module.imports[bound] = dotted
+        else:
+            if module.imports.get(bound, dotted) != dotted:
+                module.reimported.add(bound)
+            if (
+                bound not in module.imports
+                or _ai_import(dotted)
+                or self._in_project(dotted, module)
+            ):
+                # Of a module's imports of one name, the project's or an SDK's may be the one run.
+                module.imports[bound] = dotted
 
     def _bind_name(self, module: Module, name: str, value: ast.AST, scope: ast.AST | None) -> None:
+        if _private(name) and (owner := self._class_of(module, scope)) is not None:
+            module.mangled.add(_mangled(owner, name))
         kind = module.declared.get(scope, {}).get(name)
         if kind == "global":
             scope = None
@@ -639,13 +710,26 @@ class PythonReader:
         if key not in self._lookups:
             found = None
             nearest = True
-            while True:
+            # Python binds ``__doc__`` and the like itself, and in a class reads and binds
+            # ``_Class__name`` for ``__name``: no binding of the file shows what they hold.
+            implicit = (
+                (name.startswith("__") and name.endswith("__"))
+                or name in module.mangled
+                or (_private(name) and self._class_of(module, scope) is not None)
+            )
+            while not implicit:
                 self._steps -= 1
                 if scope is None or nearest or not isinstance(scope, ast.ClassDef):
                     if module.declared.get(scope, {}).get(name) == "global":
                         scope = None
                     values = self._in_scope(module, scope, name)
                     if values is not None:
+                        if nearest and isinstance(scope, ast.ClassDef):
+                            # Until its own binding runs, a class body reads a name it binds
+                            # from the module, an import or a builtin, never from a function.
+                            if name in module.imports or module.starred:
+                                break
+                            values = values + (self._in_scope(module, None, name) or [])
                         found = (_scope_key(module, scope, name), values)
                         break
                 if scope is None:
@@ -653,6 +737,47 @@ class PythonReader:
                 nearest, scope = False, module.scopes.get(scope)
             self._lookups[key] = found
         return self._lookups[key]
+
+    @staticmethod
+    def _class_of(module: Module, scope: ast.AST | None) -> ast.ClassDef | None:
+        """The innermost class whose body holds ``scope``, itself included: each scope is
+        worked out once, so a file's lookups cost its size, not its depth times its size."""
+        walked: list[ast.AST] = []
+        found: ast.ClassDef | None = None
+        while scope is not None:
+            if scope in module.classes:
+                found = module.classes[scope]
+                break
+            walked.append(scope)
+            if isinstance(scope, ast.ClassDef):
+                found = scope
+                break
+            scope = module.scopes.get(scope)
+        for each in walked:
+            module.classes[each] = found
+        return found
+
+    def _plain(self, module: Module, function: ast.expr) -> bool:
+        """Whether a callee is a builtin or an imported function as it is named: not a name
+        the file binds, which may hold a ``partial`` with arguments of its own, nor one the
+        module imports from two places."""
+        root = function
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if (
+            not isinstance(root, ast.Name)
+            or root.id in module.reimported
+            or self._prepared(module, root)
+        ):
+            return False
+        resolved = self._resolve(module, root.id, root)
+        return resolved is None or all(isinstance(value.node, ast.alias) for value in resolved[1])
+
+    def _prepared(self, module: Module, at: ast.AST) -> bool:
+        """Whether ``at`` is in the body of a class with a base or a keyword: its metaclass's
+        ``__prepare__`` may give the body a name before any binding the file shows."""
+        scope = module.scopes.get(at)
+        return isinstance(scope, ast.ClassDef) and bool(scope.bases or scope.keywords)
 
     def _owner(self, module: Module, node: ast.AST) -> ast.AST | None:
         """The class whose method, or a function within one, reads or binds ``node``."""
@@ -723,7 +848,8 @@ class PythonReader:
         resolved = self._resolve(module, node.id, node)
         if resolved is None:
             found = self._import_origin(module, node.id)
-            if found is None and node.id in _BUILTINS:
+            if found is None and node.id in _BUILTINS and not module.starred:
+                # An import with ``*`` may bind ``str`` or ``dict`` to a function of the project.
                 return f"builtins.{node.id}"
             return found
         key, values = resolved
@@ -801,7 +927,9 @@ class PythonReader:
         same = value.variables
         inner: Iterable[tuple[ast.AST, frozenset[str]]] | None = None
         if isinstance(node, ast.Name):
-            resolved = self._resolve(module, node.id, node)
+            resolved = (
+                None if self._prepared(module, node) else self._resolve(module, node.id, node)
+            )
             inner = None if resolved is None else ((bound.node, same) for bound in resolved[1])
             if resolved is not None and resolved[0] == _scope_key(module, None, node.id):
                 if node.id in module.imports or module.starred:
@@ -845,7 +973,9 @@ class PythonReader:
         call with no default, made there or bound to a name the operand is."""
         reads: list[ast.AST] = [node]
         if isinstance(node, ast.Name) and self._steps > 0:
-            resolved = self._resolve(module, node.id, node)
+            resolved = (
+                None if self._prepared(module, node) else self._resolve(module, node.id, node)
+            )
             if resolved is None or (
                 resolved[0] == _scope_key(module, None, node.id)
                 and (node.id in module.imports or module.starred)
@@ -883,13 +1013,17 @@ class PythonReader:
     ) -> tuple[str, ast.expr | None] | None:
         if isinstance(node, ast.Subscript):
             name = _constant(node.slice)
-            if isinstance(name, str) and self.origin(module, node.value) == "os.environ":
+            if (
+                isinstance(name, str)
+                and self.origin(module, node.value) == "os.environ"
+                and self._plain(module, node.value)
+            ):
                 return name, None
             return None
         if not isinstance(node, ast.Call):
             return None
         origin = self.origin(module, node.func)
-        if origin not in ENVIRONMENT_READS:
+        if origin not in ENVIRONMENT_READS or not self._plain(module, node.func):
             return None
         fields = (
             ("option", "default", "cast") if origin == "decouple.config" else ("key", "default")
@@ -907,17 +1041,29 @@ class PythonReader:
                 return None
             options.update(more)
         cast = options.get("cast")
-        if cast is not None and self.origin(module, cast) != "builtins.str":
+        if cast is not None and (
+            self.origin(module, cast) != "builtins.str" or not self._plain(module, cast)
+        ):
             return None
         name = _constant(options.get(fields[0]))
         return (name, options.get("default")) if isinstance(name, str) else None
 
-    def _strings(self, module: Module, node: ast.AST, depth: int) -> _Spelling:
+    def _strings(
+        self, module: Module, node: ast.AST, depth: int, converted: bool = False
+    ) -> _Spelling:
         """The texts ``node`` can stand for through names and conditionals, and whether
-        that is all it can hold."""
+        that is all it can hold; ``converted`` when ``str()`` or an f-string makes it text."""
         unique: dict[_Text, None] = {}
         whole = True
         for value in self._follow(module, node, depth):
+            if (
+                converted
+                and _constant(value.node) is not None
+                and not isinstance(_constant(value.node), str)
+            ):
+                # ``str(4)`` and ``f"{4}"`` are text, but none the reader read.
+                whole = False
+                continue
             texts, complete = self._spell(value, depth)
             whole = whole and complete
             for item in texts:
@@ -989,7 +1135,7 @@ class PythonReader:
                         return (), False
                     part = part.value
                 parts.append(part)
-            return self._join(module, parts, depth)
+            return self._join(module, parts, depth, converted=True)
         if isinstance(node, (ast.BinOp, ast.AugAssign)) and isinstance(node.op, ast.Add):
             if isinstance(node, ast.BinOp):
                 return self._join(module, [node.left, node.right], depth)
@@ -998,13 +1144,15 @@ class PythonReader:
             return self._call_text(module, node, depth)
         return (), False
 
-    def _join(self, module: Module, parts: list[ast.AST], depth: int) -> _Spelling:
+    def _join(
+        self, module: Module, parts: list[ast.AST], depth: int, converted: bool = False
+    ) -> _Spelling:
         """The texts ``parts`` join to. They are bounded, and each joining is charged: a
         name joined to itself would otherwise double at every binding it passes."""
         built: list[_Text] = [("", frozenset())]
         whole = True
         for part in parts:
-            options, complete = self._strings(module, part, depth + 1)
+            options, complete = self._strings(module, part, depth + 1, converted)
             whole = whole and complete
             self._steps -= len(built) * len(options)
             joined = [
@@ -1037,9 +1185,15 @@ class PythonReader:
                 if model_identifier(text) is not None
             )
             return kept, complete and len(kept) == len(texts)
-        if self.origin(module, function) == "builtins.str" and len(node.args) == 1:
-            if not node.keywords:
-                return self._strings(module, node.args[0], depth + 1)
+        if (
+            self.origin(module, function) == "builtins.str"
+            and len(node.args) == 1
+            and not node.keywords
+            and self._plain(module, function)
+        ):
+            texts, complete = self._strings(module, node.args[0], depth + 1, converted=True)
+            # ``str(4)`` and ``str(None)`` are text, but no text the reader read.
+            return (texts, complete) if texts else ((), False)
         return (), False
 
     def _spread(self, module: Module, node: ast.expr) -> dict[str, ast.expr] | None:
@@ -1051,7 +1205,13 @@ class PythonReader:
             if self._steps <= 0:
                 self._cut = True
                 return None
-            resolved = None if node.id in module.touched else self._resolve(module, node.id, node)
+            if node.id in module.touched or not self._only_sdk_options(module, node.id):
+                # Given as options to a call that is not an SDK's, the dict may be changed
+                # there before it is spread, as it may when read in any other way.
+                return None
+            resolved = (
+                None if self._prepared(module, node) else self._resolve(module, node.id, node)
+            )
             if resolved is None or len(resolved[1]) != 1:
                 return None
             if resolved[0] == _scope_key(module, None, node.id) and (
@@ -1067,7 +1227,11 @@ class PythonReader:
                 if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
                     return None
                 given[key.value] = item
-        elif isinstance(held, ast.Call) and self.origin(module, held.func) == "builtins.dict":
+        elif (
+            isinstance(held, ast.Call)
+            and self.origin(module, held.func) == "builtins.dict"
+            and self._plain(module, held.func)
+        ):
             if held.args or any(keyword.arg is None for keyword in held.keywords):
                 return None
             self._steps -= len(held.keywords)
@@ -1126,13 +1290,24 @@ class PythonReader:
         _, symbol, _ = _split(base)
         keywords = _keywords(call)
         spread: list[ast.expr] = []
+        # A dict a name holds may be changed by code the reader does not see, through
+        # ``globals()``, a frame or another module: it may give a model, but only options
+        # written at the call say the model runs no code of its own.
+        held: list[ast.expr] = []
         for keyword in call.keywords:
             spelled = None if keyword.arg is not None else self._spread(module, keyword.value)
             if spelled is not None:
+                by_name = isinstance(keyword.value, ast.Name)
                 if keywords.keys() & spelled.keys():
-                    # Python refuses a call given one keyword twice, so it gives no model.
-                    return
+                    if not by_name:
+                        # Python refuses a call given one keyword twice, so it gives no model.
+                        return
+                    # A dict a name holds may no longer repeat the key when the call runs.
+                    spread.append(keyword.value)
+                    continue
                 keywords.update(spelled)
+                if by_name:
+                    held.append(keyword.value)
             elif keyword.arg is None:
                 spread.append(keyword.value)
         embedding = "embed" in (origin or "").lower()
@@ -1156,13 +1331,23 @@ class PythonReader:
             named = self._resolve(module, function.id, function)
         handed = named is not None and all(isinstance(value.node, ast.arg) for value in named[1])
         if not (found or unread or keywords.keys() & MODEL_KEYWORDS) and (origin or not handed):
-            # ``**options`` may hold the model, unless a wrapper hands it to what it was given.
-            unread.extend(spread)
+            # ``**options`` may hold the model, unless a wrapper hands it to what it was given;
+            # so may a dict a name holds, which code the reader does not see may add it to.
+            unread.extend([*spread, *held])
         if local:
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
             return
         self._unread.update((value.lineno, value.col_offset) for value in unread)
-        flags, opaque = [keywords.get("trust_remote_code")], list(spread)
+        chosen = keywords.get("custom_llm_provider", ast.Constant(None))
+        only = _constant(chosen) or None
+        # A call that names its provider by keyword reads no route off the identifier, but
+        # LiteLLM reads the one its ``custom_llm_provider`` names, and any router reads the
+        # route when the keyword is unset: None or empty, as the routers read it.
+        provided = any(
+            not _unset(keywords[key]) for key in ("model_provider", "provider") if key in keywords
+        ) or not (isinstance(chosen, ast.Constant) and isinstance(only, str | None))
+        routes = "" if origin is None or provided else _row(base, ROUTERS) or ""
+        flags, opaque = [keywords.get("trust_remote_code")], [*spread, *held]
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
         for options, named_options in given:
             if not (named_options or isinstance(options, _DICTS)):
@@ -1172,6 +1357,8 @@ class PythonReader:
                 self._cut = True
                 opaque.append(options)
                 break
+            if isinstance(options, ast.Name):
+                opaque.append(options)
             pairs = self._pairs(module, options)
             self._steps -= len(pairs)
             flags += [value for key, value in pairs if key == "trust_remote_code"]
@@ -1186,18 +1373,29 @@ class PythonReader:
         if opaque and found and loads:
             self._found.gap(module.path, call.lineno, _OPTIONS)
         for value, embeds in found:
-            self._model_references(module, value, embedding=embeds, remote=remote, weights=loads)
+            self._model_references(
+                module,
+                value,
+                embedding=embeds,
+                routes=routes,
+                remote=remote,
+                only=only,
+                weights=loads,
+            )
 
     def _pairs(self, module: Module, options: ast.expr | None) -> Sequence[tuple[object, ast.expr]]:
         """The keys and values of options given as a dict; what it cannot read has no key."""
-        # A dict given as options to a call that is not an SDK's may be changed there.
-        if isinstance(options, ast.Name) and self._only_sdk_options(module, options.id):
+        if isinstance(options, ast.Name):
             given = self._spread(module, options)
             if given is not None:
                 return list(given.items())
         if isinstance(options, ast.Dict):
             return [(_constant(k), v) for k, v in zip(options.keys, options.values, strict=True)]
-        if isinstance(options, ast.Call) and self.origin(module, options.func) == "builtins.dict":
+        if (
+            isinstance(options, ast.Call)
+            and self.origin(module, options.func) == "builtins.dict"
+            and self._plain(module, options.func)
+        ):
             return [(k.arg, k.value) for k in options.keywords] + [(None, a) for a in options.args]
         return [] if options is None or isinstance(options, ast.Constant) else [(None, options)]
 
@@ -1209,10 +1407,18 @@ class PythonReader:
         return self._sdk_options[name]
 
     def _model_references(
-        self, module: Module, expression: ast.expr, *, embedding: bool, remote: bool, weights: bool
+        self,
+        module: Module,
+        expression: ast.expr,
+        *,
+        embedding: bool,
+        routes: str,
+        remote: bool,
+        only: object,
+        weights: bool,
     ) -> None:
         """Record each identifier a model argument can hold, and account for what else
-        it can hold."""
+        it can hold; a route other than ``only``, when it is given, is not read."""
         point = (expression.lineno, expression.col_offset)
         values = self._follow(module, expression)
         if not values:
@@ -1238,6 +1444,7 @@ class PythonReader:
                     point[0],
                     method=METHOD,
                     embedding=embedding,
+                    routes=routes if only is None or text.strip().partition("/")[0] == only else "",
                     remote_code=remote,
                     environment=variables,
                 )
@@ -1254,11 +1461,16 @@ class PythonReader:
         read = self._environment_read(module, node)
         names_none = read is not None and self._names_no_model(module, read[1])
         if read is not None and names_none and environment_name(read[0]):
-            # A model that only the environment sets has no value here to record.
-            self._set_by_environment(module, frozenset({read[0]}), point)
+            # A model that only the environment sets has no value here to record, and the
+            # variables an ``or`` reads before this one may each give it in its place.
+            self._set_by_environment(module, value.variables | {read[0]}, point)
         elif self._imported_leaf(module, node):
             self._found.gap(module.path, point[0], _ELSEWHERE)
-        elif not self._built(module, node):
+        elif self._built(module, node):
+            # An object an SDK makes names no model, so a variable that may give one in its
+            # place alone sets it.
+            self._set_by_environment(module, value.variables, point)
+        else:
             self._unread.add(point)
 
     def _names_no_model(self, module: Module, default: ast.expr | None) -> bool:
@@ -1289,14 +1501,24 @@ class PythonReader:
     def _built(self, module: Module, node: ast.AST) -> bool:
         """Whether a value is an object an SDK makes, not text, a path or what may hold one."""
         # A parameter is judged by its annotation, as when it is called.
-        origin = self._value_origin(_Value(module, node), 0)
-        return (
-            origin is not None
-            and origin.endswith("()")
-            and (_sdk(origin) and not _under(origin, "boto3"))
-            and origin[:-2].rsplit(".", 1)[-1] not in TEXT_CALLS
-            and ".types." not in origin
-        )
+        if not _makes(self._value_origin(_Value(module, node), 0)):
+            return False
+        if isinstance(node, ast.arg):
+            # Each class a union names must be one: another may be the text of a model's name,
+            # as ``openai.types.ChatModel`` is.
+            for member in _members(node.annotation) or []:
+                made = self.origin(module, member)
+                if made is None or not _makes(f"{made}()"):
+                    return False
+            # A default such as ``"gpt-4o"`` says the parameter is given text, whatever its class.
+            default = module.defaults.get(node)
+            if _constant(default) is not None or (
+                default is not None
+                and not isinstance(default, ast.Constant)
+                and not _makes(self._value_origin(_Value(module, default), 0))
+            ):
+                return False
+        return True
 
     def _imported_leaf(self, module: Module, node: ast.AST) -> bool:
         """Whether a value is a name, or an attribute of one, imported from a project module."""

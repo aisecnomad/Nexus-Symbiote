@@ -82,9 +82,130 @@ _JSR = re.compile(r"(@[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*)(?:@([^/]+))?(?:/.
 
 _NODE_INLINE = frozenset({"-e", "--eval", "-p", "--print", "-pe", "-ep", "-"})
 _NODE_PRELOAD = frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader"})
-_NODE_DEBUGGERS = frozenset({"--inspect", "--inspect-brk", "--inspect-wait"})
+_NODE_DEBUGGERS = frozenset({"--inspect", "--inspect-brk", "--inspect-brk-node", "--inspect-wait"})
 _NODE_DEBUGGER_NEGATIONS = {option.replace("--", "--no-", 1): option for option in _NODE_DEBUGGERS}
 _NODE_DEBUG_PORTS = frozenset({"--inspect-port", "--debug-port"})
+_WRAPPER_PREFIX_WORDS = frozenset({"exec", "run"})
+_WRAPPER_DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?", re.ASCII)
+_COMMAND_WRAPPERS = _set(
+    "nice timeout gtimeout sudo doas stdbuf gstdbuf ionice chrt taskset setsid"
+    " time flock caffeinate arch setpriv runuser cross-env dotenv direnv unbuffer"
+    " gosu su-exec chroot tini dumb-init xargs watchexec catatonit"
+)
+# Wrappers whose bare NAME=value words set the child's environment. env is unwrapped by
+# _unwrap_env before any scan, and dotenv-cli spawns the assignment word as the program.
+_ENV_WRAPPERS = frozenset({"cross-env", "sudo"})
+# Per-wrapper option grammars: (short_value_letters, long_value_options, noarg_flags, positional_operands).
+# Any flag outside a wrapper's known table is treated conservatively as potentially taking a value
+# AND exposing the next word as a wrapped command (fail-closed for unknown flags).
+_WRAPPER_GRAMMAR: dict[str, tuple[str, frozenset[str], frozenset[str], int]] = {
+    "nice": ("n", frozenset({"--adjustment"}), frozenset(), 0),
+    "timeout": (
+        "sk",
+        frozenset({"--signal", "--kill-after"}),
+        _set("-v --verbose --foreground --preserve-status"),
+        0,
+    ),
+    "gtimeout": (
+        "sk",
+        frozenset({"--signal", "--kill-after"}),
+        _set("-v --verbose --foreground --preserve-status"),
+        0,
+    ),
+    "sudo": (
+        "aCDghpRrTtUu",
+        _set(
+            "--auth-type --user --group --host --prompt --close-from --chdir --role --type"
+            " --command-timeout --other-user --chroot"
+        ),
+        _set(
+            "-A -B -b -E -e -H -i -K -k -l -n -P -S -s -V -v --askpass --bell --preserve-env"
+            " --non-interactive --reset-timestamp --set-home --background --login"
+        ),
+        0,
+    ),
+    "doas": ("Cu", frozenset(), _set("-L -n -s"), 0),
+    "stdbuf": ("ioe", _set("--input --output --error"), frozenset(), 0),
+    "gstdbuf": ("ioe", _set("--input --output --error"), frozenset(), 0),
+    "ionice": ("cnpPu", _set("--class --classdata --pid --pgid --uid"), _set("-t --ignore"), 0),
+    "chrt": (
+        "TPD",
+        _set("--sched-runtime --sched-period --sched-deadline"),
+        _set(
+            "-a -b -d -f -i -o -r -R -v --all-tasks --batch --deadline --fifo --idle --other --rr --reset-on-fork --verbose"
+        ),
+        0,
+    ),
+    # taskset's getopt string is +apchV: -c and -p are flags, and the mask or list is always
+    # the first operand (`taskset -c -a 0-3 node`).
+    "taskset": ("", frozenset(), _set("-a -c -p --all-tasks --cpu-list --pid"), 1),
+    "setsid": ("", frozenset(), _set("-c -f -w --ctty --fork --wait"), 0),
+    "time": (
+        "fo",
+        _set("--format --output"),
+        _set("-a -p -q -v --append --portability --quiet --verbose"),
+        0,
+    ),
+    "flock": (
+        "wE",
+        _set("--wait --timeout --conflict-exit-code"),
+        _set(
+            "-e -x -s -u -n -o -F --exclusive --shared --unlock --nonblock --nb --no-fork --close"
+            " --verbose --fcntl"
+        ),
+        1,
+    ),
+    "caffeinate": ("tw", frozenset(), _set("-d -i -m -s -u"), 0),
+    "arch": ("de", _set("-arch"), _set("-32 -64 -c -h -x86_64 -arm64 -i386"), 0),
+    "setpriv": (
+        "",
+        _set(
+            "--reuid --ruid --euid --regid --rgid --egid --groups --inh-caps --ambient-caps"
+            " --bounding-set --securebits --pdeathsig --ptracer --apparmor-profile"
+            " --selinux-label --landlock-access --landlock-rule --seccomp-filter"
+        ),
+        _set("--init-groups --clear-groups --no-new-privs --keep-groups --reset-env -d --dump"),
+        0,
+    ),
+    # runuser's su form names the user as the first operand; -u/--user names it instead.
+    "runuser": (
+        "ugGsw",
+        _set("--user --group --supp-group --shell --whitelist-environment"),
+        _set("-l -m -p --login --preserve-environment"),
+        1,
+    ),
+    "cross-env": ("", frozenset(), frozenset(), 0),
+    "dotenv": ("ecvp", frozenset(), _set("--override --debug --no-expand"), 0),
+    "direnv": ("", frozenset(), frozenset(), 0),
+    "unbuffer": ("", frozenset(), _set("-p"), 0),
+    "gosu": ("", frozenset(), frozenset(), 1),
+    "su-exec": ("", frozenset(), frozenset(), 1),
+    "chroot": ("", _set("--userspec --groups"), _set("--skip-chdir"), 1),
+    "tini": ("pe", _set("--verbosity"), _set("-g -l -r -s -v -w"), 0),
+    "catatonit": ("pe", _set("--verbosity"), _set("-g -l -r -s -v -w"), 0),
+    "dumb-init": ("r", _set("--rewrite"), _set("-c -v -V --single-child --verbose --version"), 0),
+    # xargs -e, -i, -l, --eof, --replace and --max-lines take only an attached value.
+    "xargs": (
+        "adEILnPs",
+        _set("--arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var"),
+        _set(
+            "-0 -e -i -l -o -p -r -t -x --null --open-tty --interactive --no-run-if-empty"
+            " --verbose --exit --eof --replace --max-lines"
+        ),
+        0,
+    ),
+    "watchexec": (
+        "efwiodsEC",
+        _set(
+            "--exts --filter --watch --ignore --shell --on-busy-update --debounce --signal"
+            " --env --workdir"
+        ),
+        _set("-c -n -N -p -r -v --clear --no-vcs-ignore --no-ignore --postpone --restart"),
+        0,
+    ),
+}
+# Kept empty/minimal fallback when no named wrapper grammar is active.
+_WRAPPER_NOARG_FLAGS = _set("--watch --hot --bun --smol --silent --if-present")
 # Node options that take a value as the next word (node --help); the value is never the script.
 _NODE_VALUES = _NODE_PRELOAD | _set(
     "--allow-fs-read --allow-fs-write --build-snapshot-config -C --conditions --cpu-prof-dir"
@@ -244,6 +365,14 @@ class Launch:
     # Wrapper override for NODE_TLS_REJECT_UNAUTHORIZED: None = inherit server env,
     # "" = explicitly cleared/unset by env -i/-u, otherwise the last wrapper value.
     node_tls_override: str | None = None
+    # Child-only override (cross-env NODE_TLS_REJECT_UNAUTHORIZED=..., dotenv -v ...) that
+    # applies to the wrapped child without overriding the package runner itself.
+    child_node_tls_override: str | None = None
+    # That child is a known non-Node interpreter (python3, ruby, ...), so the override
+    # reaches no Node TLS client; a package bin or an unknown program runs on Node.
+    child_non_node: bool = False
+    # A non-interpreter wrapper (e.g. nice, timeout, pnpm exec) starts Node/ts-node.
+    embedded_node_runtime: bool = False
 
     def mark(self, flag: str, count: int = 1) -> None:
         self.context[flag] = self.context.get(flag, 0) + count
@@ -1491,76 +1620,81 @@ def _interpreter_reason(
     """Inline code, or a package runner run as a module, among an interpreter's options."""
     debugger_flags: set[str] = set()
     index = start
-    while index < len(words):
-        word = words[index]
-        _spend(budget, word)
-        if word == "--" or not word.startswith("-"):
-            if family in _INLINE_FLAGS and not _script_like(word):
-                index += 1
-                continue
-            return None
-        option, equals, value = word.partition("=")
-        follows = words[index + 1] if index + 1 < len(words) else ""
-        step = 1
-        if family in {"node", "ts-node"}:
-            norm = "--" + option[2:].replace("_", "-") if option.startswith("--") else option
-            target = value if equals else follows
-            if norm in _NODE_INLINE or (
-                norm in _NODE_PRELOAD and target.lower().startswith(_INLINE_SOURCES)
-            ):
-                return _inline(family, launch)
-            if norm in _NODE_PRELOAD and launch is not None:
-                launch.mark("preload_module")
-            negated = _NODE_DEBUGGER_NEGATIONS.get(norm)
-            if family == "ts-node" and (
-                norm in _NODE_DEBUGGERS or negated or norm in _NODE_DEBUG_PORTS
-            ):
-                return "direct ts-node arguments do not accept Node inspector flags"
-            if launch is not None and (norm in _NODE_DEBUGGERS or negated):
-                if negated:
-                    debugger_flags.discard(negated)
-                else:
-                    # Starting with a break/wait also enables the inspector. Negating
-                    # either switch later clears only its own flag.
-                    debugger_flags.update(("--inspect", norm))
-                if debugger_flags:
-                    launch.context["debugger_enabled"] = 1
-                else:
-                    launch.context.pop("debugger_enabled", None)
-            takes = norm in _NODE_VALUES or (
-                family == "ts-node" and (option in _TS_NODE_VALUES or norm in _TS_NODE_VALUES)
-            )
-            step = 2 if takes and not equals else 1
-        elif family == "python":
-            if word == "-":
-                return _inline(family, launch)
-            if word.startswith("--"):
-                step = 2 if word == "--check-hash-based-pycs" else 1
-            else:
-                letters = word[1:]
-                found = _PYTHON_SPECIAL.search(letters)
-                letter = found.group() if found is not None else ""
-                position = found.start() if found is not None else 0
-                if letter == "c":
+    try:
+        while index < len(words):
+            word = words[index]
+            _spend(budget, word)
+            if word == "--" or not word.startswith("-"):
+                if family in _INLINE_FLAGS and not _script_like(word):
+                    index += 1
+                    continue
+                return None
+            option, equals, value = word.partition("=")
+            follows = words[index + 1] if index + 1 < len(words) else ""
+            step = 1
+            if family in {"node", "ts-node"}:
+                norm = "--" + option[2:].replace("_", "-") if option.startswith("--") else option
+                target = value if equals else follows
+                if norm in _NODE_INLINE or (
+                    norm in _NODE_PRELOAD and target.lower().startswith(_INLINE_SOURCES)
+                ):
                     return _inline(family, launch)
-                if letter == "m":
-                    module = letters[position + 1 :] or follows
-                    name = module.split(".")[0].replace("_", "-").casefold()
-                    mod_args = words[index + (1 if letters[position + 1 :] else 2) :]
-                    if name in _PYTHON_CODE_MODULES or (
-                        name == "pdb" and _pdb_runs_commands(mod_args)
-                    ):
+                if norm in _NODE_PRELOAD and launch is not None:
+                    launch.mark("preload_module")
+                negated = _NODE_DEBUGGER_NEGATIONS.get(norm)
+                if family == "ts-node" and (
+                    norm in _NODE_DEBUGGERS or negated or norm in _NODE_DEBUG_PORTS
+                ):
+                    return "direct ts-node arguments do not accept Node inspector flags"
+                if launch is not None and (norm in _NODE_DEBUGGERS or negated):
+                    if negated == "--inspect":
+                        # In Node.js, --no-inspect disables the inspector even after
+                        # --inspect-brk / --inspect-wait.
+                        debugger_flags.clear()
+                    elif negated:
+                        debugger_flags.discard(negated)
+                    else:
+                        # Starting with a break/wait also enables the inspector. Negating
+                        # the break/wait switch alone leaves --inspect active.
+                        debugger_flags.update(("--inspect", norm))
+                takes = norm in _NODE_VALUES or (
+                    family == "ts-node" and (option in _TS_NODE_VALUES or norm in _TS_NODE_VALUES)
+                )
+                step = 2 if takes and not equals else 1
+            elif family == "python":
+                if word == "-":
+                    return _inline(family, launch)
+                if word.startswith("--"):
+                    step = 2 if word == "--check-hash-based-pycs" else 1
+                else:
+                    letters = word[1:]
+                    found = _PYTHON_SPECIAL.search(letters)
+                    letter = found.group() if found is not None else ""
+                    position = found.start() if found is not None else 0
+                    if letter == "c":
                         return _inline(family, launch)
-                    return f"python -m {name}" if name in _PROGRAM_NAMES else None
-                if letter in {"W", "X"}:
-                    step = 2 if position + 1 == len(letters) else 1
-        elif word == "-" or _INLINE_FLAGS[family].fullmatch(word):
-            # `-` reads the script from standard input, as it does for node and python.
-            return _inline(family, launch)
-        elif option in _INLINE_VALUES[family] and not equals:
-            step = 2
-        index += step
-    return None
+                    if letter == "m":
+                        module = letters[position + 1 :] or follows
+                        name = module.split(".")[0].replace("_", "-").casefold()
+                        mod_args = words[index + (1 if letters[position + 1 :] else 2) :]
+                        if name in _PYTHON_CODE_MODULES or (
+                            name == "pdb" and _pdb_runs_commands(mod_args)
+                        ):
+                            return _inline(family, launch)
+                        return f"python -m {name}" if name in _PROGRAM_NAMES else None
+                    if letter in {"W", "X"}:
+                        step = 2 if position + 1 == len(letters) else 1
+            elif word == "-" or _INLINE_FLAGS[family].fullmatch(word):
+                # `-` reads the script from standard input, as it does for node and python.
+                return _inline(family, launch)
+            elif option in _INLINE_VALUES[family] and not equals:
+                step = 2
+            index += step
+        return None
+    finally:
+        # Monotonic update: never clear an outer runner's debugger flag.
+        if launch is not None and debugger_flags:
+            launch.context["debugger_enabled"] = 1
 
 
 def _inline(family: str, launch: Launch | None) -> str:
@@ -1569,7 +1703,13 @@ def _inline(family: str, launch: Launch | None) -> str:
     return f"inline {family} code"
 
 
-def _embedded_reason(words: list[str], stop: int | None = None) -> str | None:
+def _embedded_reason(
+    words: list[str],
+    stop: int | None = None,
+    launch: Launch | None = None,
+    *,
+    wrapper: str | None = None,
+) -> str | None:
     """A package runner, shell, wrapper or inline interpreter code that a word starts.
 
     Work is linear: every nested option scan spends from one budget proportional to
@@ -1584,44 +1724,160 @@ def _embedded_reason(words: list[str], stop: int | None = None) -> str | None:
     characters = sum(len(word) for word in words)
     budget = [4 * total + characters // 16 + 256]
     try:
-        return _scan_words(words, len(words) if stop is None else stop, budget)
+        return _scan_words(
+            words, len(words) if stop is None else stop, budget, launch=launch, wrapper=wrapper
+        )
     except _ScanLimitError:
         return "arguments exceed the launcher scan limit"
 
 
-def _scan_words(words: list[str], stop: int, budget: list[int]) -> str | None:
+def _parse_wrapper_option(word: str, wrapper: str | None) -> tuple[bool, bool, bool]:
+    """Return ``(after_option, ambiguous_option, clears_operand)`` for a wrapper option."""
+    if "=" in word:
+        return False, False, wrapper == "runuser" and word.partition("=")[0] == "--user"
+    if word[1:].isdigit():
+        return False, False, False
+    grammar = _WRAPPER_GRAMMAR.get(wrapper or "")
+    if grammar is None:
+        if word in _WRAPPER_NOARG_FLAGS:
+            return False, False, False
+        return True, True, False
+    short_vals, long_vals, noarg, _ = grammar
+    if word in noarg:
+        return False, False, False
+    if word in long_vals:
+        # Also `arch -arch NAME`, a value option behind one dash.
+        return True, False, wrapper == "runuser" and word == "--user"
+    if word.startswith("--"):
+        if wrapper in {"flock", "runuser"} and word in {"--command", "--session-command"}:
+            return True, True, True
+        return True, True, False
+    # Getopt-style short option or cluster (e.g. `sudo -nu node`, `time -po log`, `flock -oE 3`).
+    letters = word[1:]
+    for pos, ch in enumerate(letters):
+        if wrapper in {"flock", "runuser"} and ch == "c":
+            return True, True, True
+        if ch in short_vals:
+            has_inline = pos < len(letters) - 1
+            return (not has_inline), False, wrapper == "runuser" and ch == "u"
+        if f"-{ch}" not in noarg:
+            return True, True, False
+    return False, False, False
+
+
+def _scan_words(
+    words: list[str],
+    stop: int,
+    budget: list[int],
+    *,
+    launch: Launch | None = None,
+    wrapper: str | None = None,
+) -> str | None:
     walks: _Walks = {}
+    accept_runtime = launch is not None
+    after_option = False
+    ambiguous_option = False
+    option_word: str | None = None
+    skip_operands = _WRAPPER_GRAMMAR[wrapper][3] if wrapper in _WRAPPER_GRAMMAR else 0
     for index in range(min(stop, len(words))):
-        word = words[index]
+        raw_word = words[index]
+        word = raw_word
         _spend(budget, word)
+        if word == "--":
+            after_option = False
+            ambiguous_option = False
+            continue
         if word.startswith("-"):
+            after_option, ambiguous_option, clears_operand = _parse_wrapper_option(word, wrapper)
+            option_word = word if after_option else None
+            if clears_operand:
+                skip_operands = 0
             _, equals, word = word.partition("=")
             if not equals:
                 continue
         if _OPAQUE.search(word):
             return "arguments contain shell syntax that can start a program"
+        pass_launch = (
+            launch
+            if (
+                accept_runtime
+                and not raw_word.startswith("-")
+                and (ambiguous_option if after_option else skip_operands == 0)
+            )
+            else None
+        )
         if any(char.isspace() for char in word):
             # A command line a shell reads again: as written, and with its quoting removed.
             for parts in _command_line_readings(word):
-                reason = _scan_words(parts, len(parts), budget)
+                reason = _scan_words(parts, len(parts), budget, launch=pass_launch)
                 if reason is not None:
                     return reason
+            accept_runtime = False
+            after_option = False
+            ambiguous_option = False
             continue
         readings = _rewritten(word, budget) if _REWRITABLE.search(word) else [[word]]
         if readings is None:
             return "arguments contain an expansion too large to read"
         for reading in readings:
             if len(reading) == 1:
-                reason = _starts_code(reading[0], words, index + 1, budget, walks)
+                reason = _starts_code(
+                    reading[0], words, index + 1, budget, walks, launch=pass_launch
+                )
             else:
                 # Brace expansion made several words; the copy is charged, so many such
                 # readings exhaust the budget instead of costing the square of the input.
                 budget[0] -= len(words) - index
                 if budget[0] < 0:
                     raise _ScanLimitError
-                reason = _starts_code(reading[0], [*reading, *words[index + 1 :]], 1, budget)
+                reason = _starts_code(
+                    reading[0], [*reading, *words[index + 1 :]], 1, budget, launch=pass_launch
+                )
             if reason is not None:
                 return reason
+        if accept_runtime and not raw_word.startswith("-"):
+            norm_word = normalize_command(word)
+            if after_option:
+                if launch is not None and wrapper == "dotenv" and option_word == "-v":
+                    # dotenv-cli -v NAME=value sets the child's variable, not its own.
+                    key, _, val = word.partition("=")
+                    if key == "NODE_TLS_REJECT_UNAUTHORIZED":
+                        launch.child_node_tls_override = val
+                after_option = False
+                ambiguous_option = False
+            elif skip_operands > 0:
+                skip_operands -= 1
+            elif _ASSIGNMENT.match(word):
+                if wrapper in (None, *_ENV_WRAPPERS):
+                    if launch is not None:
+                        key, _, val = word.partition("=")
+                        if key == "NODE_TLS_REJECT_UNAUTHORIZED":
+                            if wrapper == "cross-env":
+                                launch.child_node_tls_override = val
+                            elif wrapper == "sudo":
+                                launch.node_tls_override = val
+                                if launch.child_node_tls_override is not None:
+                                    # An inner sudo assignment is the last word the child hears.
+                                    launch.child_node_tls_override = val
+                    wrapper = wrapper or "cross-env"
+                else:
+                    # Non-env wrappers like `nice` treat `FOO=1` as a missing binary path.
+                    accept_runtime = False
+            elif norm_word in _COMMAND_WRAPPERS:
+                wrapper = norm_word
+                skip_operands = _WRAPPER_GRAMMAR[norm_word][3]
+            elif wrapper == "direnv" and word == "exec":
+                # `direnv exec DIR program ...`: the directory is not the program.
+                skip_operands = 1
+            elif word not in _WRAPPER_PREFIX_WORDS and _WRAPPER_DURATION.fullmatch(word) is None:
+                # Once the wrapped program or script begins, trailing arguments belong to it.
+                if launch is not None and launch.child_node_tls_override is not None:
+                    launch.child_non_node = _interpreter_family(norm_word) not in (
+                        None,
+                        "node",
+                        "ts-node",
+                    )
+                accept_runtime = False
     return None
 
 
@@ -1638,12 +1894,35 @@ def _command_line_readings(text: str) -> list[list[str]]:
 
 
 def _starts_code(
-    word: str, words: list[str], start: int, budget: list[int], walks: _Walks | None = None
+    word: str,
+    words: list[str],
+    start: int,
+    budget: list[int],
+    walks: _Walks | None = None,
+    *,
+    launch: Launch | None = None,
 ) -> str | None:
     """What ``word`` followed by ``words[start:]`` starts, if it names a program that may."""
+    direct_family = _interpreter_family(normalize_command(word))
     for name in _program_names(word, budget):
         if name in {"node", "ts-node", "python"} or name in _INLINE_FLAGS:
-            found = _interpreter_reason(name, words, budget=budget, start=start)
+            embedded_launch = (
+                launch
+                if (
+                    launch is not None
+                    and name in {"node", "ts-node"}
+                    and direct_family in {"node", "ts-node"}
+                    and (
+                        launch.executable is None or _interpreter_family(launch.executable) is None
+                    )
+                )
+                else None
+            )
+            if embedded_launch is not None:
+                embedded_launch.embedded_node_runtime = True
+            found = _interpreter_reason(
+                name, words, launch=embedded_launch, budget=budget, start=start
+            )
             if found is not None:
                 return f"arguments run {found}"
         elif _launches(name, words, start, budget, walks):
@@ -2066,7 +2345,12 @@ def _program_reason(name: str, rest: list[str], launch: Launch) -> str | None:
         reason = _interpreter_reason(family, rest, launch)
         if reason is not None:
             return reason
-    return _embedded_reason(rest)
+    is_wrapper = family is None and name in _COMMAND_WRAPPERS
+    return _embedded_reason(
+        rest,
+        launch=launch if is_wrapper else None,
+        wrapper=name if is_wrapper else None,
+    )
 
 
 def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> None:
@@ -2075,7 +2359,11 @@ def _start(words: list[str], launch: Launch, *, package_entry: bool = False) -> 
     family = _interpreter_family(launch.executable)
     reason = _interpreter_reason(family, words[1:], launch) if family else None
     # What the words start in turn is the more specific reason, so it is named first.
-    reason = reason or _embedded_reason(words)
+    is_wrapper = family is None and launch.executable in _COMMAND_WRAPPERS
+    reason = reason or _embedded_reason(
+        words,
+        launch=launch if is_wrapper else None,
+    )
     if reason is None and package_entry:
         if re.search(r"[\\/]", words[0]) or words[0].startswith("."):
             reason = "runner command is a path, not a package entry point"
@@ -2101,7 +2389,15 @@ def _package_program(package: Package, words: list[str], launch: Launch) -> None
     if norm and norm in (_SHELLS | _INJECTORS | _WRAPPERS | _EXTRA_RUNNER_SHELLS):
         launch.fail(f"runner starts {norm} instead of a package entry point")
         return
-    _program_arguments([implied, *words] if implied else words, launch)
+    allow_node = package.ecosystem == "npm" and (
+        _interpreter_family(norm) in {"node", "ts-node"} or norm in _COMMAND_WRAPPERS
+    )
+    reason = _embedded_reason(
+        [implied, *words] if implied else words,
+        launch=launch if allow_node else None,
+    )
+    if reason is not None:
+        launch.fail(reason)
 
 
 def _command_words(command: str, args: list[str]) -> tuple[list[str] | None, str]:
@@ -2147,9 +2443,13 @@ _NODE_TLS_FAMILIES = frozenset({"npm", "yarn", "bun"})
 
 def node_tls_runtime(launch: Launch) -> bool:
     """Whether the launch runs on Node.js or Bun, which honor NODE_TLS_REJECT_UNAUTHORIZED=0."""
-    return launch.family in _NODE_TLS_FAMILIES or (
-        launch.executable is not None
-        and _interpreter_family(launch.executable) in {"node", "ts-node"}
+    return (
+        launch.family in _NODE_TLS_FAMILIES
+        or launch.embedded_node_runtime
+        or (
+            launch.executable is not None
+            and _interpreter_family(launch.executable) in {"node", "ts-node"}
+        )
     )
 
 
@@ -2157,12 +2457,22 @@ def node_tls_disabled(launch: Launch, server_env: Mapping[str, object] | None = 
     """Whether the effective launch environment disables Node/Bun TLS verification."""
     if not node_tls_runtime(launch):
         return False
-    if launch.node_tls_override is not None:
-        return launch.node_tls_override == "0"
-    if server_env is None:
+    raw_env = server_env.get("NODE_TLS_REJECT_UNAUTHORIZED") if server_env is not None else None
+    env_val = raw_env if isinstance(raw_env, str) else None
+    outer_val = launch.node_tls_override if launch.node_tls_override is not None else env_val
+    # Bun package runners (`bunx`, `bun x`, `bun`) honor NODE_TLS_REJECT_UNAUTHORIZED on their
+    # own registry requests, independently of a wrapped `cross-env` child override.
+    if launch.family == "bun" and outer_val == "0":
+        return True
+    if launch.child_node_tls_override is not None and launch.child_non_node:
+        # `cross-env NODE_TLS_REJECT_UNAUTHORIZED=... python3`: no Node TLS client receives the
+        # value, and npm's and pnpm's own registry fetches verify TLS (strict-ssl) whatever the
+        # variable says. A package bin or an unknown child runs on Node and is read below.
         return False
-    value = server_env.get("NODE_TLS_REJECT_UNAUTHORIZED")
-    return isinstance(value, str) and value == "0"
+    effective = (
+        launch.child_node_tls_override if launch.child_node_tls_override is not None else outer_val
+    )
+    return effective == "0"
 
 
 def analyze(command: str, args: list[str]) -> Launch:
@@ -2751,9 +3061,9 @@ _PNPM_NESTED = _set("recursive multi m")
 _BUN_FETCHES = _set("x create c add a install i update upgrade link pm remove rm")
 
 
-def _local_subcommand(words: list[str], launch: Launch) -> None:
+def _local_subcommand(words: list[str], launch: Launch, *, allow_runtime: bool = True) -> None:
     """A runner subcommand that runs project code; its arguments are still checked."""
-    reason = _embedded_reason(words)
+    reason = _embedded_reason(words, launch=launch if allow_runtime else None)
     if reason is not None:
         launch.fail(reason)
 
@@ -2909,7 +3219,7 @@ def _npm(name: str, rest: list[str], launch: Launch) -> None:
         elif _npm_options([*found, *unread], launch):
             # The words after the subcommand, as written: a script's own arguments may
             # hold options the port does not model.
-            _local_subcommand(parsed.after, launch)
+            _local_subcommand(parsed.after, launch, allow_runtime=False)
     else:
         launch.fail("npm subcommand fetches or installs packages")
 
@@ -2941,7 +3251,7 @@ def _pnpm(name: str, rest: list[str], launch: Launch) -> None:
         if subcommand == "exec" and _pnpm_shell_mode(remainder):
             _shell_subcommand(remainder, launch)
         else:
-            _local_subcommand([subcommand, *remainder], launch)
+            _local_subcommand([subcommand, *remainder], launch, allow_runtime=subcommand != "run")
 
 
 def _yarn(name: str, rest: list[str], launch: Launch) -> None:
@@ -2968,7 +3278,7 @@ def _yarn(name: str, rest: list[str], launch: Launch) -> None:
         # yarn exec runs its command word as a script in Yarn's portable shell.
         _shell_subcommand(remainder, launch)
     else:
-        _local_subcommand([subcommand, *remainder], launch)
+        _local_subcommand([subcommand, *remainder], launch, allow_runtime=subcommand != "run")
 
 
 def _bun(name: str, rest: list[str], launch: Launch) -> None:
@@ -3769,7 +4079,7 @@ def _deno(name: str, rest: list[str], launch: Launch) -> None:
         if flag is not None:
             # deno task --eval runs the task name as a command line in its task shell.
             _shell_subcommand([*rest[1:flag], *rest[flag + 1 :]], launch)
-        _local_subcommand(rest[1:], launch)
+        _local_subcommand(rest[1:], launch, allow_runtime=False)
         _deno_task_eval(rest, launch)
         return
     elif rest[:1] in (["eval"], ["repl"]):

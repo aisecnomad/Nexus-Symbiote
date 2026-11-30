@@ -26,6 +26,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import Field
 
+from nexus_symbiote.core.enums import RiskSeverity
 from nexus_symbiote.core.hashing import (
     descriptor_binding,
     open_directory_nofollow,
@@ -43,7 +44,11 @@ from nexus_symbiote.runtime import (
     key_id,
     strict_json,
 )
-from nexus_symbiote.text_poisoning import TextPoisoningHit, scan_text_block
+from nexus_symbiote.text_poisoning import (
+    CATEGORY_TOOL_POISONING,
+    TextPoisoningHit,
+    scan_text_block,
+)
 from nexus_symbiote.utils.secrets import redact_text
 
 RECEIPT_SCHEMA_VERSION: Literal["nexus-symbiote/runtime-receipt/v1"] = (
@@ -112,10 +117,18 @@ class ReceiptVerificationResult:
     errors: tuple[str, ...] = ()
     presented_signers: tuple[str, ...] = ()
     verified_signature_count: int = 0
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def authenticated(self) -> bool:
+        return bool(
+            self.verified and self.count > 0 and self.verified_signature_count == self.count
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "verified": self.verified,
+            "authenticated": self.authenticated,
             "count": self.count,
             "first_hash": self.first_hash,
             "last_hash": self.last_hash,
@@ -124,6 +137,7 @@ class ReceiptVerificationResult:
             "signers": list(self.signers),
             "presented_signers": list(self.presented_signers),
             "verified_signature_count": self.verified_signature_count,
+            "warnings": list(self.warnings),
             "errors": list(self.errors),
         }
 
@@ -481,6 +495,18 @@ def _verify_stream(
         error("merkle_root does not match --expected-merkle-root")
     if omitted:
         errors.append(f"{omitted} further verification error(s) omitted")
+    warnings: list[str] = []
+    if not ring and count > 0:
+        if signed_count > 0:
+            warnings.append(
+                "signed receipt chain was checked for hash integrity only; pass --public-key / "
+                "trusted_keys to authenticate Ed25519 signatures"
+            )
+        else:
+            warnings.append(
+                "unsigned receipt chain was checked for hash integrity only; an actor with write "
+                "access can rewrite an unsigned log"
+            )
     return ReceiptVerificationResult(
         verified=not errors,
         count=len(hashes),
@@ -492,6 +518,7 @@ def _verify_stream(
         errors=tuple(errors),
         presented_signers=tuple(sorted(presented)),
         verified_signature_count=verified_count,
+        warnings=tuple(warnings),
     ), hashes
 
 
@@ -517,7 +544,19 @@ def verify_receipt_chain(
 def sanitize_tool_output(text: str, *, source_name: str = "tool-output") -> ToolOutputScanResult:
     """Redact credential patterns and flag indirect prompt injection in tool output text."""
     sanitized = redact_text(text)
-    hits = tuple(scan_text_block(text, surface=source_name, is_tool_surface=True))
+    try:
+        hits = tuple(scan_text_block(text, surface=source_name, is_tool_surface=True))
+    except (ValueError, RecursionError):
+        hits = (
+            TextPoisoningHit(
+                rule_id="TP-LIMIT-001",
+                category=CATEGORY_TOOL_POISONING,
+                severity=RiskSeverity.HIGH,
+                byte_offset=0,
+                surface=source_name,
+                summary="lexical normalization or nesting limit exceeded",
+            ),
+        )
     return ToolOutputScanResult(
         sanitized_text=sanitized,
         redacted=sanitized != text,
