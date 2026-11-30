@@ -417,7 +417,7 @@ def _identifier_findings(
                     scientific_lines.add(line)
                 else:
                     by_line.setdefault(line, set()).update(scripts)
-            elif suffix in _PYTHON_SUFFIXES and folded.isascii():
+            elif folded.isascii():
                 compat_lines.add(line)
     except (ImportError, SyntaxError, tokenize.TokenError, ValueError, RecursionError):
         # Parser diagnostics can contain source text. Keep the independent format-

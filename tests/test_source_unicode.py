@@ -1088,3 +1088,15 @@ def test_ts_shorthand_destructuring_and_nel_alongside_line_separator(tmp_path: P
     apply_source_unicode_findings(AIBOM(components=[srv_nel]), tmp_path)
     details = " ".join(r.detail for r in srv_nel.risks if r.category == "line_separators")
     assert "U+0085" in details and "U+2028" in details, srv_nel.risks
+
+    compat_ts = tmp_path / "compat.ts"
+    compat_ts.write_text(
+        'const p\U0001d41assword = "ok";\nconst \uff53\uff45\uff4e\uff44 = 1;\n',
+        encoding="utf-8",
+    )
+    srv_compat = _server("compat.ts")
+    added_compat = apply_source_unicode_findings(AIBOM(components=[srv_compat]), tmp_path)
+    assert added_compat == 2 and all(
+        r.category == "identifier_characters" and r.severity is RiskSeverity.HIGH
+        for r in srv_compat.risks
+    ), srv_compat.risks
