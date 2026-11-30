@@ -5452,3 +5452,23 @@ def test_text_made_of_what_is_no_text_is_not_read(tmp_path: Path, argument: str,
     result = scan(tmp_path, {"app.py": source})
     assert set(models(result)) == found
     assert list(result.surfaces_excluded) == [unread("app.py", 3)]
+
+
+@pytest.mark.parametrize(
+    ("argument", "found", "gaps"),
+    [
+        pytest.param("'m1' if cond else b'evil'", {"m1"}, 1, id="bytes-beside-text"),
+        pytest.param("'m1' if cond else 4", {"m1"}, 1, id="number-beside-text"),
+        pytest.param("'m1' if cond else None", {"m1"}, 0, id="none-beside-text"),
+        pytest.param("42", set(), 0, id="a-number-alone"),
+    ],
+)
+def test_a_value_beside_text_that_is_no_text_is_not_read(
+    tmp_path: Path, argument: str, found: set[str], gaps: int
+):
+    # Given alone, a number is no model; beside a text it is one more value the argument
+    # holds, and the reader did not read it.
+    source = LOADER + f"AutoModel.from_pretrained({argument}, trust_remote_code=True)\n"
+    result = scan(tmp_path, {"app.py": source})
+    assert set(models(result)) == found
+    assert list(result.surfaces_excluded) == [unread("app.py", 3)] * gaps

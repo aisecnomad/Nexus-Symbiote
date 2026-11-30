@@ -118,9 +118,9 @@ What the reader knows is there and cannot read is a coverage gap:
   `__model`, and one a `type` statement or a type parameter binds; what a tokenizer's
   `decode()` gives; a name read in the body of a class with a base or a keyword, which its
   metaclass may give a value first; a parameter annotated with an SDK class whose
-  default is text; `str()` of a value that is no text; a path or placeholder a call
-  lets run its own code; and text that is no identifier, or a default a variable that
-  cannot be named may override;
+  default is text; `str()` of a value that is no text, and a number or bytes beside the
+  text an argument can hold; a path or placeholder a call lets run its own code; and
+  text that is no identifier, or a default a variable that cannot be named may override;
 - a model that only an environment variable sets, once for each file that reads it so,
   as when its default names no model, such as `None`, `""` or `"default"`;
 - options that a library loading a model here is given and the reader cannot read, such
