@@ -1241,55 +1241,98 @@ def _fold_side_channel_name(name: str) -> str:
     return _SIDE_SEP_RE.sub("", folded.translate(_CONFUSABLE_TO_LATIN).lower())
 
 
+@dataclass
+class _SchemaRefCache:
+    """Refs resolved within one root schema under one ``mask_unknown_keys`` setting.
+
+    The root's anchors are indexed in one bounded walk when the first ``#name`` ref is
+    resolved, so a schema of many distinct anchor refs costs one walk, not one per ref.
+    """
+
+    refs: dict[str, tuple[dict[str, Any], str] | None] = field(default_factory=dict)
+    anchors: dict[str, tuple[dict[str, Any], str]] | None = None
+    anchors_cut: bool = False
+
+
+def _index_schema_anchors(
+    root: dict[str, Any], *, mask_unknown_keys: bool
+) -> tuple[dict[str, tuple[dict[str, Any], str]], bool]:
+    """Map each ``$anchor``/``$dynamicAnchor`` name to its first container, breadth first.
+
+    Only the first ``_MAX_SCHEMA_SUBSCHEMA_NODES`` containers are read. The flag returned
+    says the walk stopped there, so a name the index lacks is unknown rather than absent.
+    """
+    anchors: dict[str, tuple[dict[str, Any], str]] = {}
+    pending: deque[tuple[dict[str, Any] | list[Any], str]] = deque([(root, "")])
+    seen: set[int] = {id(root)}
+    cut = False
+    while pending:
+        cur, cur_path = pending.popleft()
+        if isinstance(cur, dict):
+            for anchor_key in ("$anchor", "$dynamicAnchor"):
+                name = cur.get(anchor_key)
+                if isinstance(name, str) and 0 < len(name) <= 256 and name not in anchors:
+                    anchors[name] = (cur, cur_path or "$")
+        if cut:
+            continue
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(v, (dict, list)) and id(v) not in seen:
+                    if len(seen) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
+                        cut = True
+                        break
+                    seen.add(id(v))
+                    shown = isinstance(k, str) and (not mask_unknown_keys or k in _LIVE_PATH_FIELDS)
+                    pending.append((v, _bounded_dot_path(cur_path, k if shown else "*")))
+        else:
+            for idx, v in enumerate(cur):
+                if isinstance(v, (dict, list)) and id(v) not in seen:
+                    if len(seen) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
+                        cut = True
+                        break
+                    seen.add(id(v))
+                    pending.append((v, _bounded_index_path(cur_path, idx)))
+    return anchors, cut
+
+
 def _resolve_local_schema_ref(
     root: dict[str, Any] | None,
     ref: object,
     *,
     mask_unknown_keys: bool = False,
-    cache: dict[str, tuple[dict[str, Any], str] | None] | None = None,
+    cache: _SchemaRefCache | None = None,
+    truncated: list[bool] | None = None,
 ) -> tuple[dict[str, Any], str] | None:
-    """Resolve a local JSON Pointer (``#/...``) or ``$anchor`` (``#name``) within ``root``."""
+    """Resolve a local JSON Pointer (``#/...``) or ``$anchor`` (``#name``) within ``root``.
+
+    An anchor the node cap kept the index from reaching is recorded in ``truncated``.
+    """
     if not isinstance(root, dict) or not isinstance(ref, str) or not ref.startswith("#"):
         return None
-    if cache is not None and ref in cache:
-        return cache[ref]
+    if cache is None:
+        cache = _SchemaRefCache()
+    if ref in cache.refs:
+        return cache.refs[ref]
 
     def _memo(result: tuple[dict[str, Any], str] | None) -> tuple[dict[str, Any], str] | None:
-        if cache is not None and len(cache) < _MAX_SCHEMA_SUBSCHEMA_NODES:
-            cache[ref] = result
+        if len(cache.refs) < _MAX_SCHEMA_SUBSCHEMA_NODES:
+            cache.refs[ref] = result
         return result
 
     if not ref.startswith("#/"):
         anchor = ref[1:]
         if not anchor or len(anchor) > 256:
-            return _memo(None)
-        pending: deque[tuple[dict[str, Any] | list[Any], str]] = deque([(root, "")])
-        seen: set[int] = {id(root)}
-        visited = 0
-        while pending and visited < _MAX_SCHEMA_SUBSCHEMA_NODES:
-            cur, cur_path = pending.popleft()
-            visited += 1
-            if isinstance(cur, dict):
-                if cur.get("$anchor") == anchor or cur.get("$dynamicAnchor") == anchor:
-                    return _memo((cur, cur_path or "$"))
-                for k, v in cur.items():
-                    if isinstance(v, (dict, list)) and id(v) not in seen:
-                        seen.add(id(v))
-                        seg = (
-                            k
-                            if (
-                                isinstance(k, str)
-                                and (not mask_unknown_keys or k in _LIVE_PATH_FIELDS)
-                            )
-                            else "*"
-                        )
-                        pending.append((v, _bounded_dot_path(cur_path, seg)))
-            else:
-                for idx, v in enumerate(cur):
-                    if isinstance(v, (dict, list)) and id(v) not in seen:
-                        seen.add(id(v))
-                        pending.append((v, _bounded_index_path(cur_path, idx)))
-        return _memo(None)
+            return None
+        anchors = cache.anchors
+        if anchors is None:
+            anchors, cache.anchors_cut = _index_schema_anchors(
+                root, mask_unknown_keys=mask_unknown_keys
+            )
+            cache.anchors = anchors
+        found = anchors.get(anchor)
+        if found is None and cache.anchors_cut and truncated is not None:
+            truncated.append(True)
+        return found
     tokens = ref[2:].split("/")
     if len(tokens) > 32:
         return _memo(None)
@@ -1324,14 +1367,14 @@ def _collect_schema_properties(
     *,
     truncated: list[bool] | None = None,
     mask_unknown_keys: bool = False,
-    ref_cache: dict[str, tuple[dict[str, Any], str] | None] | None = None,
+    ref_cache: _SchemaRefCache | None = None,
 ) -> list[tuple[str, dict[str, Any] | None, str]]:
     if not isinstance(schema, dict):
         return []
     found: list[tuple[str, dict[str, Any] | None, str]] = []
     seen: set[int] = {id(schema)}
     queue: deque[tuple[dict[str, Any], str]] = deque([(schema, "")])
-    local_cache = {} if ref_cache is None else ref_cache
+    local_cache = _SchemaRefCache() if ref_cache is None else ref_cache
     visited = 0
     did_truncate = False
 
@@ -1361,6 +1404,7 @@ def _collect_schema_properties(
                     node[ref_key],
                     mask_unknown_keys=mask_unknown_keys,
                     cache=local_cache,
+                    truncated=truncated,
                 )
                 if resolved is not None:
                     _enqueue(resolved[0], resolved[1])
@@ -1441,7 +1485,7 @@ def _collect_ref_targets(
     *,
     truncated: list[bool] | None = None,
     mask_unknown_keys: bool = False,
-    ref_cache: dict[str, tuple[dict[str, Any], str] | None] | None = None,
+    ref_cache: _SchemaRefCache | None = None,
     already_expanded: set[int] | None = None,
 ) -> list[tuple[dict[str, Any], str]]:
     """Collect local ``#/...`` and ``$anchor`` ``$ref`` target subtrees reachable from ``sub``."""
@@ -1465,6 +1509,7 @@ def _collect_ref_targets(
                         cur[ref_key],
                         mask_unknown_keys=mask_unknown_keys,
                         cache=ref_cache,
+                        truncated=truncated,
                     )
                     if resolved is not None:
                         tid = id(resolved[0])
@@ -1496,9 +1541,9 @@ def _side_channel_subtree_hit(
     root_schema: dict[str, Any] | None = None,
     truncated: list[bool] | None = None,
     mask_unknown_keys: bool = False,
-    ref_cache: dict[str, tuple[dict[str, Any], str] | None] | None = None,
+    ref_cache: _SchemaRefCache | None = None,
 ) -> TextPoisoningHit | None:
-    local_cache = {} if ref_cache is None else ref_cache
+    local_cache = _SchemaRefCache() if ref_cache is None else ref_cache
     if source_hits is not None:
         # Printed source pointers mask arbitrary keys. Retain the hit assigned to
         # the actual parsed container, even when siblings contain identical text.
@@ -1523,6 +1568,7 @@ def _side_channel_subtree_hit(
                             current[ref_key],
                             mask_unknown_keys=mask_unknown_keys,
                             cache=local_cache,
+                            truncated=truncated,
                         )
                         if resolved is not None and id(resolved[0]) not in visited:
                             if len(visited) + len(pending) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
@@ -1664,7 +1710,7 @@ def check_sidenote_tool_schema(
         return []
     ann = annotations or {}
     schema_truncated: list[bool] = []
-    ref_cache: dict[str, tuple[dict[str, Any], str] | None] = {}
+    ref_cache = _SchemaRefCache()
     side_entries = [
         entry
         for entry in _collect_schema_properties(
