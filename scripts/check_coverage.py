@@ -103,6 +103,7 @@ MODULE_FLOORS: dict[str, tuple[int, int | None]] = {
     "nexus_symbiote/runtime_receipts.py": (92, 85),
     "nexus_symbiote/security_graph.py": (92, 85),
     "nexus_symbiote/security_graph_cli.py": (92, 85),
+    "nexus_symbiote/runtime_bom_drift.py": (95, 90),
 }
 COUNTS = (
     ("statement", "covered_lines", "num_statements"),
