@@ -2255,3 +2255,60 @@ def test_capper_marks_self_reported_advisories_truncated_when_it_empties_them():
     assert br_sc["self_reported_advisories_total"] == 80
     assert len(br_sc["self_reported_advisories"]) < 80
     assert br_sc["self_reported_advisories_truncated"] is True
+
+
+def test_trifecta_10_10_10_legs_preserves_all_three_legs():
+    scoped_agent = AgentComponent(
+        bom_ref="agent:tri-big",
+        name="tri-big",
+        autonomy_level=AutonomyLevel.L2_AGENT,
+        tool_refs=(
+            [f"tool:priv-{i:02d}" for i in range(10)]
+            + [f"tool:untrusted-{i:02d}" for i in range(10)]
+            + [f"tool:egress-{i:02d}" for i in range(10)]
+        ),
+    )
+    priv_tools = [
+        ToolComponent(
+            bom_ref=f"tool:priv-{i:02d}",
+            name=f"read_secrets_{i:02d}",
+            capabilities=CapabilityDeclaration(
+                capabilities=[CapabilityClass.CREDENTIALS, CapabilityClass.READ],
+                side_effect_profile=SideEffectProfile.READ_ONLY,
+            ),
+            properties={"env_vars_referenced": ["AWS_SECRET_ACCESS_KEY"]},
+        )
+        for i in range(10)
+    ]
+    untrusted_tools = [
+        ToolComponent(
+            bom_ref=f"tool:untrusted-{i:02d}",
+            name=f"fetch_issue_{i:02d}",
+            capabilities=CapabilityDeclaration(
+                capabilities=[CapabilityClass.NETWORK],
+                side_effect_profile=SideEffectProfile.READ_ONLY,
+            ),
+            trust_tier=TrustTier.UNTRUSTED_PUBLIC,
+            description_text="Read untrusted GitHub issue comments.",
+        )
+        for i in range(10)
+    ]
+    egress_tools = [
+        ToolComponent(
+            bom_ref=f"tool:egress-{i:02d}",
+            name=f"post_webhook_{i:02d}",
+            capabilities=CapabilityDeclaration(
+                capabilities=[CapabilityClass.EXECUTE, CapabilityClass.NETWORK],
+                side_effect_profile=SideEffectProfile.STATE_MODIFYING,
+            ),
+        )
+        for i in range(10)
+    ]
+    srv = OfflineMCPServer(
+        AIBOM(components=[scoped_agent, *priv_tools, *untrusted_tools, *egress_tools])
+    )
+    sc = _call_tool(srv, "trifecta_flows", {"include_shadowing": False})["structuredContent"]
+    lethal = next(f for f in sc["findings"] if f["kind"] == "lethal_trifecta")
+    assert lethal["evidence_total"] == 30
+    assert len(lethal["evidence"]) == 20
+    assert len({ev["leg"] for ev in lethal["evidence"]}) == 3
