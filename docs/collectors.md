@@ -42,12 +42,18 @@ and `:=`, conditionals (`if`/`else`, `or`, `and`), an environment variable's def
 f-strings), `str()`, `.lower()`, `.upper()` and `.strip()`, and a dict spread with `**`
 that is written out there or bound once to a name the file reads only to spread it. A
 dict given as `model_kwargs` or `config_kwargs` is read the same way where only SDK calls
-are given it. A name is looked up as Python looks it up: in its function, honouring
-`global` and `nonlocal`, then in the scopes around it, skipping a class body from its
-methods. A parameter's default and a decorator, annotation or base class are read in the
-scope around their function or class. In `or`, a variable read with no default falls
-through to what follows when it is unset, so `os.environ.get("CHAT_MODEL") or
-"gpt-4o"` gives `gpt-4o`.
+are given it. A dict a name holds may still be changed by code the collector does not
+see, through `globals()`, a frame or another module, so it gives a model and can let the
+model run its own code, but only options written at the call say that a weight loader
+runs none: options read through a name leave that question a gap. A name is looked up
+as Python looks it up: in its function, honouring `global` and `nonlocal`, then in the
+scopes around it, skipping a class body from its methods. Until a class body's own
+binding of a name runs, it reads the module's, so both count. A parameter's default and a
+decorator, annotation or base class are read in the scope around their function or
+class. In `or`, a variable read with no default falls through to what follows when it
+is unset, so `os.environ.get("CHAT_MODEL") or "gpt-4o"` gives `gpt-4o`. `str()`, `dict()`
+and an environment read count only where they are named as themselves: a name the file
+binds may hold a `functools.partial` with arguments of its own.
 
 Each model identifier becomes one `model` component for the project at `declared`
 assurance. Its `source_reference` claim names the file and the line of the argument,
@@ -101,12 +107,20 @@ What the reader knows is there and cannot read is a coverage gap:
   attribute, an item or a call other than those above; text joined to something unread,
   or built from itself, which may grow when run again; a loop, `with`, `except` or
   pattern variable; a dict that is changed, handed on, spread from another, bound more
-  than once, by `:=` or to two names at once, or given as options to a call that is
-  not an SDK's; `**options` without a model; a starred positional argument; a path on a host,
-  behind a routing prefix or not; a name of the module that the file also imports, or
-  that an import with `*` may bind; a path or placeholder a call lets run its own code;
-  and text that is no identifier, or a default a
-  variable that cannot be named may override;
+  than once, to two names at once (also by unpacking), with `:=` or updated in place
+  with `|=`, or given as options to a call that is not an SDK's; whether a weight loader
+  given options through a name runs the model's own code; `**options` without a model; a
+  starred positional argument; a path on a host, behind a routing prefix or not; a name
+  of the module that the file also imports, or that an import with `*` may bind, and a
+  builtin such as `str` or `dict` in a file with an import with `*`; `str()`, `dict()` or
+  an environment read reached through a name the file binds, or imported from two
+  places; a name Python binds itself, such as `__doc__`, or mangles in a class, such as
+  `__model`, and one a `type` statement or a type parameter binds; what a tokenizer's
+  `decode()` gives; a name read in the body of a class with a base or a keyword, which its
+  metaclass may give a value first; a parameter annotated with an SDK class whose
+  default is text; `str()` of a value that is no text; a path or placeholder a call
+  lets run its own code; and text that is no identifier, or a default a variable that
+  cannot be named may override;
 - a model that only an environment variable sets, once for each file that reads it so,
   as when its default names no model, such as `None`, `""` or `"default"`;
 - options that a library loading a model here is given and the reader cannot read, such
