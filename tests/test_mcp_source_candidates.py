@@ -238,6 +238,7 @@ HIDDEN_REFERENCES = {
     "bom_conflict": b"\xef\xbb\xbf# coding: latin-1\nfrom mcp.client import Client\n",
     "rot_13": b"# coding: rot_13\nfrom mcp.client import Client\n",
     "base64": b"# coding: base64\nfrom mcp.client import Client\n",
+    "undefined": b"# coding: undefined\nfrom mcp.client import Client\n",
 }
 
 

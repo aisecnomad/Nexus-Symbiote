@@ -1119,6 +1119,7 @@ def test_ts_shorthand_destructuring_and_nel_alongside_line_separator(tmp_path: P
         # Python 3.14's tokenizer refuses these with LookupError rather than SyntaxError.
         b"# -*- coding: rot_13 -*-\nx = 1\n",
         b"# -*- coding: base64 -*-\nx = 1\n",
+        b"# -*- coding: undefined -*-\nx = 1\n",
     ],
 )
 def test_a_cookie_that_does_not_read_ascii_as_ascii_leaves_the_file_unread(
