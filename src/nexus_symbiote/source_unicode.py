@@ -32,7 +32,7 @@ from nexus_symbiote.core.models import (
 )
 from nexus_symbiote.scanners.base import parse_python
 from nexus_symbiote.scanners.credential_files import credential_gap
-from nexus_symbiote.scanners.mcp_sources import _keeps_ascii
+from nexus_symbiote.scanners.mcp_sources import _INVALID_UTF8, _source_encoding, _UnreadableError
 from nexus_symbiote.scanners.prompt import (
     _UNASSIGNED_PLANE_14,
     BIDI_OVERRIDES,
@@ -122,19 +122,19 @@ def _decode_source(raw: bytes, suffix: str) -> str | None:
 
     A byte no encoding reads becomes U+FFFD, as the prompt collector reads a skill's
     scripts: the hidden characters the valid bytes spell are still found, and a source
-    the parser then cannot read is reported as unread identifiers. A cookie naming a
-    codec that does not read ASCII as ASCII (``utf-7``, ``punycode``, the escape codecs)
-    is not followed, as the source collector does not follow it, and neither is a text
-    holding a lone surrogate: the file is unread (None).
+    the parser then cannot read is reported as unread identifiers. A declaration the
+    source collector does not follow (a codec that does not read ASCII as ASCII, such as
+    ``utf-7``, ``punycode`` or ``rot_13``, or one CPython refuses) leaves the file unread
+    (None), as does a text holding a lone surrogate.
     """
     encoding = "utf-8"
     if suffix in _PYTHON_SUFFIXES:
         try:
-            encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
-        except (SyntaxError, LookupError):
+            encoding, _ = _source_encoding(raw, complete=True, skipped=None)
+        except _UnreadableError as exc:
+            if str(exc) != _INVALID_UTF8:
+                return None
             encoding = "utf-8"
-        if not _keeps_ascii(encoding):
-            return None
     elif suffix in SCRIPT_SUFFIXES and raw[:2] in UTF16_BYTE_ORDER_MARKS:
         encoding = UTF16_BYTE_ORDER_MARKS[raw[:2]]
         raw = raw[2:]

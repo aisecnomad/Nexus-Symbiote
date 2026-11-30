@@ -319,7 +319,8 @@ def _source_encoding(
         _declared_codec(line.removeprefix(codecs.BOM_UTF8) if index == 0 else line)
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(b"".join(lines)).readline)
-    except SyntaxError:
+    except (SyntaxError, LookupError):
+        # Python 3.14 refuses a codec that is not a text encoding with LookupError.
         try:
             b"".join(lines).decode("utf-8")
         except UnicodeDecodeError:

@@ -1031,7 +1031,12 @@ def test_non_text_and_punycode_pep263_cookies_do_not_crash_scan(tmp_path: Path) 
     for codec in ("rot_13", "punycode"):
         raw = f"# -*- coding: {codec} -*-\nprint(1)\n".encode("ascii")
         assert _decode_source(raw, ".py") is None
-    assert _decode_source(b"# -*- coding: punycode -*-\n\xff\xfe\n", ".py") is None
+    # Python 3.14 reports the undecodable second line before the codec, so the file is read
+    # as the UTF-8 Python expected; earlier versions leave it unread. Neither raises.
+    assert _decode_source(b"# -*- coding: punycode -*-\n\xff\xfe\n", ".py") in (
+        None,
+        "# -*- coding: punycode -*-\n\ufffd\ufffd\n",
+    )
 
     skill_script = tmp_path / ".claude" / "skills" / "demo" / "scripts" / "helper.py"
     skill_script.parent.mkdir(parents=True)
@@ -1111,6 +1116,9 @@ def test_ts_shorthand_destructuring_and_nel_alongside_line_separator(tmp_path: P
         b"# -*- coding: unicode_escape -*-\nx = '\\ud800'\n",
         b"# -*- coding: raw_unicode_escape -*-\nx = '\\ud800'\n",
         ("# coding: punycode\n" + "\u00e9" * 64).encode("punycode"),
+        # Python 3.14's tokenizer refuses these with LookupError rather than SyntaxError.
+        b"# -*- coding: rot_13 -*-\nx = 1\n",
+        b"# -*- coding: base64 -*-\nx = 1\n",
     ],
 )
 def test_a_cookie_that_does_not_read_ascii_as_ascii_leaves_the_file_unread(
@@ -1214,9 +1222,9 @@ def test_a_nested_f_string_leaves_its_identifiers_unread(tmp_path: Path) -> None
 def test_a_decoded_lone_surrogate_leaves_the_file_unread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import nexus_symbiote.source_unicode as source_unicode
+    from nexus_symbiote.scanners import mcp_sources
 
-    monkeypatch.setattr(source_unicode, "_keeps_ascii", lambda codec: True)
+    monkeypatch.setattr(mcp_sources, "_keeps_ascii", lambda codec: True)
     (tmp_path / "app.py").write_bytes(b"# -*- coding: utf-7 -*-\nx = '+2AA-'\n")
     exclusions: list[str] = []
     apply_source_unicode_findings(
