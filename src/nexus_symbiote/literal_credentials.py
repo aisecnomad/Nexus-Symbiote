@@ -523,9 +523,20 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
 
 
 def _normalized_window(
-    parts: list[str], adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES
+    parts: list[str],
+    adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES,
+    *,
+    adjacent_from: int = 0,
 ) -> tuple[str, list[int]]:
-    """Keep the start of each continuation line through join removal and normalization."""
+    """Keep the start of each continuation line through join removal and normalization.
+
+    ``adjacent_from`` is a 0-based line index into ``parts``: the backslash and plus
+    joins always run across the whole window first, but the empty-literal and
+    adjacent-quote removals apply only from that line onward. A window straddling the
+    tokenized boundary passes the first untokenized line, so its tail is joined
+    before its empty literals are stripped; the tokenized head is already joined
+    and must not get those removals re-applied.
+    """
     text = "\n".join(parts)
     boundaries: list[int] = []
     start = 0
@@ -534,12 +545,39 @@ def _normalized_window(
         boundaries.append(start)
 
     empties = _EMPTY_LITERALS if adjacent is _ADJACENT_QUOTES else None
-    for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, empties, adjacent):
-        if pattern is None:
-            continue
-        if boundaries:
-            boundaries = _shifted(boundaries, pattern.finditer(text))
-        text = pattern.sub("", text)
+    if adjacent_from == 0:
+        for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, empties, adjacent):
+            if pattern is None:
+                continue
+            if boundaries:
+                boundaries = _shifted(boundaries, pattern.finditer(text))
+            text = pattern.sub("", text)
+    else:
+        for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN):
+            if boundaries:
+                boundaries = _shifted(boundaries, pattern.finditer(text))
+            text = pattern.sub("", text)
+        # Start of the first tail line; the tail is empty when the split is past
+        # the last line. The empty/adjacent patterns never match across a line
+        # break, so applying them to the tail substring alone cannot miss a
+        # match straddling the head/tail boundary.
+        tail_start = (
+            boundaries[adjacent_from - 1] if adjacent_from <= len(boundaries) else len(text)
+        )
+        if tail_start < len(text):
+            tail = text[tail_start:]
+            tail_boundaries = [b - tail_start for b in boundaries[adjacent_from:]]
+            for pattern in (empties, adjacent):
+                if pattern is None:
+                    continue
+                if tail_boundaries:
+                    tail_boundaries = _shifted(tail_boundaries, pattern.finditer(tail))
+                tail = pattern.sub("", tail)
+            text = text[:tail_start] + tail
+            boundaries = [
+                *boundaries[:adjacent_from],
+                *(b + tail_start for b in tail_boundaries),
+            ]
 
     if text.isascii():
         # ASCII is its own visible form, so the offsets stand.
@@ -585,11 +623,6 @@ _TOKENIZE_MASK = dict.fromkeys((*range(0, 9), 11, *range(14, 32), 127), " ")
 _STRING_STARTS = frozenset(
     getattr(tokenize, name)
     for name in ("FSTRING_START", "TSTRING_START")
-    if hasattr(tokenize, name)
-)
-_STRING_MIDDLES = frozenset(
-    getattr(tokenize, name)
-    for name in ("FSTRING_MIDDLE", "TSTRING_MIDDLE")
     if hasattr(tokenize, name)
 )
 _STRING_ENDS = frozenset(
@@ -723,10 +756,6 @@ def _python_literal_joins(
             for piece in chain:
                 for ln_idx, e_lo, e_hi, repl in _escape_quote_edits(lines_zero, piece, base_char):
                     edits.setdefault(ln_idx, []).append((e_lo, e_hi, repl))
-                if use_triple and len(piece.open_quote) == 1 and piece.body_spans:
-                    b_ln, b_lo, b_hi = piece.body_spans[-1]
-                    if b_hi > b_lo and lines_zero[b_ln][b_hi - 1] == base_char:
-                        edits.setdefault(b_ln, []).append((b_hi - 1, b_hi, "\\" + base_char))
         chain.clear()
 
     try:
@@ -739,16 +768,6 @@ def _python_literal_joins(
             if token.type == tokenize.ERRORTOKEN:
                 break
             if open_stack:
-                if token.type in _STRING_MIDDLES and len(open_stack) == 1:
-                    open_stack[0][5].extend(
-                        _body_line_spans(
-                            lines_zero,
-                            token.start[0],
-                            token.start[1],
-                            token.end[0],
-                            token.end[1],
-                        )
-                    )
                 if token.type in _STRING_STARTS:
                     m_open = _PYTHON_LITERAL_OPEN.match(token.string)
                     q_s = m_open["quote"] if m_open else token.string[-1]
@@ -757,10 +776,21 @@ def _python_literal_joins(
                     open_stack.append((token.start[0], token.start[1], p_len, q_s, is_r, []))
                     continue
                 if token.type in _STRING_ENDS:
-                    s_ln, s_col, p_len, q_s, is_r, middles = open_stack.pop()
+                    s_ln, s_col, p_len, q_s, is_r, _middles = open_stack.pop()
                     if s_ln < token.end[0]:
                         continued.update(range(s_ln, token.end[0]))
                     if not open_stack:
+                        # The whole literal body, including any {...} expressions and
+                        # nested f-strings: only the middle spans were recorded before,
+                        # so quotes inside an expression were left unescaped when a
+                        # mixed-quote chain was rewritten to one delimiter.
+                        body_spans = _body_line_spans(
+                            lines_zero,
+                            s_ln,
+                            s_col + p_len + len(q_s),
+                            token.start[0],
+                            token.start[1],
+                        )
                         piece = _PyPiece(
                             s_ln,
                             s_col,
@@ -770,7 +800,7 @@ def _python_literal_joins(
                             token.end[1],
                             token.string,
                             is_r,
-                            middles,
+                            body_spans,
                         )
                     else:
                         continue
@@ -1068,18 +1098,13 @@ def _literal_windows(
         window_parts = lines[first : index + 1]
         if first < tokenized <= index and adjacent is not None:
             split_at = tokenized - first
-            tail = [
-                adjacent.sub(
-                    "",
-                    _EMPTY_LITERALS.sub("", part) if adjacent is _ADJACENT_QUOTES else part,
-                )
-                for part in window_parts[split_at:]
-            ]
-            window_parts = [*window_parts[:split_at], *tail]
-            window_joins = None
+            window_joins: re.Pattern[str] | None = adjacent
+            normalized, boundaries = _normalized_window(
+                window_parts, window_joins, adjacent_from=split_at
+            )
         else:
             window_joins = None if index < tokenized else adjacent
-        normalized, boundaries = _normalized_window(window_parts, window_joins)
+            normalized, boundaries = _normalized_window(window_parts, window_joins)
         yield first + 1, normalized, boundaries, None if states is None else states[first]
         index += 1
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -1978,3 +1979,142 @@ def test_mixed_quote_python_joins_straddling_windows_hyphenated_qualifiers_and_n
     srv_hit = MCPServerComponent(bom_ref="mcp:ctrl2", name="ctrl2", source_path=ctrl_name)
     assert apply_literal_credential_findings(AIBOM(components=[srv_hit]), ctrl_dir) == 1
     assert "\x1b" not in srv_hit.risks[0].detail
+
+
+# Regression tests for the three Mediums of review 7269628776 (PR #473, head
+# e1e954df): M1 f-string/t-string {...} expression quotes in mixed-quote joins,
+# M2 flush_chain double-escaping an already-escaped trailing quote, M3 straddling
+# windows dropping backslash/plus joins on the untokenized tail. Each case is a
+# transcription of the independent probe leaf473_probe_m1m2m3.py; the six cases
+# that failed on the unpatched head (M1-1..M1-4, M2-5, M3-5 on Python 3.12.3)
+# fail before the fix and pass after it.
+_PROBE_GHP = "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+_PROBE_SPLIT = _PROBE_GHP[:8] + " " + _PROBE_GHP[8:]
+_PROBE_TAIL = _PROBE_GHP[6:]  # second M3 piece starts at "b2C3..." ("ghp_A1" is 6 chars)
+
+
+def test_f_string_expression_quotes_do_not_hide_a_later_token(tmp_path: Path) -> None:
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ['a = "world" + f\'hello {d["k"]} \'; msg = "' + _PROBE_SPLIT + '"'],
+    ) == [1]
+
+
+def test_f_string_expression_quote_keeps_a_trailing_comment_silent(tmp_path: Path) -> None:
+    assert (
+        _finding_lines(
+            tmp_path,
+            "m1.py",
+            ['a = "world" + f\'hello {d["k"]} \'  # note ' + _PROBE_SPLIT],
+        )
+        == []
+    )
+
+
+def test_nested_f_string_call_quotes_do_not_hide_a_later_token(tmp_path: Path) -> None:
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ['a = "world" + f\'{f("a")} \'; msg = "' + _PROBE_SPLIT + '"'],
+    ) == [1]
+
+
+def test_f_string_double_quote_outer_with_single_quote_expression(tmp_path: Path) -> None:
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ["a = 'world' + f\"hello {d['k']} \"; msg = '" + _PROBE_SPLIT + "'"],
+    ) == [1]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="t-strings are 3.14+")
+def test_t_string_expression_quotes_do_not_hide_a_later_token(tmp_path: Path) -> None:
+    # Built as a string, not a literal t-string, so the file still parses below 3.14.
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ['a = "world" + t\'hello {d["k"]} \'; msg = "' + _PROBE_SPLIT + '"'],
+    ) == [1]
+
+
+def test_raw_piece_in_a_mixed_quote_f_string_join(tmp_path: Path) -> None:
+    # A raw first piece must not newly escape its trailing backslash, and the
+    # f-string expression quotes must be escaped when the chain is rewritten.
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ['a = r"wor\\ld" + f\'hello {d["k"]} \'; msg = "' + _PROBE_SPLIT + '"'],
+    ) == [1]
+
+
+@pytest.mark.parametrize(
+    ("lines", "want"),
+    [
+        (['a = "foo\\"" + """" ' + _PROBE_SPLIT + '"""'], [1]),
+        (['a = "foo\\"" + """"bar """  # note ' + _PROBE_SPLIT], []),
+        (['a = "foo\\"" + """"bar """; msg = """' + _PROBE_SPLIT + '"""'], [1]),
+        (['a = """foo""" + \'bar\\"\' + """" ' + _PROBE_SPLIT + '"""'], [1]),
+        (["a = 'foo\\'' + ''''' " + _PROBE_SPLIT + "'''"], [1]),
+    ],
+)
+def test_escaped_trailing_quote_is_not_double_escaped(
+    tmp_path: Path, lines: list[str], want: list[int]
+) -> None:
+    assert _finding_lines(tmp_path, "m2.py", lines) == want
+
+
+@pytest.mark.parametrize(
+    ("lines", "want"),
+    [
+        (
+            [
+                'x = "a" \\',
+                "    $ \\",
+                '    "ghp_A1" \\',
+                '    "' + _PROBE_TAIL + '"',
+            ],
+            [3],
+        ),
+        (
+            [
+                'x = "a" \\',
+                '    "unterminated',
+                'y = "ghp_A1" \\',
+                '    "' + _PROBE_TAIL + '"',
+            ],
+            [3],
+        ),
+        (
+            [
+                'x = "a" \\',
+                "    $ \\",
+                '    "ghp_A1" + "" + "' + _PROBE_TAIL + '"',
+            ],
+            [3],
+        ),
+        (
+            [
+                'x = "a" \\',
+                "    $ \\",
+                '    "ghp_A1" """""" \\',
+                '    "' + _PROBE_TAIL + '"',
+            ],
+            [3],
+        ),
+        (
+            [
+                'x = "a" \\',
+                '    + "b" \\',
+                '    "unterminated',
+                'y = "ghp_A1" \\',
+                '    "' + _PROBE_TAIL + '"',
+            ],
+            [4],
+        ),
+    ],
+)
+def test_straddling_window_tail_joins_before_empty_literals(
+    tmp_path: Path, lines: list[str], want: list[int]
+) -> None:
+    assert _finding_lines(tmp_path, "m3.py", lines) == want
