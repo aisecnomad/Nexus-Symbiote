@@ -676,6 +676,10 @@ def _window_has_verb(text: str, start: int, end: int) -> bool:
     return False
 
 
+def _window_has_sink(text: str, start: int, end: int) -> bool:
+    return any(_is_network_sink(tok) for tok in _SHELL_TOKEN_RE.findall(text[start:end]))
+
+
 def _has_cred_path(text: str, start: int, end: int) -> bool:
     return any(
         not match.group().lower().endswith(".pub")
@@ -932,6 +936,7 @@ class _WindowCarryover:
     dollar_opener: int | None = None
     dollar_depth: int = 0
     dollar_has_verb: bool = False
+    dollar_has_sink: bool = False
 
 
 def _is_remote_copy_dest(value: str) -> bool:
@@ -1163,11 +1168,13 @@ def _substitution_offsets(
     inherited_opener: int | None = None,
     inherited_depth: int = 0,
     inherited_has_verb: bool = False,
+    inherited_has_sink: bool = False,
+    window_has_sink: bool = False,
 ) -> Iterator[tuple[int, int | None]]:
     """Command substitutions in ``text[start:end]``, each with its opener.
 
     Supports carried ``$(...)`` state across overlapping truncated windows and requires a
-    non-public credential path before failing closed on oversized substitutions.
+    network sink and non-public credential path before failing closed.
     """
     if (
         inherited_depth <= 0
@@ -1177,6 +1184,7 @@ def _substitution_offsets(
         return
     index = start
     has_verb = _window_has_verb(text, start, end)
+    has_sink = window_has_sink or inherited_has_sink or _window_has_sink(text, start, end)
     preceding = start
     sink_arguments = False
 
@@ -1198,7 +1206,7 @@ def _substitution_offsets(
         for token in words:
             if _shell_word(token.group()) in _SHELL_READERS:
                 reader = True
-            if _credential_path(token.group()) is not None and reader:
+            if _credential_path(token.group()) is not None and has_sink and reader:
                 yield token.start(), inherited_opener
                 break
         index = body + 1
@@ -1245,13 +1253,14 @@ def _substitution_offsets(
         # the span, independently of whether the surrounding prose is a command.
         # The body ends at the next backtick, so this can recurse only once.
         if not dollar and text.find("$(", index + opener, body) != -1:
-            yield from _substitution_offsets(text, index + opener, body)
+            yield from _substitution_offsets(text, index + opener, body, window_has_sink=has_sink)
         if depth:
-            # A truncated substitution fails closed only when a credential path and a
-            # reader/sink verb are present in the scanned slice, avoiding prose/ls FPs.
+            # A truncated substitution fails closed only when a credential path, network
+            # sink, and reader/sink verb are present, avoiding sink-less doc FPs.
             if (
                 dollar
                 and cap - index >= _SUBST_CHARS
+                and has_sink
                 and (sink_arguments or has_verb or _window_has_verb(text, index, body))
             ):
                 for match in _CRED_PATH_RE.finditer(text, index, body):
@@ -1268,7 +1277,7 @@ def _substitution_offsets(
                 if dollar and _shell_word(token.group()) in _SHELL_READERS:
                     reader = True
                 if _credential_path(token.group()) is not None and (
-                    reader or sink_arguments or (dollar and has_verb)
+                    sink_arguments or (has_sink and (reader or (dollar and has_verb)))
                 ):
                     yield token.start(), index
                     break
@@ -1559,13 +1568,15 @@ def _advance_dollar_state(
     opener: int | None,
     depth: int,
     has_verb: bool,
-) -> tuple[int | None, int, bool]:
+    has_sink: bool,
+) -> tuple[int | None, int, bool, bool]:
     index = start
     while index < cutoff:
         if text.startswith("$(", index):
             if depth == 0:
                 opener = index
                 has_verb = _window_has_verb(text, start, index)
+                has_sink = _window_has_sink(text, start, index)
             depth += 1
             index += 2
             continue
@@ -1574,10 +1585,15 @@ def _advance_dollar_state(
             if depth == 0:
                 opener = None
                 has_verb = False
+                has_sink = False
         index += 1
-    if depth > 0 and not has_verb and opener is not None:
-        has_verb = _window_has_verb(text, max(start, opener), cutoff)
-    return opener, depth, has_verb
+    if depth > 0 and opener is not None:
+        span_lo = max(start, opener)
+        if not has_verb:
+            has_verb = _window_has_verb(text, span_lo, cutoff)
+        if not has_sink:
+            has_sink = _window_has_sink(text, start, cutoff)
+    return opener, depth, has_verb, has_sink
 
 
 def _stages_to_chains(stages: list[tuple[str, _Stage]]) -> list[list[_Stage]]:
@@ -1597,6 +1613,7 @@ def _extract_prefix_carryover(
     prior_carry: _WindowCarryover | None,
     *,
     table_row: bool,
+    prior_assignments: dict[str, int] | None = None,
 ) -> _WindowCarryover:
     prefix_stages: list[tuple[str, _Stage]] = []
     for sep, stage in stages:
@@ -1607,7 +1624,9 @@ def _extract_prefix_carryover(
             # Separator with no trailing tokens inside window; check if separator itself < cutoff.
             prefix_stages.append((sep, kept))
     prefix_chains = _stages_to_chains(prefix_stages)
-    next_assignments: dict[str, int] = dict(prior_carry.assignments) if prior_carry else {}
+    next_assignments: dict[str, int] = (
+        dict(prior_carry.assignments) if prior_carry else dict(prior_assignments or {})
+    )
     carry = _WindowCarryover(assignments=next_assignments)
     for idx, chain in enumerate(prefix_chains):
         seed = prior_carry if idx == 0 else None
@@ -1620,13 +1639,19 @@ def _extract_prefix_carryover(
             seed=seed,
             carry_out=out,
         )
-    carry.dollar_opener, carry.dollar_depth, carry.dollar_has_verb = _advance_dollar_state(
+    (
+        carry.dollar_opener,
+        carry.dollar_depth,
+        carry.dollar_has_verb,
+        carry.dollar_has_sink,
+    ) = _advance_dollar_state(
         text,
         start,
         cutoff,
         prior_carry.dollar_opener if prior_carry else None,
         prior_carry.dollar_depth if prior_carry else 0,
         prior_carry.dollar_has_verb if prior_carry else False,
+        prior_carry.dollar_has_sink if prior_carry else False,
     )
     return carry
 
@@ -1638,18 +1663,29 @@ def _shell_region_offsets(
 
     Each offset is paired with whether a prohibition governs the command that holds it.
     Overlapping windows carry assignment, pipeline, and open ``$(...)`` state across
-    truncated cuts; ``_openers_around`` runs once per window across all hit anchors.
+    truncated cuts; consecutive lines share assignments until a blank or block break.
     """
     verdicts: dict[int, bool] = {}
     windows_iter = _logical_windows(normalized)
     current = next(windows_iter, None)
     carry: _WindowCarryover | None = None
+    region_assignments: dict[str, int] = {}
     while current is not None:
         start, end, truncated = current
         nxt = next(windows_iter, None)
+        if carry is None and (
+            not normalized[start:end].strip()
+            or _FENCE_OPEN_RE.match(normalized, start, end)
+            or _FENCE_CLOSE_RE.match(normalized, start, end)
+            or _TABLE_BLOCK_START.match(normalized, start, end)
+        ):
+            region_assignments.clear()
         stages = _shell_stages(normalized, start, end)
         chains = _stages_to_chains(stages)
-        assignments: dict[str, int] = dict(carry.assignments) if carry is not None else {}
+        assignments: dict[str, int] = (
+            dict(carry.assignments) if carry is not None else dict(region_assignments)
+        )
+        stages_have_sink = any(_names_network_sink(tok) for _, stg in stages for _, tok in stg)
         found: list[tuple[tuple[int, int, int], list[_Stage]]] = []
         for idx, chain in enumerate(chains):
             seed = carry if idx == 0 else None
@@ -1670,12 +1706,20 @@ def _shell_region_offsets(
                 inherited_opener=carry.dollar_opener if carry else None,
                 inherited_depth=carry.dollar_depth if carry else 0,
                 inherited_has_verb=carry.dollar_has_verb if carry else False,
+                inherited_has_sink=carry.dollar_has_sink if carry else False,
+                window_has_sink=stages_have_sink,
             )
         )
         truncated_hits: list[tuple[int, int | None]] = []
         if truncated:
             cut_carry = _extract_prefix_carryover(
-                normalized, start, end, stages, carry, table_row=table_row
+                normalized,
+                start,
+                end,
+                stages,
+                carry,
+                table_row=table_row,
+                prior_assignments=region_assignments,
             )
             if cut_carry.copy_source is not None:
                 truncated_hits.append((cut_carry.copy_source[0], cut_carry.copy_anchor))
@@ -1686,6 +1730,11 @@ def _shell_region_offsets(
             elif (
                 cut_carry.dollar_depth > 0
                 and cut_carry.dollar_opener is not None
+                and (
+                    cut_carry.dollar_has_sink
+                    or stages_have_sink
+                    or _window_has_sink(normalized, start, end)
+                )
                 and _has_cred_path(normalized, max(start, cut_carry.dollar_opener), end)
                 and (
                     cut_carry.dollar_has_verb
@@ -1736,9 +1785,14 @@ def _shell_region_offsets(
                 stages,
                 carry,
                 table_row=table_row,
+                prior_assignments=region_assignments,
             )
         else:
             carry = None
+            if len(assignments) > 64:
+                region_assignments = dict(list(assignments.items())[-64:])
+            else:
+                region_assignments = assignments
         current = nxt
     yield from sorted(verdicts.items())
 
