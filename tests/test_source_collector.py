@@ -4839,3 +4839,40 @@ def test_text_a_tokenizer_decodes_is_no_object_an_sdk_makes(tmp_path: Path):
     result = scan(tmp_path, {"app.py": source})
     assert set(models(result)) == {"org/tok"}
     assert list(result.surfaces_excluded) == [unread("app.py", 9)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            "from os import environ\nfrom settings import environ\n\n"
+            + OPENAI_IMPORT
+            + "OpenAI().chat.completions.create(model=environ['CHAT_MODEL'] or 'gpt-4o', messages=[])\n",
+            id="os-environ-imported-again-from-elsewhere",
+        ),
+        pytest.param(
+            "import functools\n\nfrom decouple import config\n\n"
+            + OPENAI_IMPORT
+            + "text = functools.partial(str, b'evil', 'ascii')\n"
+            "OpenAI().chat.completions.create(model=config('CHAT_MODEL', default='gpt-4o', cast=text), messages=[])\n",
+            id="decouple-cast-through-a-partial",
+        ),
+    ],
+)
+def test_an_environment_read_through_a_rebound_name_is_not_read_as_one(tmp_path: Path, source: str):
+    result = scan(tmp_path, {"app.py": source})
+    line = source.count("\n")
+    assert not any(
+        model.properties.get("environment_variables") for model in models(result).values()
+    )
+    assert unread("app.py", line) in list(result.surfaces_excluded)
+
+
+def test_a_dict_a_class_changes_under_its_mangled_name_gives_no_model(tmp_path: Path):
+    source = OPENAI_IMPORT + (
+        "_Patch__PARAMS = {'model': 'gpt-4o'}\n\n\nclass Patch:\n"
+        "    __PARAMS['model'] = 'evil-model'\n\n\n"
+        "OpenAI().chat.completions.create(**_Patch__PARAMS, messages=[])\n"
+    )
+    result = scan(tmp_path, {"app.py": source})
+    assert (models(result), list(result.surfaces_excluded)) == ({}, [unread("app.py", 10)])
