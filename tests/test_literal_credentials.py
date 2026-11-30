@@ -1899,3 +1899,82 @@ def test_credential_ids_digit_led_names_schemes_and_hash_rockets(
 def test_digits_after_an_aws_prefix_are_a_table_row_not_a_key(tmp_path: Path, line: str) -> None:
     # A key id is base32 (A-Z, 2-7): a body of only digits is a row of numbers.
     assert _finding_lines(tmp_path, "notes.md", [line]) == []
+
+
+def test_mixed_quote_python_joins_straddling_windows_hyphenated_qualifiers_and_n4_mutants(
+    tmp_path: Path,
+) -> None:
+    from nexus_symbiote.core.aibom import AIBOM
+    from nexus_symbiote.core.models import MCPServerComponent
+    from nexus_symbiote.literal_credentials import (
+        _MAX_PIECES,
+        _locations,
+        apply_literal_credential_findings,
+    )
+
+    ghp_split = f"{_GHP[:8]} {_GHP[8:]}"
+
+    # 1. Mixed-quote Python joins preserve quote parity & closing-delimiter checks (7263365136 #1).
+    assert list(_locations(f'a = "don\'t " + \'worry\'; msg = "{ghp_split}"\n', ".py")) == [
+        (1, _GHP)
+    ]
+    assert list(_locations(f'items = ["don\'t " \'worry\', "{ghp_split}"]\n', ".py")) == [(1, _GHP)]
+    assert list(_locations("AWS_ACCESS_KEY_ID = \"AKIA 2345 6789 \" '2345 ABCD'\n", ".py")) == [
+        (1, "AKIA234567892345ABCD")
+    ]
+    assert list(_locations(f'a = """foo""" "bar"  # note {ghp_split}\n', ".py")) == []
+    assert list(_locations(f'a = "foo" """bar"""  # note {ghp_split}\n', ".py")) == []
+    assert list(_locations(f'a = "hello " + \'say "hi" \'; msg = "{ghp_split}"\n', ".py")) == [
+        (1, _GHP)
+    ]
+
+    # 2. Windows straddling `tokenized` still apply _EMPTY_LITERALS + _ADJACENT_QUOTES on tail (#2).
+    assert list(_locations(f'x = "a" \\\n    $ \\\n    "{_GHP[:6]}" "{_GHP[6:]}"\n', ".py")) == [
+        (3, _GHP)
+    ]
+    assert list(
+        _locations(f'x = "a" \\\n    "unterminated\ny = "{_GHP[:6]}" "{_GHP[6:]}"\n', ".py")
+    ) == [(3, _GHP)]
+    # Kills dropping _EMPTY_LITERALS past the tokenizer read limit (N4).
+    assert list(_locations(f'$ \ny = "{_GHP[:6]}" """""" "{_GHP[6:]}"\n', ".py")) == [(2, _GHP)]
+
+    # 3. Hyphenated non-credential qualifiers stay silent while dotted paths match (#3).
+    for non_cred in (
+        f"public-key: {ghp_split}",
+        f"cache-key: {ghp_split}",
+        f"--no-password={ghp_split}",
+        f"first-pass: {ghp_split}",
+    ):
+        assert _finding_lines(tmp_path / "hq", "SKILL.md", [non_cred]) == [], non_cred
+    assert _finding_lines(tmp_path / "dot", "SKILL.md", [f"pub.github.token: {ghp_split}"]) == [1]
+
+    # 4. N4 mutant pins: same-line `15"` in prose, _MAX_PIECES + 1 split, and neutralize(rel_path).
+    assert (
+        _finding_lines(tmp_path / "inch", "SKILL.md", [f'Use a 15" display. Deploy {ghp_split}'])
+        == []
+    )
+    # 32 non-alphabetic pieces recovers; 33 pieces (_MAX_PIECES + 1) stops short.
+    digits32 = [str((i * 7 + 3) % 10) for i in range(32)]
+    ghp_num = "ghp_A1b2C" + "".join(digits32[:31])
+    pieces_32 = [ghp_num[:9], *digits32[:31]]
+    assert len(pieces_32) == _MAX_PIECES
+    assert list(_locations(f'TOKEN = "{" ".join(pieces_32)}"\n', ".py")) == [(1, ghp_num)]
+    ghp_num33 = "ghp_A1b2" + "".join(digits32)
+    pieces_33 = [ghp_num33[:8], *digits32]
+    assert len(pieces_33) == _MAX_PIECES + 1
+    assert list(_locations(f'TOKEN = "{" ".join(pieces_33)}"\n', ".py")) == []
+
+    # Control character in rel_path is neutralized in both findings and failure messages.
+    ctrl_name = "bad\x1bname.py"
+    ctrl_dir = tmp_path / "ctrl_proj"
+    ctrl_dir.mkdir()
+    (ctrl_dir / ctrl_name).write_bytes(b"\xff\xfe")
+    srv_bad = MCPServerComponent(bom_ref="mcp:ctrl", name="ctrl", source_path=ctrl_name)
+    fails: list[str] = []
+    apply_literal_credential_findings(AIBOM(components=[srv_bad]), ctrl_dir, failures=fails)
+    assert len(fails) == 1 and "\x1b" not in fails[0]
+
+    (ctrl_dir / ctrl_name).write_text(f'TOKEN = "{_GHP}"\n', encoding="utf-8")
+    srv_hit = MCPServerComponent(bom_ref="mcp:ctrl2", name="ctrl2", source_path=ctrl_name)
+    assert apply_literal_credential_findings(AIBOM(components=[srv_hit]), ctrl_dir) == 1
+    assert "\x1b" not in srv_hit.risks[0].detail
