@@ -30,6 +30,7 @@ from nexus_symbiote.scanners.source_python_tables import (
     MODEL_KEYWORDS,
     POSITIONAL_MODELS,
     REPO_ID_CLASSES,
+    ROUTERS,
     TEXT_CALLS,
     WEIGHT_CLASSES,
     WEIGHT_ROOTS,
@@ -128,7 +129,8 @@ class Module:
     nonlocal_writes: dict[tuple[ast.AST, str], list[ast.AST]] = field(default_factory=dict)
     parameters: dict[ast.AST, dict[str, ast.arg]] = field(default_factory=dict)
     # Names the file reads other than by spreading them into a call with ``**`` or giving
-    # them as a call's options, and whether an import with ``*`` may bind any name.
+    # them as a call's options, or binds where something else holds the same value, and
+    # whether an import with ``*`` may bind any name.
     touched: set[str] = field(default_factory=set)
     spread: set[int] = field(default_factory=set)
     starred: bool = False
@@ -189,6 +191,11 @@ def _keywords(call: ast.Call) -> dict[str, ast.expr]:
 
 def _constant(node: ast.AST | None) -> object:
     return node.value if isinstance(node, ast.Constant) else None
+
+
+def _unset(node: ast.AST) -> bool:
+    """Whether a keyword is written as nothing: None, an empty text or another false constant."""
+    return isinstance(node, ast.Constant) and not node.value
 
 
 def _ai_import(dotted: str) -> bool:
@@ -1319,6 +1326,15 @@ class PythonReader:
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
             return
         self._unread.update((value.lineno, value.col_offset) for value in unread)
+        chosen = keywords.get("custom_llm_provider", ast.Constant(None))
+        only = _constant(chosen) or None
+        # A call that names its provider by keyword reads no route off the identifier, but
+        # LiteLLM reads the one its ``custom_llm_provider`` names, and any router reads the
+        # route when the keyword is unset: None or empty, as the routers read it.
+        provided = any(
+            not _unset(keywords[key]) for key in ("model_provider", "provider") if key in keywords
+        ) or not (isinstance(chosen, ast.Constant) and isinstance(only, str | None))
+        routes = "" if origin is None or provided else _row(base, ROUTERS) or ""
         flags, opaque = [keywords.get("trust_remote_code")], [*spread, *held]
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
         for options, named_options in given:
@@ -1345,7 +1361,15 @@ class PythonReader:
         if opaque and found and loads:
             self._found.gap(module.path, call.lineno, _OPTIONS)
         for value, embeds in found:
-            self._model_references(module, value, embedding=embeds, remote=remote, weights=loads)
+            self._model_references(
+                module,
+                value,
+                embedding=embeds,
+                routes=routes,
+                remote=remote,
+                only=only,
+                weights=loads,
+            )
 
     def _pairs(self, module: Module, options: ast.expr | None) -> Sequence[tuple[object, ast.expr]]:
         """The keys and values of options given as a dict; what it cannot read has no key."""
@@ -1371,10 +1395,18 @@ class PythonReader:
         return self._sdk_options[name]
 
     def _model_references(
-        self, module: Module, expression: ast.expr, *, embedding: bool, remote: bool, weights: bool
+        self,
+        module: Module,
+        expression: ast.expr,
+        *,
+        embedding: bool,
+        routes: str,
+        remote: bool,
+        only: object,
+        weights: bool,
     ) -> None:
         """Record each identifier a model argument can hold, and account for what else
-        it can hold."""
+        it can hold; a route other than ``only``, when it is given, is not read."""
         point = (expression.lineno, expression.col_offset)
         values = self._follow(module, expression)
         if not values:
@@ -1400,6 +1432,7 @@ class PythonReader:
                     point[0],
                     method=METHOD,
                     embedding=embedding,
+                    routes=routes if only is None or text.strip().partition("/")[0] == only else "",
                     remote_code=remote,
                     environment=variables,
                 )
