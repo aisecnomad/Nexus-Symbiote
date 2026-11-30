@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -1025,11 +1027,11 @@ def test_non_text_and_punycode_pep263_cookies_do_not_crash_scan(tmp_path: Path) 
     from nexus_symbiote.cli import main
     from nexus_symbiote.source_unicode import _decode_source
 
+    # Neither codec reads ASCII as ASCII, so neither is followed: the file is unread.
     for codec in ("rot_13", "punycode"):
         raw = f"# -*- coding: {codec} -*-\nprint(1)\n".encode("ascii")
-        assert isinstance(_decode_source(raw, ".py"), str)
-    # Also verify non-ASCII bytes with punycode do not raise UnicodeError.
-    assert isinstance(_decode_source(b"# -*- coding: punycode -*-\n\xff\xfe\n", ".py"), str)
+        assert _decode_source(raw, ".py") is None
+    assert _decode_source(b"# -*- coding: punycode -*-\n\xff\xfe\n", ".py") is None
 
     skill_script = tmp_path / ".claude" / "skills" / "demo" / "scripts" / "helper.py"
     skill_script.parent.mkdir(parents=True)
@@ -1100,3 +1102,124 @@ def test_ts_shorthand_destructuring_and_nel_alongside_line_separator(tmp_path: P
         r.category == "identifier_characters" and r.severity is RiskSeverity.HIGH
         for r in srv_compat.risks
     ), srv_compat.risks
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        b"# -*- coding: utf-7 -*-\nx = '+2AA-'\n",
+        b"# -*- coding: unicode_escape -*-\nx = '\\ud800'\n",
+        b"# -*- coding: raw_unicode_escape -*-\nx = '\\ud800'\n",
+        ("# coding: punycode\n" + "\u00e9" * 64).encode("punycode"),
+    ],
+)
+def test_a_cookie_that_does_not_read_ascii_as_ascii_leaves_the_file_unread(
+    tmp_path: Path, source: bytes
+) -> None:
+    # Such codecs decode to lone surrogates, or in quadratic time; the source collector
+    # does not follow them either, so the file is a coverage gap rather than a crash.
+    (tmp_path / "app.py").write_bytes(source)
+    failures: list[str] = []
+    exclusions: list[str] = []
+    server = _server("app.py")
+    assert (
+        apply_source_unicode_findings(
+            AIBOM(components=[server]), tmp_path, failures=failures, exclusions=exclusions
+        )
+        == 0
+    )
+    assert failures == []
+    assert exclusions == ["app.py: unsupported source encoding declaration; not read"]
+
+
+def test_a_cookie_that_keeps_ascii_is_still_followed(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_bytes(
+        "# -*- coding: cp1251 -*-\np\u0430ssword = 1\n".encode("cp1251")
+    )
+    server = _server("app.py")
+    assert apply_source_unicode_findings(AIBOM(components=[server]), tmp_path) == 1
+    assert _categories(server) == {"identifier_characters"}
+
+
+def test_a_skill_script_with_a_utf7_cookie_is_a_gap_in_a_written_inventory(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    skill = project / ".claude" / "skills" / "demo"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo skill.\n---\nRun `scripts/helper.py`.\n",
+        encoding="utf-8",
+    )
+    (skill / "scripts" / "helper.py").write_bytes(b"# -*- coding: utf-7 -*-\nx = '+2AA-'\n")
+    target = tmp_path / "bom.json"
+    result = CliRunner().invoke(
+        main, ["scan", "--report-only", "--no-project-policy", str(project), "-o", str(target)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "helper.py: unsupported source encoding declaration; not read" in target.read_text(
+        encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x = " + "-" * 6000 + "1\n",
+        "if a:\n pass\n" + "elif a:\n pass\n" * 5966 + "x = " + "1" * 4100 + "\n",
+    ],
+)
+def test_a_source_too_nested_to_parse_leaves_its_identifiers_unread(
+    tmp_path: Path, source: str
+) -> None:
+    (tmp_path / "app.py").write_text("# \u00e9\n" + source, encoding="utf-8")
+    failures: list[str] = []
+    apply_source_unicode_findings(
+        AIBOM(components=[_server("app.py")]), tmp_path, failures=failures
+    )
+    assert failures == ["app.py: source identifiers could not be read"]
+
+
+def test_a_parser_warning_never_quotes_the_scanned_source(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        "# \u00e9\nx = '\\\x1b'  # " + "y" * 5000 + "\n", encoding="utf-8"
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        apply_source_unicode_findings(AIBOM(components=[_server("app.py")]), tmp_path)
+    assert [w for w in caught if issubclass(w.category, SyntaxWarning)] == []
+
+
+def test_a_bound_refusal_keeps_the_bound_it_names(tmp_path: Path) -> None:
+    (tmp_path / "app.js").write_text("// \u00a9\n" + "const a = 1;\n" * 50, encoding="utf-8")
+    failures: list[str] = []
+    with limits.applied(limits.resolve(["ts-nodes=10"], {})):
+        apply_source_unicode_findings(
+            AIBOM(components=[_server("app.js")]), tmp_path, failures=failures
+        )
+    assert len(failures) == 1 and "ts-nodes" in failures[0], failures
+
+
+def test_a_nested_f_string_leaves_its_identifiers_unread(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("x = f'''é{\n" + "-\n" * 6000 + "1}'''\n", encoding="utf-8")
+    failures: list[str] = []
+    apply_source_unicode_findings(
+        AIBOM(components=[_server("app.py")]), tmp_path, failures=failures
+    )
+    # Before 3.12 an f-string is one STRING token, which the identifier check parses whole.
+    unread = ["app.py: source identifiers could not be read"]
+    assert failures == (unread if sys.version_info < (3, 12) else [])
+
+
+def test_a_decoded_lone_surrogate_leaves_the_file_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import nexus_symbiote.source_unicode as source_unicode
+
+    monkeypatch.setattr(source_unicode, "_keeps_ascii", lambda codec: True)
+    (tmp_path / "app.py").write_bytes(b"# -*- coding: utf-7 -*-\nx = '+2AA-'\n")
+    exclusions: list[str] = []
+    apply_source_unicode_findings(
+        AIBOM(components=[_server("app.py")]), tmp_path, exclusions=exclusions
+    )
+    assert exclusions == ["app.py: unsupported source encoding declaration; not read"]

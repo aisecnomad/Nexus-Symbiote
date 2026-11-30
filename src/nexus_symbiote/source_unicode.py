@@ -30,7 +30,9 @@ from nexus_symbiote.core.models import (
     RiskAssessment,
     SkillPackageComponent,
 )
+from nexus_symbiote.scanners.base import parse_python
 from nexus_symbiote.scanners.credential_files import credential_gap
+from nexus_symbiote.scanners.mcp_sources import _keeps_ascii
 from nexus_symbiote.scanners.prompt import (
     _UNASSIGNED_PLANE_14,
     BIDI_OVERRIDES,
@@ -44,6 +46,7 @@ from nexus_symbiote.scanners.prompt import (
 from nexus_symbiote.scanners.ts_tools import (
     SCRIPT_SUFFIXES,
     UTF16_BYTE_ORDER_MARKS,
+    _RefusedError,
     typescript_identifiers,
     typescript_literal_separators,
 )
@@ -114,12 +117,15 @@ def _without_ordinary_joiners(text: str) -> str:
     return "".join(out)
 
 
-def _decode_source(raw: bytes, suffix: str) -> str:
+def _decode_source(raw: bytes, suffix: str) -> str | None:
     """``raw`` as its interpreter reads it: by a PEP 263 cookie, a UTF-16 mark or as UTF-8.
 
     A byte no encoding reads becomes U+FFFD, as the prompt collector reads a skill's
     scripts: the hidden characters the valid bytes spell are still found, and a source
-    the parser then cannot read is reported as unread identifiers.
+    the parser then cannot read is reported as unread identifiers. A cookie naming a
+    codec that does not read ASCII as ASCII (``utf-7``, ``punycode``, the escape codecs)
+    is not followed, as the source collector does not follow it, and neither is a text
+    holding a lone surrogate: the file is unread (None).
     """
     encoding = "utf-8"
     if suffix in _PYTHON_SUFFIXES:
@@ -127,16 +133,23 @@ def _decode_source(raw: bytes, suffix: str) -> str:
             encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
         except (SyntaxError, LookupError):
             encoding = "utf-8"
+        if not _keeps_ascii(encoding):
+            return None
     elif suffix in SCRIPT_SUFFIXES and raw[:2] in UTF16_BYTE_ORDER_MARKS:
         encoding = UTF16_BYTE_ORDER_MARKS[raw[:2]]
         raw = raw[2:]
     try:
-        return raw.decode(encoding)
+        text = raw.decode(encoding)
     except (UnicodeError, LookupError):
         try:
-            return raw.decode(encoding, errors="replace")
+            text = raw.decode(encoding, errors="replace")
         except (UnicodeError, LookupError):
-            return raw.decode("utf-8", errors="replace")
+            text = raw.decode("utf-8", errors="replace")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return text
 
 
 _NAMED_AST_TYPES = tuple(
@@ -335,7 +348,7 @@ def _ast_python_identifiers(raw: bytes, text: str | None = None) -> Iterator[tup
         text = raw.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
     # The text, not the bytes, is parsed: it already follows the file's cookie, and a byte
     # no encoding read is a U+FFFD the parser can place rather than a refusal.
-    tree = ast.parse(text)
+    tree = parse_python(text)
     yield from _ast_identifiers_from_tree(tree, text.split("\n"))
 
 
@@ -354,7 +367,7 @@ def _identifiers(text: str, raw: bytes, suffix: str) -> Iterator[tuple[int, str]
                     and _FSTRING_TOKEN_RE.match(token.string)
                 ):
                     try:
-                        f_tree = ast.parse(token.string)
+                        f_tree = parse_python(token.string)
                     except SyntaxError:
                         continue
                     base_line = token.start[0] - 1
@@ -419,10 +432,12 @@ def _identifier_findings(
                     by_line.setdefault(line, set()).update(scripts)
             elif folded.isascii():
                 compat_lines.add(line)
-    except (ImportError, SyntaxError, tokenize.TokenError, ValueError, RecursionError):
-        # Parser diagnostics can contain source text. Keep the independent format-
-        # character check active and report the incomplete identifier check.
-        failures.append(f"{neutralize(path)}: source identifiers could not be read")
+    except (ImportError, SyntaxError, tokenize.TokenError, ValueError, RecursionError) as exc:
+        # Parser diagnostics can contain source text, so only a bound's refusal, which
+        # names the bound to raise, is kept. The format-character check stays active.
+        refusal = str(exc) if isinstance(exc, _RefusedError) else ""
+        reason = refusal if " limit of " in refusal else "source identifiers could not be read"
+        failures.append(f"{neutralize(path)}: {reason}")
         return {}, set(), set()
     return by_line, scientific_lines, compat_lines
 
@@ -571,6 +586,11 @@ def apply_source_unicode_findings(
                     continue
                 suffix = PurePosixPath(rel_path).suffix.lower()
                 text = _decode_source(raw, suffix)
+                if text is None:
+                    own_exclusions.append(
+                        f"{neutralize(rel_path)}: unsupported source encoding declaration; not read"
+                    )
+                    continue
                 if text.isascii() and not (suffix in SCRIPT_SUFFIXES and "\\u" in text):
                     continue
                 text = text.replace("\r\n", "\n").replace("\r", "\n")
