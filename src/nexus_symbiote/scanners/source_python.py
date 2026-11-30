@@ -1048,12 +1048,22 @@ class PythonReader:
         name = _constant(options.get(fields[0]))
         return (name, options.get("default")) if isinstance(name, str) else None
 
-    def _strings(self, module: Module, node: ast.AST, depth: int) -> _Spelling:
+    def _strings(
+        self, module: Module, node: ast.AST, depth: int, converted: bool = False
+    ) -> _Spelling:
         """The texts ``node`` can stand for through names and conditionals, and whether
-        that is all it can hold."""
+        that is all it can hold; ``converted`` when ``str()`` or an f-string makes it text."""
         unique: dict[_Text, None] = {}
         whole = True
         for value in self._follow(module, node, depth):
+            if (
+                converted
+                and _constant(value.node) is not None
+                and not isinstance(_constant(value.node), str)
+            ):
+                # ``str(4)`` and ``f"{4}"`` are text, but none the reader read.
+                whole = False
+                continue
             texts, complete = self._spell(value, depth)
             whole = whole and complete
             for item in texts:
@@ -1125,7 +1135,7 @@ class PythonReader:
                         return (), False
                     part = part.value
                 parts.append(part)
-            return self._join(module, parts, depth)
+            return self._join(module, parts, depth, converted=True)
         if isinstance(node, (ast.BinOp, ast.AugAssign)) and isinstance(node.op, ast.Add):
             if isinstance(node, ast.BinOp):
                 return self._join(module, [node.left, node.right], depth)
@@ -1134,13 +1144,15 @@ class PythonReader:
             return self._call_text(module, node, depth)
         return (), False
 
-    def _join(self, module: Module, parts: list[ast.AST], depth: int) -> _Spelling:
+    def _join(
+        self, module: Module, parts: list[ast.AST], depth: int, converted: bool = False
+    ) -> _Spelling:
         """The texts ``parts`` join to. They are bounded, and each joining is charged: a
         name joined to itself would otherwise double at every binding it passes."""
         built: list[_Text] = [("", frozenset())]
         whole = True
         for part in parts:
-            options, complete = self._strings(module, part, depth + 1)
+            options, complete = self._strings(module, part, depth + 1, converted)
             whole = whole and complete
             self._steps -= len(built) * len(options)
             joined = [
@@ -1179,7 +1191,7 @@ class PythonReader:
             and not node.keywords
             and self._plain(module, function)
         ):
-            texts, complete = self._strings(module, node.args[0], depth + 1)
+            texts, complete = self._strings(module, node.args[0], depth + 1, converted=True)
             # ``str(4)`` and ``str(None)`` are text, but no text the reader read.
             return (texts, complete) if texts else ((), False)
         return (), False

@@ -5433,3 +5433,22 @@ def test_a_routed_hosted_model_is_never_excused_by_a_directory_of_weights(
     assert routed == [expected]
     assert code == 1
     assert errors == ["minimum observed assurance not attained (1 declared component)"]
+
+
+@pytest.mark.parametrize(
+    ("argument", "found"),
+    [
+        pytest.param("str('m1' if cond else 4)", {"m1"}, id="str-of-a-branch-that-is-no-text"),
+        pytest.param(
+            "f\"{'m1' if cond else 4}\"", {"m1"}, id="f-string-of-a-branch-that-is-no-text"
+        ),
+        pytest.param("f'org/{None}'", set(), id="f-string-of-none"),
+    ],
+)
+def test_text_made_of_what_is_no_text_is_not_read(tmp_path: Path, argument: str, found: set[str]):
+    # ``str()`` and an f-string make text of a number or None, which the SDK then reads as a
+    # model; given bare, as ``model=4``, it is no model at all.
+    source = OPENAI_IMPORT + f"OpenAI().chat.completions.create(model={argument}, messages=[])\n"
+    result = scan(tmp_path, {"app.py": source})
+    assert set(models(result)) == found
+    assert list(result.surfaces_excluded) == [unread("app.py", 3)]
