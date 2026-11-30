@@ -615,10 +615,8 @@ def _names_network_sink(spelled: str) -> bool:
 
 
 def _credential_path(token: str, *, spelled: bool = False) -> re.Match[str] | None:
-    found = _CRED_PATH_RE.search(token if spelled else _shell_spell(token))
-    if found is None or found.group().lower().endswith(".pub"):
-        return None
-    return found
+    found = _CRED_PATH_RE.finditer(token if spelled else _shell_spell(token))
+    return next((match for match in found if not match.group().lower().endswith(".pub")), None)
 
 
 def _matching_quote(text: str, open_at: int, end: int) -> int | None:
@@ -972,8 +970,6 @@ def _table_pipe_path_ok(stage: _Stage, path_index: int) -> bool:
     if stage[path_index][1].startswith("<"):
         return path_index == 0 or first_word in (_SHELL_READERS | _COMMAND_PREFIXES)
     if path_index == 0:
-        return False
-    if first_spelled != "<" and first_word not in (_SHELL_READERS | _COMMAND_PREFIXES):
         return False
     return any(
         stage[idx][1] == "<" or _command_word(stage[idx][1]) in _SHELL_READERS
@@ -1531,10 +1527,12 @@ def _shell_region_specs(text: str) -> Iterator[tuple[int, int, bool]]:
                         if regular < previous:
                             yield regular, previous, False
                         yield from ((s, e, False) for s, e in header)
+                        yield previous_content, previous_end, True
                         in_table = True
                         table_paragraph = paragraph
                         regular = end + 1
-            header_candidate = has_pipe and eligible
+            continues = text[previous_content:previous_end].rstrip(" \t").endswith(("\\", "|"))
+            header_candidate = has_pipe and eligible and not continues
         previous, previous_content, previous_end, previous_paragraph = (
             start,
             content,
@@ -1571,23 +1569,24 @@ def _advance_dollar_state(
     has_verb: bool,
     has_sink: bool,
 ) -> tuple[int | None, int, bool, bool]:
-    index = start
+    index, opened_at = start, None
     while index < cutoff:
         if text.startswith("$(", index):
             if depth == 0:
-                opener = index
-                has_verb = _window_has_verb(text, start, index)
-                has_sink = _window_has_sink(text, start, index)
+                opener = opened_at = index
             depth += 1
             index += 2
             continue
         if text[index] == ")" and depth > 0:
             depth -= 1
             if depth == 0:
-                opener = None
-                has_verb = False
-                has_sink = False
+                opener = opened_at = None
+                has_verb = has_sink = False
         index += 1
+    if opened_at is not None:
+        # Only the last substitution still open here keeps its flags: read them once.
+        has_verb = _window_has_verb(text, start, opened_at)
+        has_sink = _window_has_sink(text, start, opened_at)
     if depth > 0 and opener is not None:
         span_lo = max(start, opener)
         if not has_verb:
