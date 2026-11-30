@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import re
+import string
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import IO, Any, Literal
@@ -25,6 +26,7 @@ from nexus_symbiote.core.hashing import json_nesting_exceeds, parse_json_strict
 from nexus_symbiote.crosswalk import references as crosswalk_references
 from nexus_symbiote.evidence_profile import build_evidence_profile
 from nexus_symbiote.graph import blast_radius as compute_blast_radius
+from nexus_symbiote.graph import validate_graph
 from nexus_symbiote.minimum_elements import assess as assess_minimum_elements
 from nexus_symbiote.risk_classes import classify
 from nexus_symbiote.trifecta import TrifectaReport, analyze_trifecta
@@ -64,7 +66,14 @@ _SEVERITY_ORDER: dict[str, int] = {
     "info": 0,
 }
 _CONTENT_LENGTH_RE = re.compile(r"^content-length:\s*(\d+)$", re.IGNORECASE | re.ASCII)
-_TRAILING_TOKEN_RUN = re.compile(r"[A-Za-z0-9_.+/=-]+$")
+_REDACTION_HORIZON = 8192 + 512
+_TOKEN_CHARS = string.ascii_letters + string.digits + "_.+/=-"
+_DECLARED_LIST_KEYS = (
+    "declared_principals",
+    "declared_workload_identities",
+    "declared_egress_domains",
+    "declared_delegations",
+)
 _TRUST_TIER_PRIORITY: dict[str, int] = {
     "untrusted-public": 0,
     "unknown": 1,
@@ -203,19 +212,17 @@ def _clean_text(value: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
     raw = str(value)
     # Redact past max_chars before slicing so secrets straddling the boundary are masked.
     if len(raw) > max_chars:
-        probe = raw[: max_chars + 512]
-        # Drop any partial token straddling the probe cutoff before redacting so prior
-        # redactions cannot shrink cleaned below max_chars and expose an unredacted prefix.
+        probe = raw[: max_chars + _REDACTION_HORIZON]
+        # Drop a partial token at the probe cutoff so redaction cannot shrink cleaned below max_chars.
         if len(probe) < len(raw) and not raw[len(probe)].isspace():
-            probe = _TRAILING_TOKEN_RUN.sub("", probe)
+            probe = probe[: len(probe.rstrip(_TOKEN_CHARS))]
     else:
         probe = raw
     cleaned = neutralize(redact_text(probe))
     if len(raw) > max_chars or len(cleaned) > max_chars:
         head = cleaned[:max_chars]
-        # Drop any trailing partial token fragment cut at the display boundary.
         if len(cleaned) > max_chars and not cleaned[max_chars].isspace():
-            head = _TRAILING_TOKEN_RUN.sub("", head)
+            head = head[: len(head.rstrip(_TOKEN_CHARS))]
         # Hash only the displayed redacted prefix so no hidden-window secret oracle exists.
         digest = hashlib.sha256(head.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
         return f"{head}... [truncated; redacted_sha256={digest}]"
@@ -378,12 +385,7 @@ def _normalize_advisory_row(
 def _collect_advisories(
     bom: AIBOM, report: LoadedAdvisoryReport | None
 ) -> tuple[list[_AdvisoryEntry], list[_AdvisoryEntry]]:
-    """Return ``(bound_report_advisories, untrusted_embedded_advisories)``.
-
-    Inventory-embedded ``properties['advisories']`` are never trusted for KEV or
-    EPSS fields, never counted in authoritative advisory totals, and never allowed
-    to crowd out SHA-256-bound operator report rows.
-    """
+    """Return ``(bound_report_advisories, untrusted_embedded_advisories)``; the latter lack KEV/EPSS."""
     bound: dict[tuple[str, str], _AdvisoryEntry] = {}
     if report is not None:
         for row in report.advisories:
@@ -406,7 +408,6 @@ def _collect_advisories(
         for row in embedded:
             if not isinstance(row, Mapping):
                 continue
-            # Strip KEV/EPSS from untrusted inventory-embedded entries.
             sanitized_row = {k: v for k, v in row.items() if k not in ("in_kev", "epss_score")}
             parsed = _normalize_advisory_row(
                 sanitized_row,
@@ -470,6 +471,7 @@ class OfflineMCPServer:
     ) -> None:
         self.bom = bom
         self.advisory_report = advisory_report
+        self._advisory_coverage = advisory_report.coverage if advisory_report else "not_loaded"
         self.inventory_sha256 = inventory_sha256
         self.content_digest = content_digest
         self._protocol_version: str = SUPPORTED_PROTOCOL_VERSIONS[0]
@@ -735,19 +737,22 @@ class OfflineMCPServer:
                     "advisory_count": len(self._advisories_by_ref.get(comp.bom_ref, ())),
                 }
             )
-        return _paged("components", page, len(matched_comps), offset)
+        return _paged(
+            "components",
+            page,
+            len(matched_comps),
+            offset,
+            advisory_coverage=self._advisory_coverage,
+        )
 
     def _tool_get_findings(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        sev_filter, cat_filter, ref_filter = (
-            args.get("severity"),
-            args.get("category"),
-            args.get("component_ref"),
-        )
+        sev_filter, cat_filter = args.get("severity"), args.get("category")
+        ref_filter = args.get("component_ref")
         offset, limit = args.get("offset", 0), args.get("limit", DEFAULT_LIST_LIMIT)
         resolved_ref = (
             self._resolve_component_ref(ref_filter) if isinstance(ref_filter, str) else None
         )
-        raw_items: list[tuple[int, str, str, str, Any, Any]] = []
+        raw_items: list[tuple[tuple[int, str, str, str], Any, Any]] = []
         for comp in self._components_sorted:
             if resolved_ref is not None and comp.bom_ref != resolved_ref:
                 continue
@@ -756,17 +761,9 @@ class OfflineMCPServer:
                     continue
                 if isinstance(cat_filter, str) and risk.category != cat_filter:
                     continue
-                raw_items.append(
-                    (
-                        -_severity_rank(risk.severity.value),
-                        comp.bom_ref,
-                        risk.category,
-                        str(risk.detail)[:256],
-                        comp,
-                        risk,
-                    )
-                )
-        raw_items.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
+                sort_key = (-_severity_rank(risk.severity.value), comp.bom_ref, risk.category)
+                raw_items.append(((*sort_key, str(risk.detail)[:256]), comp, risk))
+        raw_items.sort(key=lambda row: row[0])
         page = [
             {
                 "ref_handle": self._ref_to_handle[comp.bom_ref],
@@ -783,7 +780,7 @@ class OfflineMCPServer:
                     for r in crosswalk_references(risk.category, RiskSeverity(risk.severity.value))
                 ],
             }
-            for _, _, _, _, comp, risk in raw_items[offset : offset + limit]
+            for _, comp, risk in raw_items[offset : offset + limit]
         ]
         return _paged("findings", page, len(raw_items), offset)
 
@@ -822,14 +819,20 @@ class OfflineMCPServer:
         component_ref = self._resolve_component_ref(args["component_ref"])
         offset = args.get("offset", 0)
         limit = args.get("limit", DEFAULT_LIST_LIMIT)
-        raw = compute_blast_radius(self.bom, component_ref)
+        try:
+            raw = compute_blast_radius(self.bom, component_ref)
+        except ValueError:
+            raise ValueError(
+                f"The inventory graph is invalid ({len(validate_graph(self.bom))} issues); "
+                "run `nexus-symbiote validate` on it. Details are withheld from this reply."
+            ) from None
         ref_list_keys = (
             "affected_agents",
             "reachable_components",
             "dependent_components",
             "mcp_gateways",
         )
-        paged_keys = (*ref_list_keys, "declared_principals")
+        paged_keys = (*ref_list_keys, *_DECLARED_LIST_KEYS)
         reachable_set = {component_ref, *raw.get("reachable_components", [])}
         adv_entries = [e for e in self._advisories if e.component_ref in reachable_set]
         self_adv_entries = [
@@ -868,6 +871,7 @@ class OfflineMCPServer:
         adv_page = [self._advisory_dict(e) for e in adv_entries[offset : offset + limit]]
         cleaned["ref_handle"] = self._ref_to_handle[component_ref]
         cleaned["offset"], cleaned["limit"] = offset, limit
+        cleaned["advisory_coverage"] = self._advisory_coverage
         cleaned["reachable_advisories"] = adv_page
         cleaned["reachable_advisories_total"] = len(adv_entries)
         cleaned["truncated"] = truncated or (offset + len(adv_page) < len(adv_entries))
@@ -978,14 +982,11 @@ class OfflineMCPServer:
     def _tool_evidence_profile(self, args: Mapping[str, Any]) -> dict[str, Any]:
         ref_filter = args.get("component_ref")
         offset, limit = args.get("offset", 0), args.get("limit", DEFAULT_LIST_LIMIT)
+        resolved = self._resolve_component_ref(ref_filter) if isinstance(ref_filter, str) else None
         matched = (
-            [
-                c
-                for c in self._components_sorted
-                if c.bom_ref == self._resolve_component_ref(ref_filter)
-            ]
-            if isinstance(ref_filter, str)
-            else self._components_sorted
+            self._components_sorted
+            if resolved is None
+            else [c for c in self._components_sorted if c.bom_ref == resolved]
         )
         page_comps = matched[offset : offset + limit]
         profile = build_evidence_profile(AIBOM(components=page_comps))
@@ -1076,7 +1077,7 @@ _LIST_PAYLOAD_KEYS = (
     "self_reported_advisories",
     "shadowed_refs",
     "dependent_components",
-    "declared_principals",
+    *_DECLARED_LIST_KEYS,
     "mcp_gateways",
     "reachable_components",
     "affected_agents",
@@ -1101,6 +1102,11 @@ def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any
 
     if _size(payload) <= max_bytes:
         return payload
+    overflow = {
+        "error": f"Reply exceeded {max_bytes} byte limit; retry with a smaller limit.",
+        "reply_truncated": True,
+        "truncated": True,
+    }
     trimmed = dict(payload)
     trimmed["reply_truncated"] = True
     trimmed["truncated"] = True
@@ -1122,11 +1128,7 @@ def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any
         if _size(trimmed) <= max_bytes:
             break
     else:
-        return {
-            "error": f"Reply exceeded {max_bytes} byte limit; retry with a smaller limit.",
-            "reply_truncated": True,
-            "truncated": True,
-        }
+        return overflow
 
     # Refill emptied lists in reverse eviction order (highest priority first).
     for key, items in reversed(emptied):
@@ -1143,11 +1145,7 @@ def _cap_reply_payload(payload: dict[str, Any], max_bytes: int) -> dict[str, Any
     if any(k in _MUST_SHOW_KEYS and not trimmed[k] for k, _ in emptied) or not any(
         isinstance(trimmed.get(k), list) and trimmed[k] for k in _LIST_PAYLOAD_KEYS
     ):
-        return {
-            "error": f"Reply exceeded {max_bytes} byte limit; retry with a smaller limit.",
-            "reply_truncated": True,
-            "truncated": True,
-        }
+        return overflow
     return trimmed
 
 
@@ -1165,13 +1163,17 @@ def _read_exact(stream: IO[bytes], count: int) -> bytes:
     return b"".join(chunks)
 
 
+def _header_error(code: int, message: str) -> FrameError:
+    return FrameError(code, message, fatal=True, framing="content-length")
+
+
 def _read_content_length_frame(first_line: bytes, client_in: IO[bytes]) -> bytes:
     header_bytes = len(first_line)
     header_lines = 1
     content_length: int | None = None
-    lines = [first_line]
+    line = first_line
     while True:
-        stripped = lines[-1].rstrip(b"\r\n")
+        stripped = line.rstrip(b"\r\n")
         # Treat blank or whitespace-only header lines as the end-of-headers terminator;
         # non-Content-Length ASCII headers (such as Content-Type) are accepted and ignored.
         if not stripped.strip():
@@ -1179,47 +1181,27 @@ def _read_content_length_frame(first_line: bytes, client_in: IO[bytes]) -> bytes
         try:
             text = stripped.decode("ascii")
         except UnicodeDecodeError as exc:
-            raise FrameError(
-                -32700,
-                "Invalid non-ASCII header in MCP frame",
-                fatal=True,
-                framing="content-length",
-            ) from exc
+            raise _header_error(-32700, "Invalid non-ASCII header in MCP frame") from exc
         match = _CONTENT_LENGTH_RE.fullmatch(text.strip())
         if match is not None:
             if content_length is not None:
-                raise FrameError(
-                    -32700, "Duplicate Content-Length header", fatal=True, framing="content-length"
-                )
+                raise _header_error(-32700, "Duplicate Content-Length header")
             digits = match.group(1).lstrip("0")
             maximum = str(MAX_FRAME_BYTES)
             if not digits or (len(digits), digits) > (len(maximum), maximum):
-                raise FrameError(
-                    -32600,
-                    f"Content-Length outside allowed range (1..{MAX_FRAME_BYTES})",
-                    fatal=True,
-                    framing="content-length",
+                raise _header_error(
+                    -32600, f"Content-Length outside allowed range (1..{MAX_FRAME_BYTES})"
                 )
             content_length = int(digits)
         header_lines += 1
         if header_lines > MAX_HEADER_LINES:
-            raise FrameError(
-                -32700,
-                "Too many headers before JSON-RPC body",
-                fatal=True,
-                framing="content-length",
-            )
-        nxt = client_in.readline(MAX_HEADER_BYTES + 1)
-        header_bytes += len(nxt)
-        if not nxt or header_bytes > MAX_HEADER_BYTES:
-            raise FrameError(
-                -32700, "Malformed or oversized header block", fatal=True, framing="content-length"
-            )
-        lines.append(nxt)
+            raise _header_error(-32700, "Too many headers before JSON-RPC body")
+        line = client_in.readline(MAX_HEADER_BYTES + 1)
+        header_bytes += len(line)
+        if not line or header_bytes > MAX_HEADER_BYTES:
+            raise _header_error(-32700, "Malformed or oversized header block")
     if content_length is None:
-        raise FrameError(
-            -32700, "Missing Content-Length header", fatal=True, framing="content-length"
-        )
+        raise _header_error(-32700, "Missing Content-Length header")
     return _read_exact(client_in, content_length)
 
 
@@ -1237,12 +1219,7 @@ def _next_frame(client_in: IO[bytes]) -> tuple[bytes, Literal["ndjson", "content
         lower = line.lstrip().lower()
         if lower.startswith((b"content-length:", b"content-type:")):
             if len(line) > MAX_HEADER_BYTES:
-                raise FrameError(
-                    -32700,
-                    "Header line exceeds byte limit",
-                    fatal=True,
-                    framing="content-length",
-                )
+                raise _header_error(-32700, "Header line exceeds byte limit")
             body = _read_content_length_frame(line, client_in)
             return body, "content-length"
         if len(line) > MAX_FRAME_BYTES:
@@ -1262,6 +1239,18 @@ def _write_reply(
     else:
         client_out.write(payload + b"\n")
     client_out.flush()
+
+
+def _recover_request_id(raw_frame: bytes) -> int | str | None:
+    """A usable id from a frame that parses as plain JSON but not as strict I-JSON."""
+    try:
+        rid = json.loads(raw_frame.decode("utf-8")).get("id")
+    except (ValueError, RecursionError, UnicodeError, AttributeError):
+        return None
+    ok = (type(rid) is int and abs(rid) < 2**53) or (
+        isinstance(rid, str) and len(rid) <= MAX_REQUEST_ID_CHARS and _clean_text(rid) == rid
+    )
+    return rid if ok else None
 
 
 def run_mcp_server_streams(
@@ -1312,7 +1301,12 @@ def run_mcp_server_streams(
                 else:
                     reply = server.handle_message(parsed)
         except (ValueError, RecursionError, UnicodeError):
-            reply = OfflineMCPServer._error(None, -32700, "Parse error")
+            rid = _recover_request_id(raw_frame)
+            reply = (
+                OfflineMCPServer._error(None, -32700, "Parse error")
+                if rid is None
+                else OfflineMCPServer._error(rid, -32602, "Request values are not valid I-JSON")
+            )
         if reply is not None:
             _write_reply(client_out, reply, framing)
     return 0
