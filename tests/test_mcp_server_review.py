@@ -252,3 +252,76 @@ def test_wire_cap_fallback_without_structured_content() -> None:
     assert "structuredContent" not in reply["result"]
     wire = json.dumps(reply, separators=(",", ":"), sort_keys=True).encode("ascii")
     assert len(wire) <= MAX_REPLY_BYTES
+
+
+def test_clean_text_masks_long_quoted_cookie_and_shrinking_prefix_secret() -> None:
+    from nexus_symbiote.core.enums import RiskSeverity
+    from nexus_symbiote.core.models import RiskAssessment
+
+    cookie_raw = 'Cookie: session="FIRST_WORD LEAKED_COOKIE_SECRET ' + "x " * 5500 + '"'
+    assert "LEAKED_COOKIE_SECRET" not in _clean_text(cookie_raw)
+    assert "Cookie: session=***" in _clean_text(cookie_raw)
+
+    secret_words = " ".join(f"LEAKED_SECRET_{i:03d}" for i in range(60))
+    shrinking_raw = "password=" + "A" * 9700 + f' secret="{secret_words}"'
+    cleaned = _clean_text(shrinking_raw)
+    assert "LEAKED_SECRET_000" not in cleaned
+    assert "LEAKED_SECRET_001" not in cleaned
+    assert "secret=***" in cleaned
+
+    bom = AIBOM(
+        components=[
+            ToolComponent(
+                bom_ref="tool:cookie",
+                name="cookie",
+                risks=[
+                    RiskAssessment(
+                        severity=RiskSeverity.HIGH,
+                        category="long_cookie",
+                        detail=cookie_raw,
+                        recommendation=shrinking_raw,
+                    )
+                ],
+            )
+        ]
+    )
+    text = json.dumps(_call(OfflineMCPServer(bom), "get_findings", {}))
+    assert "LEAKED_COOKIE_SECRET" not in text
+    assert "LEAKED_SECRET_000" not in text
+
+
+def test_request_id_recovery_rejects_lone_surrogates_and_duplicate_top_level_ids() -> None:
+    from nexus_symbiote.core.hashing import parse_json_strict
+
+    for raw in (
+        '{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}',
+        '{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}',
+        '{"jsonrpc":"2.0","id":true,"x":NaN}',
+    ):
+        out = io.BytesIO()
+        run_mcp_server_streams(
+            OfflineMCPServer(AIBOM()), client_in=io.BytesIO(raw.encode() + b"\n"), client_out=out
+        )
+        reply = parse_json_strict(out.getvalue())
+        assert (reply["id"], reply["error"]["code"]) == (None, -32700)
+
+    # Nested duplicate "id" does not mask a unique top-level "id", and valid surrogate pairs work.
+    nested = _frame('{"jsonrpc":"2.0","id":7,"method":"ping","params":{"id":1,"id":2}}')
+    assert (nested["id"], nested["error"]["code"]) == (7, -32602)
+
+    out_pair = io.BytesIO()
+    run_mcp_server_streams(
+        OfflineMCPServer(AIBOM()),
+        client_in=io.BytesIO(b'{"jsonrpc":"2.0","id":"\\ud83d\\ude00","method":"ping","x":NaN}\n'),
+        client_out=out_pair,
+    )
+    pair_reply = parse_json_strict(out_pair.getvalue())
+    assert (pair_reply["id"], pair_reply["error"]["code"]) == ("\U0001f600", -32602)
+
+    # Direct handle_message rejects lone surrogates and out-of-range I-JSON integers too.
+    server = OfflineMCPServer(AIBOM())
+    for bad_id in ("\ud800", 2**53, -(2**53)):
+        err = server.handle_message({"jsonrpc": "2.0", "id": bad_id, "method": "ping"})
+        assert err is not None
+        assert (err["id"], err["error"]["code"]) == (None, -32600)
+        assert parse_json_strict(json.dumps(err)) == err

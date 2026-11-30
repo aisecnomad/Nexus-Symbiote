@@ -66,7 +66,6 @@ _SEVERITY_ORDER: dict[str, int] = {
     "info": 0,
 }
 _CONTENT_LENGTH_RE = re.compile(r"^content-length:\s*(\d+)$", re.IGNORECASE | re.ASCII)
-_REDACTION_HORIZON = 8192 + 512
 _TOKEN_CHARS = string.ascii_letters + string.digits + "_.+/=-"
 _DECLARED_LIST_KEYS = (
     "declared_principals",
@@ -210,15 +209,8 @@ class FrameError(ValueError):
 
 def _clean_text(value: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
     raw = str(value)
-    # Redact past max_chars before slicing so secrets straddling the boundary are masked.
-    if len(raw) > max_chars:
-        probe = raw[: max_chars + _REDACTION_HORIZON]
-        # Drop a partial token at the probe cutoff so redaction cannot shrink cleaned below max_chars.
-        if len(probe) < len(raw) and not raw[len(probe)].isspace():
-            probe = probe[: len(probe.rstrip(_TOKEN_CHARS))]
-    else:
-        probe = raw
-    cleaned = neutralize(redact_text(probe))
+    # Redact the full string before slicing so long quoted secrets or shrinking prefixes never leak.
+    cleaned = neutralize(redact_text(raw))
     if len(raw) > max_chars or len(cleaned) > max_chars:
         head = cleaned[:max_chars]
         if len(cleaned) > max_chars and not cleaned[max_chars].isspace():
@@ -227,6 +219,15 @@ def _clean_text(value: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
         digest = hashlib.sha256(head.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
         return f"{head}... [truncated; redacted_sha256={digest}]"
     return cleaned
+
+
+def _is_valid_request_id(rid: Any) -> bool:
+    return (type(rid) is int and abs(rid) < 2**53) or (
+        isinstance(rid, str)
+        and len(rid) <= MAX_REQUEST_ID_CHARS
+        and not any(0xD800 <= ord(ch) <= 0xDFFF for ch in rid)
+        and _clean_text(rid) == rid
+    )
 
 
 def _put_clean_key(out: dict[str, Any], raw_key: object, val: Any) -> None:
@@ -564,14 +565,7 @@ class OfflineMCPServer:
             return None
 
         req_id = message["id"]
-        if not (
-            type(req_id) is int
-            or (
-                isinstance(req_id, str)
-                and len(req_id) <= MAX_REQUEST_ID_CHARS
-                and _clean_text(req_id) == req_id
-            )
-        ):
+        if not _is_valid_request_id(req_id):
             return self._error(None, -32600, "Invalid JSON-RPC request id")
 
         params = message.get("params")
@@ -1243,14 +1237,21 @@ def _write_reply(
 
 def _recover_request_id(raw_frame: bytes) -> int | str | None:
     """A usable id from a frame that parses as plain JSON but not as strict I-JSON."""
+    top_pairs: list[tuple[str, Any]] = []
+
+    def _capture(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal top_pairs
+        top_pairs = pairs
+        return dict(pairs)
+
     try:
-        rid = json.loads(raw_frame.decode("utf-8")).get("id")
-    except (ValueError, RecursionError, UnicodeError, AttributeError):
+        parsed = json.loads(raw_frame.decode("utf-8"), object_pairs_hook=_capture)
+    except (ValueError, RecursionError, UnicodeError):
         return None
-    ok = (type(rid) is int and abs(rid) < 2**53) or (
-        isinstance(rid, str) and len(rid) <= MAX_REQUEST_ID_CHARS and _clean_text(rid) == rid
-    )
-    return rid if ok else None
+    if not isinstance(parsed, dict):
+        return None
+    ids = [val for key, val in top_pairs if key == "id"]
+    return ids[0] if len(ids) == 1 and _is_valid_request_id(ids[0]) else None
 
 
 def run_mcp_server_streams(

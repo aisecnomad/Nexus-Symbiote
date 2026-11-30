@@ -877,7 +877,7 @@ def test_stream_framers_bounds_and_offline_isolation(monkeypatch):
     assert [r.get("result", r.get("error", {}).get("code")) for r in replies] == [
         {},
         -32600,
-        -32602,
+        -32700,
         -32600,
     ]
 
@@ -1650,28 +1650,29 @@ def test_clean_text_oversized_neutralizes_highest_sev_worst_key_collision_and_st
 
 
 def test_clean_text_probe_partial_run_drop_and_secret_independent_marker():
-    from nexus_symbiote.mcp_server import _REDACTION_HORIZON, MAX_FIELD_CHARS, _clean_text
+    from nexus_symbiote.mcp_server import MAX_FIELD_CHARS, _clean_text
 
-    # 1. Early secret shrinks cleaned below MAX_FIELD_CHARS; a secret straddling the probe edge
+    horizon = 8192 + 512
+    # 1. Early secret shrinks cleaned below MAX_FIELD_CHARS; a secret straddling the old probe edge
     # MUST NOT leak its 39-char prefix!
     tok_ghp = "ghp_Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78"
     prefix = "token=" + ("A" * 700) + " "
-    pad_len = (MAX_FIELD_CHARS + _REDACTION_HORIZON) - len(prefix) - (len(tok_ghp) - 1)
+    pad_len = (MAX_FIELD_CHARS + horizon) - len(prefix) - (len(tok_ghp) - 1)
     shrunk_raw = prefix + ("b" * pad_len) + tok_ghp
     cleaned = _clean_text(shrunk_raw)
     assert "token=***" in cleaned
     assert "ghp" not in cleaned
     assert "[truncated; redacted_sha256=" in cleaned
 
-    # Also test a short (<8 char) partial prefix straddling raw offset 2560.
-    short_pad = (MAX_FIELD_CHARS + _REDACTION_HORIZON) - len(prefix) - 4
+    # Also test a short (<8 char) partial prefix straddling raw offset 10752.
+    short_pad = (MAX_FIELD_CHARS + horizon) - len(prefix) - 4
     short_straddle = prefix + ("b" * short_pad) + "ghp_" + ("Z" * 36)
     assert "ghp" not in _clean_text(short_straddle)
 
-    # When raw[probe_len] is whitespace, the clean token just before offset 2560 stays intact.
-    clean_end = prefix + ("b " * ((MAX_FIELD_CHARS + _REDACTION_HORIZON - len(prefix)) // 2))
-    if len(clean_end) < MAX_FIELD_CHARS + _REDACTION_HORIZON:
-        clean_end += " " * (MAX_FIELD_CHARS + _REDACTION_HORIZON - len(clean_end))
+    # When raw[probe_len] is whitespace, the clean token just before offset 10752 stays intact.
+    clean_end = prefix + ("b " * ((MAX_FIELD_CHARS + horizon - len(prefix)) // 2))
+    if len(clean_end) < MAX_FIELD_CHARS + horizon:
+        clean_end += " " * (MAX_FIELD_CHARS + horizon - len(clean_end))
     clean_end += " keep_tail"
     assert "token=***" in _clean_text(clean_end)
 
