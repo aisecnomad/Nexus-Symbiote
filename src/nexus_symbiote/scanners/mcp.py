@@ -32,7 +32,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date
-from itertools import chain, pairwise
+from itertools import chain, islice, pairwise
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
@@ -117,6 +117,7 @@ from nexus_symbiote.utils.secrets import (
     redact_descriptor,
     redact_text,
     scheme_credentials,
+    scheme_parts,
     secret_like,
     secret_values,
 )
@@ -173,7 +174,7 @@ MCP_DIALECTS = (
     McpDialect(".amazonq/mcp.json", "json", _SERVER_MAPS),
     McpDialect(".windsurf/mcp.json", "json", _SERVER_MAPS),
     McpDialect(".cline/mcp.json", "json", _SERVER_MAPS),
-    McpDialect(".codex/config.toml", "toml", ("mcp_servers",)),
+    McpDialect(".codex/config.toml", "toml", ("mcp_servers",), shape="codex"),
     McpDialect(".zed/settings.json", "jsonc", ("context_servers",), shape="zed", host="zed"),
     # opencode reads comments and trailing commas in both names.
     McpDialect("opencode.json", "jsonc", ("mcp",), shape="opencode"),
@@ -589,7 +590,11 @@ _EXTENSION_SETTINGS = "settings (zed extension)"
 # opencode's ``"oauth": false``, which turns off OAuth detection for a remote server.
 _OAUTH_DISABLED = "oauth (disabled)"
 # Fields a client's own shape is read into, uninterpreted in any other client's file.
-_SHAPE_FIELDS = {_EXTENSION_SETTINGS: "zed", _OAUTH_DISABLED: "opencode"}
+_SHAPE_FIELDS = {
+    _EXTENSION_SETTINGS: "zed",
+    _OAUTH_DISABLED: "opencode",
+    "environment_id": "codex",
+}
 _DECLARED_FIELDS = {_EXTENSION_SETTINGS: "settings", _OAUTH_DISABLED: "oauth"}
 
 
@@ -2468,13 +2473,47 @@ def _has_path_or_query(url: object) -> bool:
 
 _STRING_FIELDS = _names(
     "command url endpoint serverUrl httpUrl type transport transportType cwd envFile "
-    "description name version bearer_token_env_var"
+    "description name version bearer_token_env_var environment_id"
 )
 _LIST_FIELDS = _names(
     "args alwaysAllow autoApprove includeTools excludeTools enabled_tools disabled_tools "
     "disabledTools env_vars watchPaths"
 )
 _MAP_FIELDS = frozenset({"env", "headers", "http_headers", "env_http_headers"})
+_CODEX_FORWARDING_FIELDS = frozenset({"env_vars", "env_http_headers", "bearer_token_env_var"})
+# Codex picks stdio for a `command`, else HTTP for a `url`, and reads no `type`; it refuses
+# either beside a field of the other transport.
+_CODEX_STDIO_REFUSED = _names(
+    "url bearer_token_env_var bearer_token http_headers_helper http_headers env_http_headers "
+    "oauth oauth_resource auth"
+)
+_CODEX_HTTP_REFUSED = _names("args env env_vars cwd bearer_token")
+_CODEX_NAME_DECLARING_FIELDS = frozenset(
+    {
+        "env_key",
+        "env_key_instructions",
+        "bearer_token_env_var",
+        "experimental_bearer_token_env_var",
+    }
+)
+_CODEX_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+# Per-segment single-case ASCII check (allows TF_TOKEN_app_terraform_io while rejecting mixed-case tokens).
+_CODEX_ENV_SEG_SINGLE_CASE = re.compile(r"[A-Z0-9]+|[a-z0-9]+")
+_CODEX_ENV_SEG_DIGITS = 16
+# http::HeaderName::from_bytes accepts ASCII field-name tokens up to 65,535 bytes.
+_CODEX_HTTP_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~A-Za-z0-9-]{1,65535}")
+# Codex's NON_INHERITABLE_ENV_VARS, pinned in docs/collectors.md.
+_CODEX_STDIO_BLOCKED_ENV = _names(
+    "CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN NODE_REPL_AUTH_TOKEN CODEX_GUARDIAN_DECISIONS_API_KEY "
+    "OPENAI_FEDERATION_RULE_ID OPENAI_IDENTITY_TOKEN_FILE OPENAI_IDENTITY_TOKEN_SOURCE "
+    "OPENAI_SPIFFE_AUDIENCE OPENAI_SPIFFE_ID OPENAI_WORKLOAD_IDENTITY_CONTEXT"
+)
+# CUSTOM_CA_ENV_KEYS with case variants collapsed, for local stdio override matching.
+_CODEX_LOCAL_CA_ENV = _names(
+    "CODEX_CA_CERTIFICATE SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE "
+    "NODE_EXTRA_CA_CERTS GIT_SSL_CAINFO CARGO_HTTP_CAINFO PIP_CERT "
+    "BUNDLE_SSL_CA_CERT NPM_CONFIG_CAFILE"
+)
 _BOOL_FIELDS = frozenset({"disabled", "trust", "enabled", _OAUTH_DISABLED})
 _NUMBER_FIELDS = _names("timeout startup_timeout_sec startup_timeout_ms tool_timeout_sec")
 _OBJECT_FIELDS = frozenset({"oauth", "auth", "dev", _EXTENSION_SETTINGS})
@@ -2825,11 +2864,167 @@ def _exported_environment(env: dict[str, Any], names: _Names | None = None) -> d
     return shown
 
 
+def _codex_env_entry(entry: Any) -> bool:
+    """The two forms of Codex's stdio env_vars declaration."""
+    return isinstance(entry, str) or (
+        isinstance(entry, dict)
+        and entry.keys() <= {"name", "source"}
+        and isinstance(entry.get("name"), str)
+        and entry.get("source", "local") in ("local", "remote")
+    )
+
+
+def _codex_stdio_blocks(name: str) -> bool:
+    return name.isascii() and name.upper() in _CODEX_STDIO_BLOCKED_ENV
+
+
+def _codex_stdio_override_key(name: str, remote_host: bool) -> str:
+    if not remote_host and name.isascii() and name.upper() in _CODEX_LOCAL_CA_ENV:
+        return name.upper()
+    return name
+
+
+def _codex_env_value_shaped(name: str) -> bool:
+    """True when a name-slot string looks like a pasted token or non-identifier value."""
+    if _CODEX_ENV_NAME.fullmatch(name) is None or not _exportable_name(name):
+        return True
+    segments = [seg for seg in name.split("_") if seg]
+    if not segments:
+        return True
+    has_letter = False
+    for segment in segments:
+        letters = sum(char.isalpha() for char in segment)
+        digits = len(segment) - letters
+        if letters:
+            has_letter = True
+        if digits > _CODEX_ENV_SEG_DIGITS:
+            return True
+        if letters and digits:
+            transitions = sum(
+                a.isdigit() != b.isdigit() for a, b in zip(segment, segment[1:], strict=False)
+            )
+            if digits > 4 and (len(segment) >= 12 or (len(segment) >= 8 and transitions >= 3)):
+                return True
+            if len(segment) >= 12 and transitions >= 2:
+                return True
+    return not has_letter
+
+
+def _codex_env_exportable_clear(name: str) -> bool:
+    """True when a non-value-shaped identifier is safe to export in clear text."""
+    segments = [seg for seg in name.split("_") if seg]
+    if not all(_CODEX_ENV_SEG_SINGLE_CASE.fullmatch(seg) for seg in segments):
+        return False
+    return len(segments) >= 2 or credential_name(name)
+
+
+def _is_codex_name_field(field: str) -> bool:
+    return field in _CODEX_NAME_DECLARING_FIELDS or field.endswith(("_env_var", "_env_key"))
+
+
+def _codex_env_references(
+    config: dict[str, Any], names: _Names, protected: KnownValues
+) -> tuple[dict[str, Any], list[str], int]:
+    """Declared variable names by source, coverage gaps, and the count of value-shaped entries.
+
+    Codex refuses a server with neither a command nor a url, one with a field of the other
+    transport, and a local stdio server with a remote source. Such a server forwards
+    nothing, so its names are withheld with a gap and the value-shaped ones still counted.
+    """
+    local: set[str] = set()
+    remote: set[str] = set()
+    remote_host = config.get("environment_id", "local") != "local"
+    stdio = "command" in config
+    entries = list(config.get("env_vars", ()))
+    remote_entry = any(isinstance(e, dict) and e.get("source") == "remote" for e in entries)
+    if (
+        not (stdio or "url" in config)
+        or not (_CODEX_STDIO_REFUSED if stdio else _CODEX_HTTP_REFUSED).isdisjoint(config)
+        or (stdio and remote_entry and not remote_host)
+    ):
+        declared = [entry if isinstance(entry, str) else entry["name"] for entry in entries]
+        declared.extend(config.get("env_http_headers", {}).values())
+        if "bearer_token_env_var" in config:
+            declared.append(config["bearer_token_env_var"])
+        refused = (
+            f"declares {len(declared)} environment variable reference(s) in a server "
+            "configuration Codex refuses; withheld from export"
+        )
+        suspected = sum(1 for name in declared if _codex_env_value_shaped(name))
+        return {}, [refused] if declared else [], suspected
+    # An entry Codex does not forward still counts when a secret is pasted into it.
+    dropped = 0
+    if stdio:
+        overrides = {_codex_stdio_override_key(k, remote_host) for k in config.get("env", {})}
+        for entry in entries:
+            name = entry if isinstance(entry, str) else entry["name"]
+            remote_source = isinstance(entry, dict) and entry.get("source") == "remote"
+            override_key = _codex_stdio_override_key(name, remote_host)
+            if override_key not in overrides and not _codex_stdio_blocks(name):
+                (remote if remote_source else local).add(name)
+            else:
+                dropped += _codex_env_value_shaped(name)
+    else:
+        dropped = sum(
+            _codex_env_value_shaped(name)
+            for header, name in config.get("env_http_headers", {}).items()
+            if not _CODEX_HTTP_HEADER_NAME.fullmatch(header)
+        )
+        if remote_host:
+            # A remote connector's variables are not the local host's, but they are still
+            # checked for pasted secrets, so environment_id cannot hide credential_exposure.
+            remote_candidates: set[str] = set()
+            if "bearer_token_env_var" in config:
+                remote_candidates.add(config["bearer_token_env_var"])
+            remote_candidates.update(
+                name
+                for header, name in config.get("env_http_headers", {}).items()
+                if _CODEX_HTTP_HEADER_NAME.fullmatch(header)
+            )
+            suspected = sum(1 for name in remote_candidates if _codex_env_value_shaped(name))
+            return {}, [], suspected + dropped
+        if "bearer_token_env_var" in config:
+            local.add(config["bearer_token_env_var"])
+        local.update(
+            name
+            for header, name in config.get("env_http_headers", {}).items()
+            if _CODEX_HTTP_HEADER_NAME.fullmatch(header)
+        )
+    # Composite single-case or credential names are shown; others become [redacted-n], with a
+    # gap when value-shaped (and credential_exposure) or equal to a masked value.
+    properties: dict[str, Any] = {}
+    placeholder_n = 0
+    gap_count = 0
+    suspected_secrets = 0
+    for key, candidates in (("env_vars_referenced", local), ("remote_env_vars_referenced", remote)):
+        shown: list[str] = []
+        for name in sorted(candidates):
+            if _codex_env_value_shaped(name):
+                placeholder_n += 1
+                gap_count += 1
+                suspected_secrets += 1
+                shown.append(f"[redacted-{placeholder_n}]")
+            elif not names.shown(name, finding=True) or protected.held_by(name):
+                placeholder_n += 1
+                gap_count += 1
+                shown.append(f"[redacted-{placeholder_n}]")
+            elif not _codex_env_exportable_clear(name):
+                placeholder_n += 1
+                shown.append(f"[redacted-{placeholder_n}]")
+            else:
+                shown.append(name)
+        if shown:
+            properties[key] = sorted(shown)
+    gap_count += dropped
+    withheld = f"had {gap_count} forwarded environment variable reference(s) withheld from export"
+    return properties, [withheld] if gap_count else [], suspected_secrets + dropped
+
+
 def _field_names(config: dict[str, Any], shape: str, names: _Names | None = None) -> list[str]:
     """The fields a server declares, each read from the client's shape by the name the
     client file gives it."""
     fields = [
-        _DECLARED_FIELDS[field] if field in _SHAPE_FIELDS and _interpreted(field, shape) else field
+        _DECLARED_FIELDS.get(field, field) if _interpreted(field, shape) else field
         for field in config
     ]
     return _exported_names(fields, names)
@@ -3726,6 +3921,8 @@ def _text_credentials(text: str) -> list[str]:
 
 # Nodes of one configuration document read for the values a declared name must not hold.
 _KNOWN_VALUE_NODES = 1 << 17
+# Across all client files, bound the distinct literals checked by exact name.
+_MAX_FORWARDED_NAME_VALUES = 1 << 17
 # Maps whose values a client passes to a server or sends with its requests, and which
 # no record publishes: environments (opencode's `environment` too), headers and Codex's
 # query parameters and `shell_environment_policy.set`.
@@ -3736,16 +3933,73 @@ _HOST_SETTINGS = frozenset(
 )
 
 
-def _configured_values(document: Any) -> list[str] | None:
+class _ForwardedNameValues(KnownValues):
+    """Extend the usual name checks with exact matches for masked maps and credential options."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._exact: set[str] = set()
+
+    def add_exact(self, value: str) -> None:
+        scheme = scheme_parts(value)
+        if scheme is not None:
+            value = scheme[1]
+        if len(self._exact) <= _MAX_FORWARDED_NAME_VALUES and _CODEX_ENV_NAME.fullmatch(value):
+            self._exact.add(value)
+            if len(self._exact) > _MAX_FORWARDED_NAME_VALUES:
+                self.refuse()
+
+    def add_arguments(self, arguments: Iterable[Any]) -> None:
+        """Index separate and inline credential options in a client's argument vector."""
+        takes_value = False
+        for item in arguments:
+            if isinstance(item, str):
+                if takes_value:
+                    self.add_exact(item)
+                # Accept an auth scheme as a separate word between the flag and value.
+                takes_value = (takes_value and item.lower() in _ASSIGNMENT_SCHEMES) or (
+                    _is_credential_flag(item) and credential_name(item)
+                )
+                assigned = _assigned(item)
+                if assigned is not None:
+                    name, value, variable = assigned
+                    # Keep short flag spellings such as -k. An environment
+                    # assignment uses the variable name inside its option.
+                    if credential_name(name if variable else item.partition("=")[0]):
+                        self.add_exact(value)
+                        takes_value = value.lower() in _ASSIGNMENT_SCHEMES
+            else:
+                takes_value = False
+
+    def held_by(self, name: str) -> bool:
+        return name in self._exact or super().held_by(name)
+
+
+def _configured_values(
+    document: Any, *, forwarding_shape: str = "", forwarded: _ForwardedNameValues | None = None
+) -> list[str] | None:
     """Values of a configuration document that a server name declared in source must not hold.
 
     Beyond what a server's parsing collects: a credential-named value in any field, as
     Codex's `experimental_bearer_token` or a server's own `apiKey`, URL user
     information, `NAME=value` and `--flag value` arguments, and every value of at least
     ``MIN_SECRET_LENGTH`` characters in an environment, header or parameter map, none
-    of which the inventory shows. The whole document is read, a server map that is not
-    collected too. ``None`` past ``_KNOWN_VALUE_NODES`` nodes.
+    of which the inventory shows. For forwarding declarations, also index exact matches
+    of any length in masked maps and credential options. The whole document is read,
+    including uncollected server maps. ``None`` past ``_KNOWN_VALUE_NODES`` nodes.
     """
+    # When checking forwarded names, a declaration of the name itself is public.
+    # Keep every other occurrence eligible as a value, including in sibling servers.
+    servers = (
+        document.get("mcp_servers")
+        if forwarding_shape == "codex" and isinstance(document, dict)
+        else None
+    )
+    declarations = (
+        {id(server) for server in servers.values() if isinstance(server, dict)}
+        if isinstance(servers, dict)
+        else set()
+    )
     values: list[str] = []
     pending: list[tuple[object, Any]] = [(None, document)]
     visited = 0
@@ -3755,7 +4009,35 @@ def _configured_values(document: Any) -> list[str] | None:
             return None
         key, node = pending.pop()
         if isinstance(node, dict):
+            if id(node) in declarations:
+                node = {k: v for k, v in node.items() if k not in _CODEX_FORWARDING_FIELDS}
+            if forwarding_shape == "codex" and key not in _VALUE_MAPS:
+                # A name-declaring field (env_key, env_key_instructions, env_http_headers)
+                # is a protected value only when value-shaped; a value map's entry always is.
+                filtered: dict[str, Any] = {}
+                for k, v in node.items():
+                    if (
+                        _is_codex_name_field(k)
+                        and isinstance(v, str)
+                        and not _codex_env_value_shaped(v)
+                    ):
+                        continue
+                    if k == "env_http_headers" and isinstance(v, dict):
+                        remaining = {
+                            hk: hv
+                            for hk, hv in v.items()
+                            if not (isinstance(hv, str) and not _codex_env_value_shaped(hv))
+                        }
+                        if remaining:
+                            filtered[k] = remaining
+                        continue
+                    filtered[k] = v
+                node = filtered
             values.extend(secret_values(node))
+            if forwarded is not None:
+                for field, item in node.items():
+                    if isinstance(item, str) and (key in _VALUE_MAPS or credential_name(field)):
+                        forwarded.add_exact(item)
             if key in _VALUE_MAPS:
                 values.extend(
                     item
@@ -3765,6 +4047,11 @@ def _configured_values(document: Any) -> list[str] | None:
             pending.extend(node.items())
         elif isinstance(node, list):
             pending.extend((None, item) for item in node)
+            if forwarded is not None:
+                if key == "args":
+                    forwarded.add_arguments(node)
+                elif forwarding_shape == "opencode" and key == "command":
+                    forwarded.add_arguments(islice(node, 1, None))
             for flag, word in pairwise(node):
                 if (
                     isinstance(flag, str)
@@ -3839,6 +4126,8 @@ class MCPScanner(Scanner):
                     clients,
                     known,
                     launched,
+                    sources=sources,
+                    links=links,
                 )
             finally:
                 self._resolvers = None
@@ -3847,7 +4136,7 @@ class MCPScanner(Scanner):
                 f"{path}: {_DIRECTORY_GAP}" for path in sorted(directory_gaps)
             )
             if known is not None:
-                self._read_host_settings(files, sources, links, known)
+                self._read_host_settings(files, sources, links, known, None)
                 self._scan_code_mcp_clients(
                     result, sources, known, [*links, *skipped], walk_complete, launched
                 )
@@ -3891,6 +4180,9 @@ class MCPScanner(Scanner):
         clients: dict[str, MCPClientComponent],
         known: KnownValues | None,
         launched: list[tuple[str, str, dict[str, Any]]] | None = None,
+        *,
+        sources: list[Path],
+        links: list[Path],
     ) -> bool:
         """Read each client file in ``paths``; whether any of them was present.
 
@@ -3979,6 +4271,29 @@ class MCPScanner(Scanner):
             collected.append((dialect, data, read, file_secrets, server_hits))
         # A name may repeat a literal or credential of any client file, so every file is read first.
         names = _Names(literals)
+        protected = _ForwardedNameValues()
+        has_forwarding = any(
+            dialect.shape == "codex"
+            and any(
+                isinstance(entry, dict) and not _CODEX_FORWARDING_FIELDS.isdisjoint(entry)
+                for _, entry in read.servers
+            )
+            for dialect, _, read, _, _ in collected
+        )
+        if has_forwarding:
+            self._read_host_settings(files, sources, links, None, protected)
+        if has_forwarding:
+            for dialect, data, _, scrubber, _hits in collected:
+                protected.add(scrubber.values)
+                configured = _configured_values(
+                    data, forwarding_shape=dialect.shape, forwarded=protected
+                )
+                if configured is None:
+                    protected.refuse()
+                    break
+                protected.add(configured)
+            if result.scan_failures or files.failures_recorded:
+                protected.refuse()
         for dialect, data, read, file_secrets, server_hits in collected:
             file_names = names.scoped(file_secrets.values)
             server_refs: list[str] = []
@@ -4008,6 +4323,7 @@ class MCPScanner(Scanner):
                         file_secrets,
                         server_hits.get(id(server_config)),
                         file_names,
+                        protected_references=protected,
                         launcher_unknown=read.unknown.get(server_name),
                         root=files.root,
                     )
@@ -4351,6 +4667,8 @@ class MCPScanner(Scanner):
                 continue
             if field in _STRING_FIELDS:
                 valid = isinstance(value, str)
+            elif field == "env_vars" and shape == "codex":
+                valid = isinstance(value, list) and all(_codex_env_entry(entry) for entry in value)
             elif field in _LIST_FIELDS:
                 valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
             elif field in _MAP_FIELDS:
@@ -4377,6 +4695,8 @@ class MCPScanner(Scanner):
         """A type or size problem in a server entry; unknown fields are gaps, not failures."""
         if any(True for _ in cls._invalid_field_values(config, shape)):
             return "invalid server configuration"
+        if shape == "codex" and len(config.get("env_http_headers", ())) > MAX_HEADERS:
+            return f"MCP server header limit ({MAX_HEADERS}) exceeded"
         limits = (
             ("args", MAX_ARGUMENTS, "argument"),
             ("env", MAX_ENVIRONMENT, "environment variable"),
@@ -4423,6 +4743,7 @@ class MCPScanner(Scanner):
         credential_hits: PositionHits | None = None,
         names: _Names | None = None,
         *,
+        protected_references: KnownValues | None = None,
         launcher_unknown: str | None = None,
         root: Path | None = None,
     ) -> tuple[MCPServerComponent, list[ToolComponent]]:
@@ -4682,6 +5003,42 @@ class MCPScanner(Scanner):
         )
         binding = _keyed_binding(key, config, resolver) if key is not None else {}
 
+        # Codex strips restricted keys after applying explicit stdio environment overrides;
+        # a command selects stdio whatever the declared type.
+        effective_env = env
+        if dialect.shape == "codex" and "command" in config:
+            effective_env = {k: v for k, v in env.items() if not _codex_stdio_blocks(k)}
+        codex_ref_props: dict[str, Any] = {}
+        if dialect.shape == "codex" and protected_references is not None:
+            codex_ref_props, ref_gaps, ref_suspected = _codex_env_references(
+                config, names, protected_references
+            )
+            if ref_suspected:
+                risks.append(
+                    RiskAssessment(
+                        severity=RiskSeverity.HIGH,
+                        category="credential_exposure",
+                        detail=(
+                            f"MCP server '{name}' declares {ref_suspected} value-shaped "
+                            "string(s) where Codex expects environment variable names; "
+                            "withheld from export."
+                        ),
+                        recommendation=(
+                            "Pass environment variable names (not literal tokens or secrets) "
+                            "in bearer_token_env_var, env_vars, and env_http_headers, and "
+                            "rotate any exposed credential."
+                        ),
+                    )
+                )
+            gaps.extend(ref_gaps)
+        if dialect.shape == "codex" and config.get("environment_id", "local") != "local":
+            if "command" in config:
+                gaps.append("runs in a Codex remote environment; launch analysis is local-only")
+            else:
+                gaps.append(
+                    "runs in a Codex remote environment; remote execution and HTTP "
+                    "credential references are not analyzed"
+                )
         server_comp = MCPServerComponent(
             bom_ref=server_ref,
             name=name,
@@ -4691,7 +5048,7 @@ class MCPScanner(Scanner):
             package_url=package_url,
             command=identity.command,
             args=[REDACTED for _ in args],
-            env=_exported_environment(env, names),
+            env=_exported_environment(effective_env, names),
             endpoint_url=identity.endpoint,
             version_pinned=version_pinned,
             source_path=config_scope,
@@ -4703,6 +5060,7 @@ class MCPScanner(Scanner):
                 "endpoint_credentials_omitted": bool(endpoint_url),
                 "declared_fields": fields,
                 **launcher_properties,
+                **codex_ref_props,
                 "source_values_bound": key is not None,
                 "static_config_hash": source_config_hash,
                 "static_config_hash_profile": STATIC_CONFIG_HASH_PROFILE,
@@ -5528,7 +5886,11 @@ class MCPScanner(Scanner):
 
     @staticmethod
     def _read_host_settings(
-        files: ConfinedCollection, sources: list[Path], links: list[Path], known: KnownValues
+        files: ConfinedCollection,
+        sources: list[Path],
+        links: list[Path],
+        known: KnownValues | None,
+        forwarded: _ForwardedNameValues | None,
     ) -> None:
         """Add the values of Claude Code and Cursor settings, whose `env` reaches servers.
 
@@ -5544,18 +5906,25 @@ class MCPScanner(Scanner):
         )
         for path in paths:
             found = files.regular_file(path)
-            if found is None or found[1] > files.max_file_bytes:
-                known.refuse()
-                continue
-            raw = files.read_bytes(path, missing_ok=True)
+            raw = (
+                files.read_bytes(path, missing_ok=True)
+                if found is not None and found[1] <= files.max_file_bytes
+                else None
+            )
             try:
-                configured = None if raw is None else _configured_values(_load_jsonc(raw.decode()))
+                configured = (
+                    None
+                    if raw is None
+                    else _configured_values(_load_jsonc(raw.decode()), forwarded=forwarded)
+                )
             except (UnicodeDecodeError, ValueError, RecursionError, MemoryError):
                 configured = None
-            if configured is None:
-                known.refuse()
-            else:
-                known.add(configured)
+            for index in (known, forwarded):
+                if index is not None:
+                    if configured is None:
+                        index.refuse()
+                    else:
+                        index.add(configured)
 
     def _scan_code_mcp_clients(
         self,

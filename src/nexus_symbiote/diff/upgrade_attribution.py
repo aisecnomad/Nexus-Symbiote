@@ -50,7 +50,10 @@ SUPPORTED_UPGRADE_VERSIONS: dict[str, UpgradeRule] = {
         from_version="0.2.0",
         detail_patterns=(
             _PROFILE_BUMP_RE,
-            re.compile(r"^properties\.(?:name_neutralized|serialization_evidence) added\.$"),
+            re.compile(
+                r"^properties\.(?:name_neutralized|serialization_evidence|"
+                r"env_vars_referenced|remote_env_vars_referenced) added\.$"
+            ),
         ),
     ),
 }

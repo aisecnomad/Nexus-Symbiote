@@ -20,6 +20,56 @@ Every path is relative to the project root. Each collector also bounds what it r
 
 An optional [`agent.yaml` manifest](agent-manifest.md) at the project root names the agent and declares further instruction files and models.
 
+In a Codex `.codex/config.toml`, MCP servers can declare host environment-variable
+names through stdio `env_vars`, or through HTTP `bearer_token_env_var` and
+`env_http_headers`. The native server's `properties.env_vars_referenced` lists
+safe local names. Codex runs a server that has `command` over stdio and one that
+has only `url` over HTTP, ignoring `type` and `transport`, and the collector reads
+the references the same way. Codex refuses a server with neither field, one that
+sets a field of the other transport (such as `env_vars` beside `url`, or `url` or
+`bearer_token_env_var` beside `command`), and a local stdio server with a `remote`
+`env_vars` source. Such a server forwards nothing: the collector exports none of
+its names, records a coverage gap when it declares any, and still raises the high
+`credential_exposure` finding for a value-shaped one. [Codex transport selection](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/config/src/mcp_types.rs#L519-L574)
+A literal stdio environment override takes precedence.
+On Linux and macOS, local Codex stdio compares its custom CA variable names
+without regard to ASCII case when applying overrides. Managed stdio uses exact
+names. [Codex custom CA variables](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/network-proxy/src/certs.rs#L274-L286)
+Explicit remote stdio names appear in `properties.remote_env_vars_referenced`.
+For local and remote stdio servers, the collector omits names that Codex removes
+from the child environment, including explicit `env` assignments. Codex matches
+these names without regard to ASCII case. HTTP bearer and header variables are
+resolved separately. [Codex restricted names](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/protocol/src/shell_environment.rs#L18-L35) · [Codex MCP environment handling](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/rmcp-client/src/utils.rs#L16-L100).
+An `env_http_headers` entry contributes a credential reference only when its
+header name is valid HTTP syntax; declaring more than the per-server header
+limit (64) fails collection for that server, matching `http_headers`. Case
+variants of the same header can reference different variables, so the inventory
+lists each candidate. [Codex header handling](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/rmcp-client/src/utils.rs#L101-L155)
+`blast-radius` uses only the local names when identifying shared credential
+references. Non-local `environment_id` entries record a coverage gap (marking
+`mcp` partial) because remote execution, local-only stdio launch analysis, and
+remote HTTP credential bindings are not fully analyzed; remote HTTP
+`bearer_token_env_var` and `env_http_headers` fields are still checked for
+pasted secret-shaped values.
+Only per-segment single-case ASCII composite variable names (two or more
+`_`-separated segments) or per-segment single-case recognized credential variable
+names are exported in clear. Non-composite or mixed-case ordinary identifiers
+(such as `SystemRoot`, `PYTHONDONTWRITEBYTECODE`, or `AzureAd__ClientSecret`)
+are emitted quietly as counted `[redacted-n]` placeholders with no finding and
+no coverage gap. Entries that are value-shaped (non-identifiers, token-shaped
+strings, or high-transition alphanumeric runs) or that match a masked
+environment, header, parameter, or credential-option literal across collected
+MCP client files are replaced with `[redacted-n]` and recorded as a coverage gap
+(marking `mcp` partial); value-shaped entries also emit a high
+`credential_exposure` finding. Codex name-declaring fields such as
+model-provider `env_key`, `env_key_instructions`, and name-only
+`env_http_headers` entries do not suppress matching variable names unless they
+hold a value-shaped literal. A key named like one of them inside an `env`, header,
+query-parameter or `shell_environment_policy.set` map holds a value, so a
+matching name is withheld. The collector reads declarations without looking up
+the variables. Runtime access and the equality of credential values remain
+unknown.
+
 ## Declarations in application source
 
 The `source` collector uses CPython's source encoding rules and parses files whose imports may name
