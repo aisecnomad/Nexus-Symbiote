@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_source_collector import _loader_scan_all
+from tests.test_source_collector import _loader_scan_all, scan
 
 
 @pytest.mark.parametrize(
@@ -47,6 +47,8 @@ def test_loader_introspection_and_forwarding_report_coverage(tmp_path: Path, sta
         "getattr(*(object(), 'field'))",
         "class Inv:\n    def __init__(self): pass\ngetattr(*(Inv, 'total'))",
         "import operator\noperator.attrgetter('__name__')(AutoModel)",
+        "import operator\noperator.attrgetter('__name__.upper')(AutoModel)",
+        "import operator\noperator.methodcaller('__getattribute__', '__name__')(AutoModel)",
         "def inspect(factory): return factory.__defaults__",
         "class Plain:\n    def build(self): pass\nPlain.build.__defaults__ = ()",
         "class Plain: pass\ntbl = vars(Plain)\ntbl.get('from_pretrained')",
@@ -57,3 +59,28 @@ def test_loader_introspection_and_forwarding_report_coverage(tmp_path: Path, sta
 )
 def test_non_loader_introspection_is_quiet(tmp_path: Path, statement: str):
     assert _loader_scan_all(tmp_path, statement + "\n") == ({}, [])
+
+
+@pytest.mark.parametrize("receiver", ["MyLoader", "loaders.MyLoader", "get_cls()"])
+def test_starred_reflection_of_unresolved_project_loader(tmp_path: Path, receiver: str):
+    project = {
+        "loaders.py": "from transformers import AutoModel\nclass MyLoader(AutoModel): pass\ndef get_cls(): return AutoModel\n",
+        "app.py": f"from transformers import AutoModel\nimport loaders\nfrom loaders import MyLoader, get_cls\nentry = getattr(*({receiver}, 'from_pretrained'))\n",
+    }
+    result = scan(tmp_path, project)
+    assert not result.scan_failures
+    assert any("app.py:4: an SDK name is reached" in gap for gap in result.surfaces_excluded)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "operator.attrgetter('from_pretrained.__func__')(AutoModel)",
+        "operator.attrgetter('__init__.__kwdefaults__')(SentenceTransformer)",
+        "operator.methodcaller('__getattribute__', 'from_pretrained')(AutoModel)",
+        "operator.methodcaller('__getattr__', 'from_pretrained')(AutoModel)",
+    ],
+)
+def test_operator_paths_to_loader_members_are_reported(tmp_path: Path, selection: str):
+    _, gaps = _loader_scan_all(tmp_path, "import operator\nentry = " + selection + "\n")
+    assert len(gaps) == 1 and "an SDK name is reached" in gaps[0]

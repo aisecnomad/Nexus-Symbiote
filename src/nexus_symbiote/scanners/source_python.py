@@ -1544,10 +1544,12 @@ class PythonReader:
         return target
 
     @staticmethod
-    def _loader_member(target: str, name: ast.expr | None) -> bool:
+    def _loader_member(target: str, name: ast.expr | None, *, path: bool = False) -> bool:
         if not isinstance(name, ast.Constant):
             return True
         value = name.value
+        if path and isinstance(value, str):
+            value = value.partition(".")[0]
         return isinstance(value, str) and (
             value in _LOADING
             or target == "transformers"
@@ -1622,6 +1624,22 @@ class PythonReader:
         if target is not None and self._loader_member(target, name):
             self._found.gap(module.path, line, _REFLECTED)
 
+    def _plain_reflection_class(self, module: Module, receiver: ast.expr) -> bool:
+        if not isinstance(receiver, ast.Name):
+            return False
+        resolved = self._resolve(module, receiver.id, receiver)
+        if resolved is None or not self._readable(module, receiver.id):
+            return False
+        self._steps -= len(resolved[1])
+        if all(
+            isinstance(v.node, ast.ClassDef)
+            and not (v.node.bases or v.node.keywords or v.node.decorator_list)
+            for v in resolved[1]
+        ):
+            return True
+        loader, plain = self._lineage(module, receiver, None, 0)
+        return loader is None and plain
+
     def _reflected(self, module: Module, call: ast.Call) -> None:
         """A gap where an SDK class or module is reached by name, or changed, as ``getattr``,
         ``setattr``, ``type.__setattr__``, ``operator.attrgetter`` and ``vars(Class)[name]`` do:
@@ -1664,19 +1682,43 @@ class PythonReader:
             if isinstance(receiver, ast.Name) and self._names_a_class(module, receiver):
                 target = self._lineage(module, receiver, None, 0)[0]
             if target is None:
-                if (
-                    isinstance(call.args[0], ast.Starred)
-                    and isinstance(receiver, ast.Name)
-                    and self.origin(module, receiver) is None
-                ):
-                    self._found.gap(module.path, call.lineno, _REFLECTED)
+                if isinstance(call.args[0], ast.Starred):
+                    # A project import or a factory can supply a loader. Clear the
+                    # exclusion only for a literal, a known builtin value or a class
+                    # whose bindings prove it has no loader or dynamic base.
+                    known_value = isinstance(receiver, ast.Constant) or self.origin(
+                        module, receiver
+                    ) in {
+                        "builtins.object()",
+                        "builtins.str()",
+                        "builtins.bytes()",
+                        "builtins.int()",
+                        "builtins.float()",
+                        "builtins.bool()",
+                        "builtins.list()",
+                        "builtins.tuple()",
+                        "builtins.dict()",
+                        "builtins.set()",
+                    }
+                    if not known_value and not self._plain_reflection_class(module, receiver):
+                        self._found.gap(module.path, call.lineno, _REFLECTED)
                 return
         named = args[1] if len(args) > 1 else None
         if callee in _GETTERS:
             factory = self._single_binding(module, call.func)
             if isinstance(factory, ast.Call) and factory.args:
-                fields = factory.args[:1] if callee == "operator.methodcaller()" else factory.args
-                if not any(self._loader_member(target, field) for field in fields):
+                if callee == "operator.methodcaller()":
+                    method_field: ast.expr | None = factory.args[0]
+                    if isinstance(method_field, ast.Constant) and method_field.value in {
+                        "__getattribute__",
+                        "__getattr__",
+                    }:
+                        method_field = factory.args[1] if len(factory.args) > 1 else None
+                    if not self._loader_member(target, method_field):
+                        return
+                elif not any(
+                    self._loader_member(target, field, path=True) for field in factory.args
+                ):
                     return
         elif not self._loader_member(target, named):
             metadata = isinstance(named, ast.Constant) and named.value in {
