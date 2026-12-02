@@ -48,6 +48,7 @@ Notable changes to Nexus SymBiote, newest release first. Follows [Keep a Changel
 
 ### Fixed
 
+- **Python source collector, six call shapes that load a model (#482):** a `trust_remote_code` flag given by position (`SentenceTransformer`, `CrossEncoder`, `vllm.LLM`) and a pipeline's positional model are now read, and a project class that extends a weights loader and adds no constructor is read as that loader. `getattr` or `setattr` given an SDK class or module, an attribute of a weights loader assigned, and a weights loader bound with `functools.partial` are coverage gaps, so `scan --check` can fail on a checkout that passed before. The reflective-rewrite class stays a documented decision.
 - **`diff` and recorded offline advisories:** an inventory whose advisory entry carries a non-string `db_sha256` (for example `true`) no longer compares as unchanged against a bound entry. Such an entry leaves the CycloneDX and VEX exports, so `diff` now reports it as a high `properties.advisories` change. The same holds when only a snapshot's receipt digest is rewritten and its entries are left unchanged: the entries are compared by their binding even when their text is identical.
 - **`validate --project`:** the local assembly now imports the edges a collector records between the components it accepted, as `scan` does, so an inventory from a collector that records `uses-model` or `invokes` edges no longer fails reconciliation with "Supplied relationship between local components has no local evidence". An edge the collector did not record is still unevidenced.
 

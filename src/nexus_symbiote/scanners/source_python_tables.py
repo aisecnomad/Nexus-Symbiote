@@ -119,7 +119,14 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
     ("replicate", "run"): 0, ("diffusers", "from_pretrained"): 0, ("vllm", "LLM"): 0,
     ("smolagents", "LiteLLMModel"): 0,
     ("peft", "PeftModel.from_pretrained"): 1, ("peft", "from_pretrained"): 0,
+    ("transformers", "pipeline"): 1,
 }  # fmt: skip
+# Calls whose ``trust_remote_code`` may be given by position, to its index in the SDK's signature.
+POSITIONAL_FLAGS: dict[tuple[str, str], int] = {
+    ("sentence_transformers", "CrossEncoder"): 6,
+    ("sentence_transformers", "SentenceTransformer"): 7,
+    ("vllm", "LLM"): 4,
+}
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.
 TEXT_CALLS = frozenset({
     *dir(str), "KnownModelName", "cached_file", "decode", "get", "get_from_dict_or_env",

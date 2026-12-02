@@ -140,7 +140,10 @@ provider does not serve local weights (`ollama`) is `hosted`, which `trace-diff`
 `unobserved` when no trace names it; `trace-diff` reads a provider's other spellings,
 such as LiteLLM's `bedrock`, as OpenTelemetry's.
 Any `trust_remote_code` but a false literal, given to a call or in a dict of its options,
-such as `model_kwargs`, records that the model may run its own code. Without it, the model
+such as `model_kwargs`, records that the model may run its own code. The flag is read by
+position too, where the SDK's signature gives it one (`SentenceTransformer`, `CrossEncoder` and
+`vllm.LLM`), and a pipeline's model is its second positional argument. A project class that
+extends a weights loader and adds no constructor is read as that loader. Without it, the model
 collector reads a `./` or `../` path, a weight file and a weight loader's directory of
 recorded weights.
 
@@ -152,6 +155,9 @@ What the reader knows is there and cannot read is a coverage gap:
   holds more syntax nodes than `python-nodes`;
 - a file that imports an SDK by a name a module of the project also has;
 - a model argument bound in another module of the project;
+- an SDK class or module given to `getattr` or `setattr`, an attribute of a weights loader
+  assigned (`AutoModel.from_pretrained = ...`), and a weights loader bound with
+  `functools.partial`, whose later call may set `trust_remote_code`;
 - what a model argument can hold besides the text read, unless it is an object an SDK
   makes rather than text or a path one returns: a parameter, whatever its default; an
   attribute, an item or a call other than those above; text joined to something unread,

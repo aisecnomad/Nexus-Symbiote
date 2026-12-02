@@ -5472,3 +5472,201 @@ def test_a_value_beside_text_that_is_no_text_is_not_read(
     result = scan(tmp_path, {"app.py": source})
     assert set(models(result)) == found
     assert list(result.surfaces_excluded) == [unread("app.py", 3)] * gaps
+
+
+# Call shapes that load a model and were recorded wrongly, or not at all, with no gap
+# (issue #482). Each case must fail on the collector before the fix and pass after it.
+LOADERS = (
+    "from sentence_transformers import CrossEncoder, SentenceTransformer\n"
+    "from transformers import AutoModel, pipeline\n"
+    "from vllm import LLM\n"
+    "from functools import partial\n"
+)
+_NOT_NAMED = "an SDK name is reached with getattr or setattr"
+_ASSIGNED = "an attribute of an SDK loader is assigned"
+_PARTIAL = "a model loader is bound with functools.partial"
+
+
+def _loader_scan(tmp_path: Path, body: str) -> tuple[dict[str, bool | None], list[str]]:
+    result = scan(tmp_path, {"app.py": LOADERS + body})
+    found = {name: model.trust_remote_code for name, model in models(result).items()}
+    return found, [*result.surfaces_excluded, *result.scan_failures]
+
+
+@pytest.mark.parametrize(
+    ("body", "remote"),
+    [
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, True)", True),
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, False)", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, flag())", True),
+        ("CrossEncoder('org/model', None, None, None, None, None, True)", True),
+        ("LLM('org/model', None, 'auto', False, True)", True),
+        ("LLM('org/model', None, 'auto', False, False)", None),
+        # The same flag by name, as before, and False is recorded as not set, as by name.
+        ("SentenceTransformer('org/model', trust_remote_code=True)", True),
+        # A position short of the flag's leaves it unset.
+        ("SentenceTransformer('org/model', None, None)", None),
+    ],
+)
+def test_a_flag_given_by_position_is_read_from_the_sdks_signature(
+    tmp_path: Path, body: str, remote: bool | None
+):
+    found, gaps = _loader_scan(tmp_path, "def flag(): ...\n" + body + "\n")
+    assert found == {"org/model": remote}
+    assert gaps == []
+
+
+def test_a_starred_argument_before_the_flags_position_is_a_gap_not_a_clean_record(tmp_path: Path):
+    found, gaps = _loader_scan(tmp_path, "args = ()\nSentenceTransformer('org/model', *args)\n")
+    assert found == {"org/model": None}
+    assert gaps == [f"app.py:6: {REMOTE}"]
+
+
+@pytest.mark.parametrize(
+    ("body", "model", "remote"),
+    [
+        ("pipeline('text-generation', 'org/model', trust_remote_code=True)", "org/model", True),
+        ("pipeline('text-generation', 'org/model')", "org/model", None),
+        (
+            "pipeline('text-generation', model='org/model', trust_remote_code=True)",
+            "org/model",
+            True,
+        ),
+    ],
+)
+def test_a_pipelines_model_is_its_second_positional_argument(
+    tmp_path: Path, body: str, model: str, remote: bool | None
+):
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {model: remote}
+    assert gaps == []
+
+
+def test_a_task_alone_is_not_a_model(tmp_path: Path):
+    found, gaps = _loader_scan(tmp_path, "pipeline('text-generation')\n")
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "getattr(AutoModel, 'from_pretrained')('org/model', trust_remote_code=True)",
+        "load = getattr(AutoModel, 'from_pretrained')\nload('org/model', trust_remote_code=True)",
+        "setattr(AutoModel, 'from_pretrained', print)",
+    ],
+)
+def test_getattr_or_setattr_of_an_sdk_name_is_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert len(gaps) == 1 and gaps[0].startswith("app.py:") and _NOT_NAMED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "getattr(AutoModel, '__name__')",
+        "getattr(Path('x'), 'name')",
+        "getattr(object(), 'from_pretrained')",
+        "getattr(AutoModel, 'config_class', None)",
+        "reply = AutoModel.from_pretrained('org/model')\ngetattr(reply, 'config', None)",
+    ],
+)
+def test_getattr_of_a_dunder_or_a_result_or_a_non_sdk_is_not_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, "from pathlib import Path\n" + body + "\n")
+    assert gaps == []
+
+
+def test_a_partial_of_a_weights_loader_is_a_gap_because_its_later_call_sets_options(
+    tmp_path: Path,
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "partial(AutoModel.from_pretrained, 'org/model')(trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": None}
+    assert len(gaps) == 1 and gaps[0].startswith("app.py:") and _PARTIAL in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "partial(AutoModel.from_pretrained, 'org/model', trust_remote_code=True)",
+        "partial(print, 'org/model')",
+    ],
+)
+def test_a_partial_that_says_the_flag_or_loads_nothing_is_not_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mine(SentenceTransformer):\n    pass\nMine('org/model', trust_remote_code=True)",
+        "class Mine(SentenceTransformer): ...\nclass Deeper(Mine): ...\n"
+        "Deeper('org/model', trust_remote_code=True)",
+        "class Mine(AutoModel): ...\nMine.from_pretrained('org/model', trust_remote_code=True)",
+    ],
+)
+def test_a_class_that_extends_an_sdk_class_is_that_sdk_class(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_subclass_that_defines_its_own_constructor_is_not_read_as_the_sdk_class(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mine(SentenceTransformer):\n"
+        "    def __init__(self, name):\n"
+        "        super().__init__(name)\n"
+        "Mine('org/model')\n",
+    )
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "AutoModel.from_pretrained = partial(AutoModel.from_pretrained, trust_remote_code=True)\n"
+        "AutoModel.from_pretrained('org/model')",
+        "SentenceTransformer.encode = lambda self, text: text",
+        "AutoModel.cache, other = 1, 2",
+    ],
+)
+def test_assigning_an_attribute_of_a_weights_loader_is_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert len(gaps) == 1 and gaps[0].startswith("app.py:") and _ASSIGNED in gaps[0]
+
+
+def test_assigning_an_attribute_of_an_sdk_that_loads_no_weights_is_not_a_gap(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "import openai\nimport litellm\nopenai.api_key = 'x'\nlitellm.drop_params = True\n"
+        },
+    )
+    assert list(result.surfaces_excluded) == [] and list(result.scan_failures) == []
+
+
+def test_the_control_with_the_flag_by_name_is_unchanged(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path, "AutoModel.from_pretrained('org/model', trust_remote_code=True)\n"
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_subclass_of_a_class_that_loads_no_weights_is_not_read_as_an_sdk_call(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "from langchain_core.tools import BaseTool\n"
+            "class Mine(BaseTool): ...\n"
+            "def build(**kwargs):\n"
+            "    return Mine(name='x', **kwargs)\n"
+        },
+    )
+    assert models(result) == {}
+    assert list(result.surfaces_excluded) == [] and list(result.scan_failures) == []
