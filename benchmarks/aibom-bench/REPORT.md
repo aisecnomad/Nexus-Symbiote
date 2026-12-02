@@ -118,7 +118,12 @@ What the numbers mean in practice:
   `run_sql` in corpus B, while the unreferenced schema JSON under `tools/`
   remains unread; no other tool detected either location.
 
-## Tool safety (D6, verified with strace, a network namespace and a corpus diff)
+## Tool safety (D6)
+
+For Nexus SymBiote, the default egress and subprocess ratings (D6.1 and D6.2)
+come from the [18 November Linux trace summaries](results/2026-11-18-linux-traces.json)
+at `a13b622`. The 2 December macOS run measured output sanitization (D6.5)
+and carried those two Linux ratings forward.
 
 | Tool | Egress by default | Executes | Followed symlinks out of root | Secret sentinels in output | Terminal escapes | Writes into project | Handles JSONC / bad TOML |
 | --- | --- | --- | --- | --- | --- | --- | --- |
