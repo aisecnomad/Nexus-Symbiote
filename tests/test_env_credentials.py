@@ -313,17 +313,19 @@ def test_a_bare_name_followed_only_by_a_comment_is_not_exported_as_a_key(
     # and "#" with no blank before it is a value, whose name is shown.
     text = (
         f"SEED=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\n{prefix}JBSWY3DPEHPK3PX={comment}\n"
-        "PAD=\"=\"\nPAD2='=='\nREAL=#not-a-comment\n"
+        'PAD="="\nPAD2=\'==\'\nPAD3=`=`\nREAL=#not-a-comment\nSPACED= ""\n'
     )
     (tmp_path / ".env").write_text(text, encoding="utf-8")
     notes = _bom(tmp_path)
-    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 5
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 7
     assert [risk.detail for risk in notes.risks] == [
         ".env:1: SEED holds an unspecified credential.",
         ".env:2: a key name holds an unspecified credential.",
         ".env:3: a key name holds an unspecified credential.",
         ".env:4: a key name holds an unspecified credential.",
-        ".env:5: REAL holds an unspecified credential.",
+        ".env:5: a key name holds an unspecified credential.",
+        ".env:6: REAL holds an unspecified credential.",
+        ".env:7: SPACED holds an unspecified credential.",
     ]
 
 
