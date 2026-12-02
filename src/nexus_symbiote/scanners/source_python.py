@@ -2021,7 +2021,7 @@ class PythonReader:
         origin, arguments, through, unfollowed = self._loader_of(
             module, call, function, origin, arguments
         )
-        local = self._project_callee(module, function, origin)
+        local = unfollowed or self._project_callee(module, function, origin)
         if (_library(origin) or _python(origin)) and (
             _hops(function) <= 1 or _class_member((origin or "").split("()", 1)[0])
         ):
