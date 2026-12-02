@@ -5514,13 +5514,18 @@ def _loader_scan(tmp_path: Path, body: str) -> tuple[dict[str, bool | None], lis
         ("SentenceTransformer('org/model', None, None, None, None, None, True)", True),
         ("CrossEncoder('org/model', None, None, None, None, None, None, None, True)", True),
         ("LLM('org/model', None, 'auto', True)", True),
-        # What those releases and the later ones have at the other position is no flag.
-        ("SentenceTransformer('org/model', None, None, None, None, None, None, 'main')", None),
-        ("SentenceTransformer('org/model', None, None, None, None, None, 'cache')", None),
-        ("CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, {'a': 1})", None),
-        ("CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, 'main')", None),
-        ("LLM('org/model', None, 'auto', False, 4)", None),
-        ("LLM('org/model', None, 'auto', 0, 'x')", None),
+        # A false literal or an empty container at either position is no flag, as at the other.
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, None)", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, '', 0)", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, [], {})", None),
+        ("CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, (), '', 0)", None),
+        ("LLM('org/model', None, 'auto', 0, None)", None),
+        # A pipeline's flag is 14th up to transformers 4.45 and 15th from 4.46.
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 11}True)", True),
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 12}True)", True),
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 10}True)", None),
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 13}True)", None),
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 13}None)", None),
     ],
 )
 def test_a_flag_given_by_position_is_read_from_the_sdks_signature(
@@ -6062,6 +6067,7 @@ def test_the_lineages_of_a_file_are_not_kept_for_the_next_file():
     reader = source_python.PythonReader(found, frozenset({"a.py", "b.py"}))
     reader.add("a.py", LOADERS + "class Mine(SentenceTransformer): ...\nMine('org/model')\n")
     assert reader._lineages == {}
+    assert reader._owned == {}
 
 
 @pytest.mark.parametrize("base", ["Exception", "dict", "int", "type", "BaseException"])
@@ -6244,8 +6250,37 @@ def test_a_class_is_read_as_the_first_loader_it_extends(
     assert gaps == []
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        # What another release has at the other position: a revision, a cache folder, a size.
+        "SentenceTransformer('org/model', None, None, None, None, None, None, 'main')",
+        "SentenceTransformer('org/model', None, None, None, None, None, 'cache')",
+        "SentenceTransformer('org/model', None, None, None, None, None, None, 1)",
+        "SentenceTransformer('org/model', None, None, None, None, None, None, 'yes')",
+        "SentenceTransformer('org/model', None, None, None, None, None, None, 1.5)",
+        "SentenceTransformer('org/model', None, None, None, None, None, None, b'x')",
+        "CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, {'a': 1})",
+        "CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, 'main')",
+        "CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, None, None, 1)",
+        "LLM('org/model', None, 'auto', False, 4)",
+        "LLM('org/model', None, 'auto', False, 'yes')",
+        "LLM('org/model', None, 'auto', 0, 'x')",
+        "LLM('org/model', None, 'auto', 'x')",
+        f"pipeline('text-generation', 'org/model', {'None, ' * 11}'yes')",
+        f"pipeline('text-generation', 'org/model', {'None, ' * 12}1)",
+    ],
+)
+def test_a_text_or_a_number_that_is_true_at_a_flags_position_is_a_gap(tmp_path: Path, body: str):
+    # Libraries read the flag by its truth, so the value may be the flag in the release that has it
+    # there, and a parameter of another kind in another: it is not known to be no flag.
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {"org/model": None}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
+
+
 @pytest.mark.parametrize("plain", ["{1}", "(1, 2)", "f'{x}'", "lambda: 0", "{'a': 1}", "[1]"])
-def test_a_set_a_tuple_a_text_template_or_a_lambda_at_a_flags_position_is_no_flag(
+def test_a_set_a_tuple_a_text_template_or_a_lambda_at_a_flags_position_is_a_gap(
     tmp_path: Path, plain: str
 ):
     found, gaps = _loader_scan(
@@ -6253,7 +6288,7 @@ def test_a_set_a_tuple_a_text_template_or_a_lambda_at_a_flags_position_is_no_fla
         f"x = 1\nSentenceTransformer('org/model', None, None, None, None, None, {plain}, {plain})\n",
     )
     assert found == {"org/model": None}
-    assert gaps == []
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
 
 
 def test_a_flag_by_name_is_the_only_one_read_when_the_other_position_holds_another_argument(
@@ -6301,3 +6336,335 @@ def test_diamond_inheritance_of_plain_mixin_still_reads_loader(tmp_path: Path):
         "class Mine(Left, Right): ...\nMine('org/model', trust_remote_code=True)\n",
     )
     assert found == {"org/model": True} and gaps == []
+
+
+# The second review of #484: a class read as the loader it extends must not turn what ``main``
+# gave a gap into a clean record, when the file changes the class in a way the reader does not
+# follow, and a flag by position, or a getattr, must not stop the scan or read as no flag.
+INJECT = "def inject(self, *args, **kwargs): ...\n"
+KEYWORD_CALL = "Mine(model_name_or_path='org/model')\n"
+POSITIONAL_CALL = "Mine('org/model')\n"
+LOUD = {
+    "a hook of a base, __init_subclass__": (
+        "class Base(SentenceTransformer):\n    def __init_subclass__(cls, **kwargs): ...\n"
+        "class Mine(Base): ...\n"
+    ),
+    "an async hook": (
+        "class Base(SentenceTransformer):\n    async def __init_subclass__(cls): ...\n"
+        "class Mine(Base): ...\n"
+    ),
+    "a descriptor's __set_name__": (
+        "class D:\n    def __set_name__(self, owner, name): ...\n"
+        "class Mine(SentenceTransformer):\n    x = D()\n"
+    ),
+    "a subscripted base's __class_getitem__": (
+        "class Base(SentenceTransformer):\n    def __class_getitem__(cls, item): ...\n"
+        "class Mine(Base[int]): ...\n"
+    ),
+    "a metaclass's __prepare__": (
+        "class Meta(type):\n    def __prepare__(mcs, name, bases): ...\n"
+        "class Mine(SentenceTransformer): ...\n"
+    ),
+    "an __mro_entries__": (
+        "class Other:\n    def __mro_entries__(self, bases): ...\n"
+        "class Mine(SentenceTransformer): ...\n"
+    ),
+    "__init_subclass__ assigned to a base": (
+        INJECT
+        + "class Base(SentenceTransformer): ...\nBase.__init_subclass__ = classmethod(inject)\n"
+        "class Mine(Base): ...\n"
+    ),
+    "__set_name__ assigned to a descriptor's class": (
+        INJECT
+        + "class D: ...\nD.__set_name__ = inject\nclass Mine(SentenceTransformer):\n    x = D()\n"
+    ),
+    "__class_getitem__ assigned": (
+        INJECT
+        + "class Base(SentenceTransformer): ...\nBase.__class_getitem__ = classmethod(inject)\n"
+        "class Mine(Base[int]): ...\n"
+    ),
+    "setattr of a hook": (
+        INJECT + "class Base(SentenceTransformer): ...\n"
+        "setattr(Base, '__init_subclass__', classmethod(inject))\nclass Mine(Base): ...\n"
+    ),
+    "__init__ assigned after the class": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__init__ = inject\n"
+    ),
+    "__new__ assigned after the class": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__new__ = staticmethod(inject)\n"
+    ),
+    "__bases__ assigned": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nMine.__bases__ = (Other,)\n"
+    ),
+    "__class__ assigned": (
+        "class Meta(type): ...\nclass Mine(SentenceTransformer): ...\nMine.__class__ = Meta\n"
+    ),
+    "from_pretrained assigned": (
+        INJECT
+        + "class Mine(SentenceTransformer): ...\nMine.from_pretrained = classmethod(inject)\n"
+    ),
+    "an annotated assignment": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__init__: object = inject\n"
+    ),
+    "an augmented assignment": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__init__ |= inject\n"
+    ),
+    "a loop target": (
+        INJECT + "class Mine(SentenceTransformer): ...\nfor Mine.__init__ in [inject]: ...\n"
+    ),
+    "a with target": (
+        "class Mine(SentenceTransformer): ...\nwith open('f') as Mine.__init__: ...\n"
+    ),
+    "a tuple target": (
+        INJECT + "class Mine(SentenceTransformer): ...\n(Mine.__init__, other) = (inject, 1)\n"
+    ),
+    "a comprehension target": (
+        INJECT + "class Mine(SentenceTransformer): ...\n[0 for Mine.__init__ in [inject]]\n"
+    ),
+    "a deleted constructor": "class Mine(SentenceTransformer): ...\ndel Mine.__init__\n",
+    "an assignment in a function never called": (
+        INJECT + "class Mine(SentenceTransformer): ...\ndef patch():\n    Mine.__init__ = inject\n"
+    ),
+    "an assignment on cls": (
+        INJECT + "class Mine(SentenceTransformer):\n    @classmethod\n    def patch(cls):\n"
+        "        cls.__init__ = inject\n"
+    ),
+    "setattr with a constructor's name": (
+        INJECT + "class Mine(SentenceTransformer): ...\nsetattr(Mine, '__init__', inject)\n"
+    ),
+    "setattr with a name the reader cannot read": (
+        INJECT + "class Mine(SentenceTransformer): ...\nname = '__in' + 'it__'\n"
+        "setattr(Mine, name, inject)\n"
+    ),
+    "delattr": "class Mine(SentenceTransformer): ...\ndelattr(Mine, '__init__')\n",
+    "type.__setattr__": (
+        INJECT
+        + "class Mine(SentenceTransformer): ...\ntype.__setattr__(Mine, '__init__', inject)\n"
+    ),
+    "object.__setattr__ on a class": (
+        INJECT
+        + "class Mine(SentenceTransformer): ...\nobject.__setattr__(Mine, '__init__', inject)\n"
+    ),
+    "__setattr__ called on the class": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__setattr__('__init__', inject)\n"
+    ),
+    "a name bound through globals()": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nglobals()['Mine'] = Other\n"
+    ),
+    "globals().update": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nglobals().update(Mine=Other)\n"
+    ),
+    "a name deleted through globals()": (
+        "class Mine(SentenceTransformer): ...\ndel globals()['Mine']\n"
+    ),
+    "a name bound through vars()": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nvars()['Mine'] = Other\n"
+    ),
+    "globals().setdefault": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\n"
+        "globals().setdefault('Mine', Other)\n"
+    ),
+    "globals().pop": "class Mine(SentenceTransformer): ...\nglobals().pop('Mine')\n",
+    "globals().popitem": "class Mine(SentenceTransformer): ...\nglobals().popitem()\n",
+    "globals().clear": "class Mine(SentenceTransformer): ...\nglobals().clear()\n",
+    "locals().update": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nlocals().update(Mine=Other)\n"
+    ),
+    "a __dict__ written": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__dict__['__init__'] = inject\n"
+    ),
+    "the namespace of a module written": (
+        "import sys\nclass Other: ...\nclass Mine(SentenceTransformer): ...\n"
+        "sys.modules[__name__].__dict__['Mine'] = Other\n"
+    ),
+    "exec": "class Mine(SentenceTransformer): ...\nexec('Mine.__init__ = None')\n",
+    "eval": "class Mine(SentenceTransformer): ...\neval('0')\n",
+    "a walrus in a method's default": (
+        INJECT + "class Mine(SentenceTransformer):\n    def m(self, x=(__init__ := inject)): ...\n"
+    ),
+    "a walrus in an async method's default": (
+        INJECT
+        + "class Mine(SentenceTransformer):\n    async def m(self, x=(__init__ := inject)): ...\n"
+    ),
+    "a walrus in a decorator": (
+        INJECT + "class Mine(SentenceTransformer):\n    @(__init__ := staticmethod(inject))\n"
+        "    def m(self): ...\n"
+    ),
+    "a walrus in an annotation": (
+        INJECT
+        + "class Mine(SentenceTransformer):\n    def m(self, x: (__init__ := inject) = 0): ...\n"
+    ),
+    "a walrus in a return annotation": (
+        INJECT + "class Mine(SentenceTransformer):\n    def m(self) -> (__init__ := inject): ...\n"
+    ),
+    "a walrus in a lambda's default": (
+        INJECT + "class Mine(SentenceTransformer):\n    f = lambda x=(__init__ := inject): x\n"
+    ),
+    "a walrus in a nested class's base": (
+        INJECT + "class Mine(SentenceTransformer):\n    class Inner((__init__ := inject)): ...\n"
+    ),
+    "a walrus in a nested class's keyword": (
+        INJECT
+        + "class Mine(SentenceTransformer):\n    class Inner(metaclass=(__init__ := inject)): ...\n"
+    ),
+}
+QUIET = {
+    "a walrus in a nested class's own body": (
+        INJECT + "class Mine(SentenceTransformer):\n    class Inner:\n"
+        "        @(__init__ := inject)\n        def m(self): ...\n"
+        "        def n(self, x=(__init__ := inject)): ...\n"
+    ),
+    "a walrus in a method's body": (
+        INJECT
+        + "class Mine(SentenceTransformer):\n    def m(self):\n        return (__init__ := inject)\n"
+    ),
+    "a plain subclass": "class Mine(SentenceTransformer): ...\n",
+    "an instance's class swapped": (
+        "class Mine(SentenceTransformer):\n    def swap(self):\n        self.__class__ = object\n"
+    ),
+    "an instance attribute set by setattr": (
+        "class Mine(SentenceTransformer):\n    def put(self):\n        setattr(self, 'x', 1)\n"
+    ),
+    "a harmless name set by setattr": (
+        "class Mine(SentenceTransformer): ...\nconfig = object()\nsetattr(config, 'x', 1)\n"
+    ),
+    "eval as a method": "class Mine(SentenceTransformer): ...\nMine.eval()\nMine.exec()\n",
+    "a function's name and docstring set": (
+        "class Mine(SentenceTransformer): ...\ndef wrap(f):\n    def w(): ...\n"
+        "    w.__name__ = f.__name__\n    w.__doc__ = f.__doc__\n    return w\n"
+    ),
+    "an instance's dict updated": (
+        "class Mine(SentenceTransformer):\n    def put(self, other):\n"
+        "        self.__dict__.update(other)\n"
+    ),
+    "a namespace read": (
+        "class Mine(SentenceTransformer): ...\nnames = globals().get('x')\n"
+        "other = vars(Mine)\nlocal = locals()['x']\n"
+    ),
+    "__call__ assigned: instances, not construction": (
+        "class Mine(SentenceTransformer): ...\nMine.__call__ = lambda self: None\n"
+    ),
+    "a harmless attribute stored by type.__setattr__": (
+        "class Mine(SentenceTransformer): ...\n"
+        "type.__setattr__(Mine, 'registry', {})\nobject.__setattr__(Mine, 'registry', {})\n"
+    ),
+    "an attribute of a class that is no constructor": (
+        "class Mine(SentenceTransformer): ...\nMine.registry = {}\n"
+    ),
+    "__setattr__ of an instance": (
+        "class Mine(SentenceTransformer):\n    def put(self, name, value):\n"
+        "        super().__setattr__(name, value)\n"
+        "        object.__setattr__(self, name, value)\n"
+    ),
+    "a hook that is no class hook": (
+        "class Mine(SentenceTransformer):\n    def __init_subclassx__(cls): ...\n"
+    ),
+}
+
+
+def _program(tmp_path: Path, program: str, call: str) -> tuple[dict[str, bool | None], list[str]]:
+    return _loader_scan(tmp_path, program + call)
+
+
+@pytest.mark.parametrize("program", LOUD.values(), ids=list(LOUD))
+def test_a_file_that_changes_a_class_in_a_way_the_reader_does_not_follow_reads_no_class_by_its_bases(
+    tmp_path: Path, program: str
+):
+    # On ``main`` a model given by keyword to a callee the project defines is a gap, and a
+    # model given by position is not read: neither is a clean record of the class.
+    found, gaps = _program(tmp_path, program, KEYWORD_CALL)
+    assert "org/model" not in found
+    assert any(GIVEN in gap for gap in gaps)
+    found, gaps = _program(tmp_path, program, POSITIONAL_CALL)
+    assert "org/model" not in found
+    assert not any(GIVEN in gap for gap in gaps)
+
+
+@pytest.mark.parametrize("program", QUIET.values(), ids=list(QUIET))
+def test_ordinary_code_that_stores_or_reads_an_attribute_leaves_a_class_read_as_the_loader(
+    tmp_path: Path, program: str
+):
+    found, gaps = _program(tmp_path, program, KEYWORD_CALL)
+    assert found == {"org/model": None}
+    assert not any(GIVEN in gap for gap in gaps)
+
+
+def test_a_loud_file_still_reads_a_call_of_the_sdk_class_itself(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Other: ...\nOther.__init__ = None\nSentenceTransformer('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_class_body_is_walked_once_for_each_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    walked: list[str] = []
+    original = source_python._bound
+
+    def counting(owner: ast.ClassDef) -> frozenset[str]:
+        walked.append(owner.name)
+        return original(owner)
+
+    monkeypatch.setattr(source_python, "_bound", counting)
+    levels = "class C0(SentenceTransformer): ...\n"
+    for level in range(1, 4):
+        levels += f"class C{level}(" + ", ".join(f"C{level - 1}" for _ in range(8)) + "): ...\n"
+    found, gaps = _loader_scan(
+        tmp_path,
+        levels + "C3('org/model', None, None, None, None, None, None, True)\n"
+        "C3.from_pretrained('org/other', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True, "org/other": True}
+    assert sorted(walked) == sorted(set(walked))
+    assert gaps == []
+
+
+@pytest.mark.parametrize("name", ["0", "None", "1.5", "b'x'", "True"])
+def test_a_name_that_is_no_string_is_no_reflection_and_does_not_stop_the_scan(
+    tmp_path: Path, name: str
+):
+    found, gaps = _loader_scan(
+        tmp_path, f"getattr(AutoModel, {name})\nSentenceTransformer('org/model')\n"
+    )
+    assert found == {"org/model": None}
+    assert gaps == []
+
+
+def test_a_long_integer_given_to_getattr_does_not_stop_the_scan_of_the_other_files(tmp_path: Path):
+    digits = "f" * 5000
+    result = scan(
+        tmp_path,
+        {
+            "bad.py": f"from transformers import AutoModel\ngetattr(AutoModel, 0x{digits})\n",
+            "good.py": LOADERS + "SentenceTransformer('org/good', trust_remote_code=True)\n",
+        },
+    )
+    assert {name: m.trust_remote_code for name, m in models(result).items()} == {"org/good": True}
+    assert not result.scan_failures
+
+
+def test_a_pipeline_given_a_starred_argument_before_its_flag_is_a_gap(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path, "args = []\npipeline('text-generation', 'org/model', *args)\n"
+    )
+    assert found == {"org/model": None}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
+
+
+def test_an_attribute_assigned_to_a_class_that_loads_no_weights_is_no_gap(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "from langchain_openai import ChatOpenAI\n"
+            "ChatOpenAI.invoke = lambda *args: None\nChatOpenAI(model='gpt-4o')\n"
+        },
+    )
+    assert not any(_ASSIGNED in gap for gap in [*result.surfaces_excluded, *result.scan_failures])
+    assert "gpt-4o" in models(result)
+
+
+def test_an_attribute_assigned_to_a_weights_loader_is_a_gap(tmp_path: Path):
+    found, gaps = _loader_scan(tmp_path, "SentenceTransformer.__new__ = staticmethod(print)\n")
+    assert found == {}
+    assert any(_ASSIGNED in gap for gap in gaps)

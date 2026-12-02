@@ -143,21 +143,33 @@ Any `trust_remote_code` but a false literal, given to a call or in a dict of its
 such as `model_kwargs`, records that the model may run its own code. The flag is read by
 position too, where the SDK's signature gives it one, at each place a release has had it:
 `SentenceTransformer` 7th (sentence-transformers 2.7) or 8th (3 to 5), `CrossEncoder` 7th or,
-in 3.1 to 3.4, 9th, and `vllm.LLM` 4th (0.4.0) or 5th. A string, a number or a container at one
-of them is no flag, and later releases take the flag by keyword only. A pipeline's model is its
-second positional argument. A project class that extends a weights loader, four classes deep
-at most, is read as that loader when no class on the way has a metaclass, a decorator, an
-`__init__` or `__new__` of its own (in a nested `if`, `try` or loop of its body too), or, for a
-call of `Mine.from_pretrained`, a `from_pretrained` of its own, and each base is a class of the
-file (not a name the file also imports, and not in a file with a star import), an SDK class,
-`object` or one of `typing`, `typing_extensions` or `abc`; one that does, or has a base the reader
-cannot see into (another module's class, a name the file also imports, a call's result, a starred
-base), is not read as the loader, nor is an alias of a project class, a class of another module or one
-made with `type()`. A construction that code outside the class statement changes, an
-assignment to `M.__init__` or `setattr(M, ...)` after it, an `__init_subclass__` or
-`__set_name__` hook or a write through `locals()`, is not seen: the class is still read as
-the loader, and issue #496 tracks it. Without it, the model collector reads a `./` or `../` path, a
-weight file and a weight loader's directory of recorded weights.
+in 3.1 to 3.4, 9th, `vllm.LLM` 4th (0.4.0) or 5th, and transformers' `pipeline` 14th (up to
+4.45) or 15th (from 4.46); later releases of the first three take it by keyword only. A call
+does not say which release it is for, so a false literal or an empty container at one of those
+positions is no flag, `True` and any value that is no literal are read as the flag, and any
+other literal (a text, a number or a container that is not empty, which the flag may be in one
+release and another parameter is in another) is a coverage gap: a model is loaded with options
+the collector cannot read. A pipeline's model is its second positional argument.
+A project class that extends a weights loader, four classes deep at most, is read as that
+loader when no class on the way has a metaclass, a decorator, an `__init__` or `__new__` of its
+own (in a nested `if`, `try` or loop of its body too, and in what a method, a lambda or a nested
+class has the body evaluate: a default, a decorator, an annotation, a base) or, for a call of
+`Mine.from_pretrained`, a `from_pretrained` of its own, and each base is a class of the file
+(not a name the file also imports, and not in a file with a star import), an SDK class,
+`object` or one of `typing`, `typing_extensions` or `abc`; one that does, or has a base the
+reader cannot see into (another module's class, a name the file also imports, a call's result,
+a starred base), is not read as the loader, nor is an alias of a project class, a class of
+another module or one made with `type()`. No class of a file is read that way when the file may
+change a class in a way the reader does not follow: it defines `__init_subclass__`,
+`__set_name__`, `__class_getitem__`, `__mro_entries__` or `__prepare__`; it stores `__init__`,
+`__new__`, `__call__`, `__bases__`, `__class__` or a loader's name (`from_pretrained`) on
+anything but `self`, by assignment, a `for` or `with` target, `setattr`, `delattr` or
+`__setattr__`; it writes through `globals()`, `locals()`, `vars()` or a `__dict__`; or it calls
+`eval` or `exec`. A call of such a class is what it was before the reading: a model given to it
+by keyword is a gap, one given by position is not read. A construction that code in another
+module of the project changes is not seen, and issue #496 tracks it. Without it, the model
+collector reads a `./` or `../` path, a weight file and a weight loader's directory of recorded
+weights.
 
 What the reader knows is there and cannot read is a coverage gap:
 
