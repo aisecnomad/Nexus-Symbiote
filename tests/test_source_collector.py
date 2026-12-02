@@ -6885,6 +6885,17 @@ PATCHERS = {
     "an annotated store": "import app\napp.Base: type = object\n",
     "a store in a function": "def patch():\n    import app\n    app.Base = object\n",
     "an attribute through a package": "import pkg.app\npkg.app.Base = object\n",
+    "a parenthesized target": "import app\n(app.Base) = object\n",
+    "a tuple target": "import app\napp.Base, other = object, 1\n",
+    "a tuple target with the name second": "import app\nother, app.Base = 1, object\n",
+    "a list target": "import app\n[app.Base] = [object]\n",
+    "a for target": "import app\nfor app.Base in [object]:\n    pass\n",
+    "a with target": "import app\nwith open('f') as app.Base:\n    pass\n",
+    "a with target in a tuple": "import app\nwith open('f') as (a, app.Base):\n    pass\n",
+    "a deleted attribute": "import app\ndel app.Base\n",
+    "a deleted attribute after another": "import app\ndel app.other, app.Base\n",
+    "a key of a dict that is the namespace": "import app\nspace = app.__dict__\nspace['Base'] = object\n",
+    "a key stored with an operator": "table = {}\ntable['Base'] |= object\n",
     "setattr with a name": "import app\nsetattr(app, 'Base', object)\n",
     "delattr with a name": 'import app\ndelattr(app, "Base")\n',
     "a __dict__ key": "import app\napp.__dict__['Base'] = object\n",
@@ -6918,6 +6929,10 @@ UNRELATED = {
     "a comparison": "import app\nsame = app.Base == app.Mine\nbigger = app.Base <= 1\n",
     "a keyword argument": "import app\ncall(Base=1)\n",
     "an update of a dict": "table = {}\ntable.update(other=1)\n",
+    "setattr of a literal name, spaced out": (
+        "import app\nsetattr(app,   'other', 1)\nsetattr(app, \"other\", 2)\ndelattr(app,\t'other')\n"
+    ),
+    "setattr of a literal name on a new line": "import app\nsetattr(app,\n        'other', 1)\n",
 }
 
 
@@ -6986,3 +7001,63 @@ def test_a_file_that_stores_by_a_name_it_does_not_spell_is_noted_whatever_follow
         },
     )
     assert models(result) == {}
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        ".a:",
+        "setattr(",
+        "setattr(" + " " * 40,
+        "setattr(x," + " " * 40,
+        "vars(" + " " * 40,
+        "__dict__[",
+        "globals()[",
+        ".update(",
+        ".update({",
+        "obj.name: " + "x" * 40,
+        "eval",
+    ],
+)
+def test_what_a_file_stores_by_name_is_noted_in_time_that_grows_with_its_size(unit: str):
+    from tests.support import scaling_ratio
+
+    def run(scale: int) -> None:
+        reader = source_python.PythonReader(
+            Declarations(ScanResult(scanner_name="source")), frozenset()
+        )
+        reader.observe((unit + "\n") * (500 * scale) + (unit * (500 * scale)) + "\n")
+
+    assert scaling_ratio(run) < 8
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        lambda n: "setattr(x," + " " * n,
+        lambda n: "setattr(" + " " * n + "x",
+        lambda n: "setattr(" + "(" * n,
+        lambda n: "vars(" + " " * n,
+        lambda n: "obj.name:" + "x" * n,
+        lambda n: ".a:" * n,
+        lambda n: "." + "a" * n,
+        lambda n: "." + " " * n + "a",
+        lambda n: "update(" + "{" * n,
+        lambda n: "globals(" + " " * n,
+        lambda n: "x = '" + "setattr(a, b," * n,
+        lambda n: "as " * n,
+        lambda n: "del " + ".a, " * n,
+        lambda n: "del " * n,
+        lambda n: "x.a, " * n + "=",
+        lambda n: "x.a in " * n,
+        lambda n: "['a'] " * n,
+    ],
+)
+def test_one_long_run_in_a_file_is_noted_in_time_that_grows_with_its_size(shape):
+    def run(scale: int) -> None:
+        reader = source_python.PythonReader(
+            Declarations(ScanResult(scanner_name="source")), frozenset()
+        )
+        reader.observe(shape(1500 * scale) + "\n")
+
+    assert scaling_ratio(run) < 8

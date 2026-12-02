@@ -337,18 +337,22 @@ _RISKY_MODULES = frozenset({"builtins", "importlib"})
 # text is searched, strings and comments included, so that code built from a string is met too.
 _STORED = re.compile(
     r"""
-    (?<!\bself)\.[ \t]*([^\W\d]\w*)[ \t]*(?::[^=\n]+)?(?:[-+*/%&|^@]|//|>>|<<|\*\*)?=(?!=)
-    | \b(?:setattr|delattr)\s*\([^,()]*,\s*(["'])([^\W\d]\w*)\2
-    | __dict__\s*\[\s*(["'])([^\W\d]\w*)\4
-    | \b(?:globals|locals|vars)\s*\([^()]*\)\s*\[\s*(["'])([^\W\d]\w*)\6
-    | \.\s*(?:update|setdefault)\s*\(\s*\{?\s*(?:(["'])([^\W\d]\w*)\8|([^\W\d]\w*)\s*=)
+    (?<!\bself)\.[ \t]*([^\W\d]\w*)[ \t]*(?::[^=\n]{1,100})?(?:[-+*/%&|^@]|//|>>|<<|\*\*)?=(?!=)
+    | \b(?:setattr|delattr)\s*\([^,()]*,\s*(?P<q1>["'])([^\W\d]\w*)(?P=q1)
+    | \.\s*(?:update|setdefault)\s*\(\s*\{?\s*(?:(?P<q2>["'])([^\W\d]\w*)(?P=q2)|([^\W\d]\w*)\s*=)
+    | (?<!\bself)\.[ \t]*([^\W\d]\w*)[ \t]*[),\]][^=\n#]{0,100}=(?!=)
+    | (?<!\bself)\.[ \t]*([^\W\d]\w*)[ \t]+in\b
+    | \[[ \t]*(?P<q3>["'])([^\W\d]\w*)(?P=q3)[ \t]*\][ \t]*(?:[-+*/%&|^@]|//|>>|<<|\*\*)?=(?!=)
     """,
     re.VERBOSE,
 )
+# The targets of a ``del`` or an ``as``, which may be attributes: ``del m.Mine``, ``with f as (a, m.Mine)``.
+_TARGETS = re.compile(r"\b(?:del|as)\b([^\n:;=]*)")
+_ATTRIBUTE = re.compile(r"\.[ \t]*([^\W\d]\w*)")
 # What stores by a name the file does not spell, which may rebind any name of another file.
 _WILD = re.compile(
     r"""
-    \b(?:setattr|delattr)\s*\((?!\s*self\s*,)[^,()]*,\s*(?!["'])
+    \b(?:setattr|delattr)\s*\((?!\s*self\s*,)[^,()]*,\s*+(?!["'])
     | (?<!self\.)\b__dict__\b
     | \bvars\s*\(\s*[^)\s]
     | (?<![.\w])(?:exec|eval)\s*\(
@@ -568,6 +572,8 @@ class PythonReader:
             text = unicodedata.normalize("NFKC", text)
         for found in _STORED.finditer(text):
             self._stores.update(name for name in found.groups() if name and name.isidentifier())
+        for found in _TARGETS.finditer(text):
+            self._stores.update(_ATTRIBUTE.findall(found[1]))
         self._wild = self._wild or _WILD.search(text) is not None
 
     def add(self, path: str, text: str) -> None:
