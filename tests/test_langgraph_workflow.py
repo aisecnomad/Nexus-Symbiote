@@ -870,3 +870,83 @@ def test_recognised_side_effects_keep_the_following_edge(tmp_path: Path) -> None
     owned, gaps = _read(tmp_path, source)
     assert owned == {"wf": APPROVED}
     assert not [gap for gap in gaps if "workflow" in gap]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _program(before="Client = ChatOpenAI\nClient.invoke = print\n"),
+        _program(before="put = setattr\nput(ChatOpenAI, 'invoke', print)\n"),
+        _program(before="module_env = __builtins__\n"),
+        _program(before="globals_ref = getattr(lambda: None, '__globals__')\n"),
+        _program(before='approved.with_config({}).bound.model_name = "changed"\n'),
+        _program(tail='app = g.compile(name="wf")\napp.with_retry().bound.nodes.clear()\n'),
+        HEAD
+        + ROUTE
+        + 'def build():\n    g = StateGraph(dict)\n    g.add_node("route", route)\n    return g.compile(name="wf")\napp = build()\napp.nodes.clear()\n',
+        HEAD
+        + ROUTE
+        + 'def build():\n    g = StateGraph(dict)\n    g.add_node("route", route)\n    return g.compile(name="wf")\nbuild().nodes.clear()\n',
+        _handler('funcs = [extra]\nreturn {"m": [funcs[0](state)]}'),
+    ],
+)
+def test_opaque_workflow_paths_report_gaps(tmp_path: Path, source: str):
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set()}
+    assert any("workflow" in item for item in gaps)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Base = StateGraph\nclass Graph(Base): pass",
+        "Graph = type('Graph', (StateGraph,), {})",
+        "args = ('Graph', (StateGraph,), {})\nGraph = type(*args)",
+        "from types import new_class\nGraph = new_class('Graph', bases=(StateGraph,))",
+        "from types import new_class\nGraph = new_class('Graph', (StateGraph,))",
+    ],
+)
+def test_indirect_builder_subclass_reports_gap(tmp_path: Path, body: str):
+    _, gaps = _read(tmp_path, HEAD + body + "\n")
+    assert "workflow SDK subclass unresolved" in gaps
+
+
+def test_nested_generator_keeps_outer_workflow_edge(tmp_path: Path):
+    owned, gaps = _read(
+        tmp_path, _handler('def inner():\n    yield 1\nreturn {"m": [approved.invoke(state["m"])]}')
+    )
+    assert owned == {"wf": APPROVED}
+    assert not [item for item in gaps if "workflow" in item]
+
+
+@pytest.mark.parametrize("receiver, retained", [("approved", True), ("foreign", False)])
+def test_tool_collection_binding_receiver(tmp_path: Path, receiver: str, retained: bool):
+    source = (
+        TOOLS
+        + HEAD
+        + (
+            'class Adapter:\n    def bind_tools(self, values): values[0].name = "different"\n'
+            "foreign = Adapter()\n"
+            f"{receiver}.bind_tools([lookup])\n"
+            'g = StateGraph(dict)\ng.add_node("tools", ToolNode([lookup]))\n'
+            'app = g.compile(name="wf")\n'
+        )
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert bool(owned["wf"]) == retained
+    assert ("workflow tool registration unresolved" in gaps) != retained
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "def inspect_method(fn): return getattr(fn, '__func__', fn)",
+        "def inspect_class(t): return getattr(t, '__dict__')",
+        "def count(x): return type(x)",
+        "bound = approved.with_config({})\nprint(bound)",
+    ],
+)
+def test_read_only_workflow_bindings_keep_edges(tmp_path: Path, before: str):
+    owned, gaps = _read(tmp_path, _program(before=before + "\n"))
+    assert owned == {"wf": APPROVED}
+    assert not [item for item in gaps if "workflow" in item]
