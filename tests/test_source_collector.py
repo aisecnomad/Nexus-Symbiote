@@ -5504,8 +5504,23 @@ def _loader_scan(tmp_path: Path, body: str) -> tuple[dict[str, bool | None], lis
         ("LLM('org/model', None, 'auto', False, False)", None),
         # The same flag by name, as before, and False is recorded as not set, as by name.
         ("SentenceTransformer('org/model', trust_remote_code=True)", True),
-        # A position short of the flag's leaves it unset.
+        # A position short of the flag's leaves it unset, at the last position before it too.
         ("SentenceTransformer('org/model', None, None)", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, None)", None),
+        ("CrossEncoder('org/model', None, None, None, None, None)", None),
+        ("LLM('org/model', None, 'auto')", None),
+        # The releases that put the flag elsewhere: sentence-transformers 2.7 has it 7th, a
+        # CrossEncoder of 3.1 to 3.4 has it 9th and vllm 0.4.0 has it 4th.
+        ("SentenceTransformer('org/model', None, None, None, None, None, True)", True),
+        ("CrossEncoder('org/model', None, None, None, None, None, None, None, True)", True),
+        ("LLM('org/model', None, 'auto', True)", True),
+        # What those releases and the later ones have at the other position is no flag.
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, 'main')", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, 'cache')", None),
+        ("CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, {'a': 1})", None),
+        ("CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, 'main')", None),
+        ("LLM('org/model', None, 'auto', False, 4)", None),
+        ("LLM('org/model', None, 'auto', 0, 'x')", None),
     ],
 )
 def test_a_flag_given_by_position_is_read_from_the_sdks_signature(
@@ -5516,8 +5531,20 @@ def test_a_flag_given_by_position_is_read_from_the_sdks_signature(
     assert gaps == []
 
 
-def test_a_starred_argument_before_the_flags_position_is_a_gap_not_a_clean_record(tmp_path: Path):
-    found, gaps = _loader_scan(tmp_path, "args = ()\nSentenceTransformer('org/model', *args)\n")
+@pytest.mark.parametrize(
+    "call",
+    [
+        "SentenceTransformer('org/model', *args)",
+        # A starred argument at the flag's own position may hold it.
+        "SentenceTransformer('org/model', None, None, None, None, None, None, *args)",
+        "CrossEncoder('org/model', None, None, None, None, None, *args)",
+        "LLM('org/model', None, 'auto', False, *args)",
+    ],
+)
+def test_a_starred_argument_before_the_flags_position_is_a_gap_not_a_clean_record(
+    tmp_path: Path, call: str
+):
+    found, gaps = _loader_scan(tmp_path, "args = ()\n" + call + "\n")
     assert found == {"org/model": None}
     assert gaps == [f"app.py:6: {REMOTE}"]
 
@@ -5573,6 +5600,37 @@ def test_getattr_or_setattr_of_an_sdk_name_is_a_gap(tmp_path: Path, body: str):
 )
 def test_getattr_of_a_dunder_or_a_result_or_a_non_sdk_is_not_a_gap(tmp_path: Path, body: str):
     _, gaps = _loader_scan(tmp_path, "from pathlib import Path\n" + body + "\n")
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A class name, a model call and a name that is not known are each a way to a loader.
+        "getattr(AutoModel, 'Config')",
+        "getattr(AutoModel, 'generate')",
+        "getattr(AutoModel, 'from_pretrained')",
+        "name = input()\ngetattr(AutoModel, name)",
+        "import transformers\ngetattr(transformers, 'AutoModel')",
+    ],
+)
+def test_getattr_of_an_sdk_name_by_a_loader_a_class_or_an_unknown_name_is_a_gap(
+    tmp_path: Path, body: str
+):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert len(gaps) == 1 and _NOT_NAMED in gaps[0]
+
+
+def test_getattr_of_what_a_loader_made_is_not_a_gap_even_by_a_model_call_name(tmp_path: Path):
+    # The name passes the filter; what it is taken from is an instance, not an SDK name.
+    _, gaps = _loader_scan(
+        tmp_path, "reply = AutoModel.from_pretrained('org/model')\ngetattr(reply, 'generate')\n"
+    )
+    assert gaps == []
+
+
+def test_getattr_of_a_class_of_the_project_is_not_a_gap(tmp_path: Path):
+    _, gaps = _loader_scan(tmp_path, "class Mine: ...\ngetattr(Mine, 'from_pretrained', None)\n")
     assert gaps == []
 
 
@@ -5640,13 +5698,28 @@ def test_a_subclass_that_defines_its_own_constructor_is_not_read_as_the_sdk_clas
                 "AutoModel.from_pretrained('org/model')",
             )
         ),
-        "SentenceTransformer.encode = lambda self, text: text",
-        "AutoModel.cache, other = 1, 2",
+        "SentenceTransformer.__init__ = lambda self, name: None",
+        "AutoModel.__new__ = staticmethod(lambda cls, *args: object.__new__(cls))",
+        "AutoModel.from_pretrained, other = print, 2",
     ],
 )
 def test_assigning_an_attribute_of_a_weights_loader_is_a_gap(tmp_path: Path, body: str):
     _, gaps = _loader_scan(tmp_path, body + "\n")
     assert len(gaps) == 1 and gaps[0].startswith("app.py:") and _ASSIGNED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "SentenceTransformer.encode = lambda self, text: text",
+        "AutoModel._keys_to_ignore_on_load_unexpected = []",
+        "AutoModel.cache, other = 1, 2",
+        "transformers.AutoModel = print",
+    ],
+)
+def test_assigning_an_attribute_that_loads_no_model_is_not_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert gaps == []
 
 
 def test_assigning_an_attribute_of_an_sdk_that_loads_no_weights_is_not_a_gap(tmp_path: Path):
@@ -5679,3 +5752,73 @@ def test_a_subclass_of_a_class_that_loads_no_weights_is_not_read_as_an_sdk_call(
     )
     assert models(result) == {}
     assert list(result.surfaces_excluded) == [] and list(result.scan_failures) == []
+
+
+def _chain(length: int) -> str:
+    lines = ["class C1(SentenceTransformer): ..."]
+    lines += [f"class C{n}(C{n - 1}): ..." for n in range(2, length + 1)]
+    return "\n".join([*lines, f"C{length}('org/model', trust_remote_code=True)"])
+
+
+@pytest.mark.parametrize(("length", "read"), [(1, True), (4, True), (5, False), (6, False)])
+def test_a_class_is_read_as_the_loader_it_extends_up_to_four_classes_deep(
+    tmp_path: Path, length: int, read: bool
+):
+    found, gaps = _loader_scan(tmp_path, _chain(length) + "\n")
+    assert found == ({"org/model": True} if read else {})
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A metaclass, its own constructor, a constructor given as an attribute, and a base
+        # of its own that does any of them: the call is not the loader's, so it is not read as it.
+        "class Meta(type): ...\nclass Mine(SentenceTransformer, metaclass=Meta): ...",
+        "class Mine(SentenceTransformer):\n    def __new__(cls, *args, **kwargs): ...",
+        "def ini(self, name): ...\nclass Mine(SentenceTransformer):\n    __init__ = ini",
+        "class Meta(type): ...\nclass Base(metaclass=Meta): ...\nclass Mine(Base, SentenceTransformer): ...",
+        "class Mix:\n    def __init__(self): ...\nclass Mine(Mix, SentenceTransformer): ...",
+        "class Base(SentenceTransformer):\n    def __init__(self, name): ...\nclass Mine(Base): ...",
+    ],
+)
+def test_a_class_that_changes_how_its_loader_is_built_is_not_read_as_it(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_mixin_that_adds_nothing_does_not_hide_the_loader_it_is_mixed_with(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mix: ...\nclass Mine(Mix, SentenceTransformer): ...\n"
+        "Mine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "    @classmethod\n    def from_pretrained(cls, name):\n"
+        "        return super().from_pretrained(name, trust_remote_code=True)",
+        "    from_pretrained = classmethod(lambda cls, name: None)",
+    ],
+)
+def test_a_class_that_defines_the_loader_method_it_is_called_by_is_not_read_as_the_sdks(
+    tmp_path: Path, override: str
+):
+    # The override may pass options the call does not show, so ``Mine.from_pretrained('m')`` is
+    # no clean read of the SDK's. A call of the class itself is still its loader's.
+    found, gaps = _loader_scan(
+        tmp_path, "class Mine(AutoModel):\n" + override + "\nMine.from_pretrained('org/model')\n"
+    )
+    assert found == {} and gaps == []
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mine(SentenceTransformer):\n"
+        + override
+        + "\nMine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True} and gaps == []

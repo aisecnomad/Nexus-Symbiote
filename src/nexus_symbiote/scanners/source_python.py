@@ -79,6 +79,8 @@ _BUILTINS = frozenset(dir(builtins))
 _ANYTHING = frozenset({"builtins.object", "typing.Any", "typing_extensions.Any"})
 MAX_INHERITANCE = 4
 _REFLECTORS = frozenset({"builtins.getattr", "builtins.setattr"})
+# The attributes of a weights loader that a call loads a model through: assigning one changes it.
+_LOADING = CLASS_METHODS | MODEL_CALLS | frozenset({"__new__"})
 _ACCESSORS = frozenset({"builtins.getattr", "typing.cast", "typing_extensions.cast"})
 # What Python's containers, copy, next, min and max give, or a stub's class names, may be anything.
 _TAKES = (".choice", ".copy", ".deepcopy", ".get", ".max", ".min", ".next", ".pop", ".popitem",
@@ -266,6 +268,37 @@ def _loads_weights(origin: str) -> bool:
     _, symbol, _ = _split(origin)
     loads = symbol in WEIGHT_CLASSES or any(_under(origin, root) for root in WEIGHT_ROOTS)
     return loads and "(" not in origin
+
+
+def _adds(owner: ast.ClassDef, method: str | None) -> bool:
+    """Whether a class defines its own constructor, or the method called on it."""
+    names = {"__init__", "__new__"} if method is None else {method}
+    for statement in owner.body:
+        if isinstance(statement, _FUNCTIONS) and getattr(statement, "name", None) in names:
+            return True
+        targets: list[ast.expr] = []
+        if isinstance(statement, ast.Assign):
+            targets = list(statement.targets)
+        elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
+            targets = [statement.target]
+        if any(
+            isinstance(name, ast.Name) and name.id in names
+            for target in targets
+            for name in ast.walk(target)
+        ):
+            return True
+    return False
+
+
+_NOT_FLAGS = (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.JoinedStr, ast.Lambda)
+
+
+def _not_a_flag(value: ast.expr) -> bool:
+    """Whether an argument at a flag's position is plainly no flag, such as a string a
+    release's signature has there: a literal that is no bool, or a container."""
+    if isinstance(value, ast.Constant):
+        return not isinstance(value.value, bool)
+    return isinstance(value, _NOT_FLAGS)
 
 
 def _private(name: str) -> bool:
@@ -1314,37 +1347,45 @@ class PythonReader:
             target = targets.pop()
             if isinstance(target, (ast.Tuple, ast.List)):
                 targets.extend(target.elts)
-            elif isinstance(target, ast.Attribute):
+            elif isinstance(target, ast.Attribute) and target.attr in _LOADING:
                 owner = self.origin(module, target.value)
                 if owner is not None and not owner.startswith(LOCAL) and _sdk(owner):
                     if _loads_weights(owner):
                         self._found.gap(module.path, node.lineno, _REPLACED)
                         return
 
-    def _inherited(self, module: Module, function: ast.expr, depth: int = 0) -> str | None:
-        """The weights loader a project's class takes its constructor from, when it adds none."""
-        resolved = (
-            self._resolve(module, function.id, function)
-            if isinstance(function, ast.Name) and depth <= MAX_INHERITANCE
-            else None
-        )
+    def _inherited(
+        self, module: Module, function: ast.expr, method: str | None = None
+    ) -> str | None:
+        """The weights loader a project's class takes its constructor from, or the ``method``
+        called on it, when no class on the way changes either."""
+        found, plain = self._lineage(module, function, method, 0)
+        return found if plain else None
+
+    def _lineage(
+        self, module: Module, node: ast.expr, method: str | None, depth: int
+    ) -> tuple[str | None, bool]:
+        """The weights loader a project's class extends, and whether every project class on the
+        way, ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, no constructor of its own
+        and no ``method`` of its own. A class that does is not read as the loader."""
+        resolved = self._resolve(module, node.id, node) if isinstance(node, ast.Name) else None
         if resolved is None or len(resolved[1]) != 1:
-            return None
+            return None, True
         owner = resolved[1][0].node
-        if not isinstance(owner, ast.ClassDef) or owner.keywords:
-            return None
-        for statement in owner.body:
-            if isinstance(statement, _FUNCTIONS) and statement.name in ("__init__", "__new__"):
-                return None
+        if not isinstance(owner, ast.ClassDef):
+            return None, True
+        plain = depth < MAX_INHERITANCE and not owner.keywords and not _adds(owner, method)
+        found = None
         for base in owner.bases:
-            found = self.origin(module, base)
-            if found is not None and not found.startswith(LOCAL) and _sdk(found):
-                if _loads_weights(found):
-                    return found
-            inherited = self._inherited(module, base, depth + 1)
-            if inherited is not None:
-                return inherited
-        return None
+            origin = self.origin(module, base)
+            if origin is not None and not origin.startswith(LOCAL) and _sdk(origin):
+                if found is None and _loads_weights(origin):
+                    found = origin
+                continue
+            inherited, inherited_plain = self._lineage(module, base, method, depth + 1)
+            found = found or inherited
+            plain = plain and inherited_plain
+        return found, plain
 
     def _models(self, module: Module, call: ast.Call) -> None:
         """Record the literal model identifiers a call into an SDK, or an unknown callee, gives."""
@@ -1360,7 +1401,7 @@ class PythonReader:
             # A project's class that adds no constructor is the SDK class it extends.
             if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
                 # ``Mine.from_pretrained``, of a class that extends an SDK's loader.
-                owner = self._inherited(module, function.value)
+                owner = self._inherited(module, function.value, function.attr)
                 origin = origin if owner is None else f"{owner}.{function.attr}"
             else:
                 origin = self._inherited(module, function) or origin
@@ -1435,12 +1476,16 @@ class PythonReader:
         ) or not (isinstance(chosen, ast.Constant) and isinstance(only, str | None))
         routes = "" if origin is None or provided else _row(base, ROUTERS) or ""
         flags, opaque = [keywords.get("trust_remote_code")], [*spread, *held]
-        slot = _row(base, POSITIONAL_FLAGS) if origin is not None and "(" not in origin else None
-        if slot is not None and "trust_remote_code" not in keywords:
-            if any(isinstance(argument, ast.Starred) for argument in arguments[: slot + 1]):
+        slots = _row(base, POSITIONAL_FLAGS) if origin is not None and "(" not in origin else None
+        if slots is not None and "trust_remote_code" not in keywords:
+            if any(isinstance(argument, ast.Starred) for argument in arguments[: max(slots) + 1]):
                 opaque.append(arguments[0])
-            elif len(arguments) > slot:
-                flags.append(arguments[slot])
+            else:
+                flags += [
+                    arguments[slot]
+                    for slot in slots
+                    if slot < len(arguments) and not _not_a_flag(arguments[slot])
+                ]
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
         for options, named_options in given:
             if not (named_options or isinstance(options, _DICTS)):
