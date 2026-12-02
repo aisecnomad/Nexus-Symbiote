@@ -1427,6 +1427,12 @@ class PythonReader:
         kept = 0
         for value in values:
             texts, complete = self._spell(value)
+            held = _constant(value.node)
+            if len(values) > 1 and held is not None and not isinstance(held, str):
+                # A number or bytes beside the texts the argument can hold is no model the
+                # reader read, though an SDK may make one of it: ``"m1" if c else 4``.
+                self._unread.add(point)
+                continue
             if not texts and complete:
                 # A fallback that names no model, such as None, leaves it to the variables.
                 self._set_by_environment(module, value.variables, point)

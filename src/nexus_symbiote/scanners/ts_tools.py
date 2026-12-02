@@ -28,6 +28,7 @@ isolated in a separate process.
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import re
 import sys
@@ -1300,14 +1301,64 @@ def _parse(source: bytes, jsx: bool, seconds: float) -> Tree:
     raise _RefusedError("TypeScript parsing exceeded its time limit")
 
 
+def _source_tree(source: bytes, suffix: str) -> Tree:
+    scale = max(1.0, limits.current().syntax_bytes / limits.DEFAULTS.syntax_bytes)
+    return _parse(source, _JSX.get(suffix, False), MAX_PARSE_SECONDS * scale)
+
+
+def typescript_identifiers(source: bytes, suffix: str) -> Iterator[tuple[int, str]]:
+    """Yield physical line numbers and identifier spellings from a bounded UTF-8 tree."""
+    root = _source_tree(source, suffix).root_node
+    if root.has_error:
+        raise _RefusedError("invalid syntax")
+    for node in _nodes(root, limits.bound("ts-nodes")):
+        if node.child_count == 0 and (
+            node.type in {"identifier", "shorthand_property_identifier_pattern"}
+            or node.type.endswith("_identifier")
+        ):
+            yield node.start_point.row + 1, _name(node)
+
+
+# UTF-8 of U+2028 and U+2029, which ECMAScript reads as line terminators.
+_LINE_SEPARATOR_BYTES = re.compile(rb"\xe2\x80[\xa8\xa9]")
+# Leaves whose text a line separator stays part of: a string, template or JSX text.
+_LITERAL_LEAVES = frozenset({"string_fragment", "escape_sequence", "jsx_text"})
+
+
+def typescript_literal_separators(source: bytes, suffix: str) -> frozenset[int]:
+    """Byte offsets of the line and paragraph separators in ``source`` that stay text.
+
+    ECMAScript keeps U+2028 and U+2029 inside a string or template literal, JSX text and a
+    block comment. Anywhere else, in a ``//`` comment above all, one ends the line an editor
+    shows as one, so what follows it runs as code. The classification is bounded by the
+    parse; a file the grammar cannot parse is refused like its identifiers.
+    """
+    offsets = [match.start() for match in _LINE_SEPARATOR_BYTES.finditer(source)]
+    if not offsets:
+        return frozenset()
+    root = _source_tree(source, suffix).root_node
+    if root.has_error:
+        raise _RefusedError("invalid syntax")
+    inside: set[int] = set()
+    for node in _nodes(root, limits.bound("ts-nodes")):
+        if node.named_child_count:
+            continue
+        if node.type in _LITERAL_LEAVES or (
+            node.type == "comment" and (node.text or b"").startswith(b"/*")
+        ):
+            first = bisect.bisect_left(offsets, node.start_byte)
+            last = bisect.bisect_left(offsets, node.end_byte)
+            inside.update(offsets[first:last])
+    return frozenset(inside)
+
+
 def _collect_source(
     content: bytes, path: Path, result: ScanResult, known: KnownValues | None
 ) -> None:
     text = source_text(content)
     # The parser reads UTF-8; the file digest stays that of the bytes as stored.
     source = content if content[:2] not in UTF16_BYTE_ORDER_MARKS else text.encode("utf-8")
-    scale = max(1.0, limits.current().syntax_bytes / limits.DEFAULTS.syntax_bytes)
-    tree = _parse(source, _JSX.get(path.suffix, False), MAX_PARSE_SECONDS * scale)
+    tree = _source_tree(source, path.suffix)
     root = tree.root_node
     location = path.as_posix()
     javascript = path.suffix in _JAVASCRIPT
