@@ -32,6 +32,7 @@ from nexus_symbiote.core.models import (
 )
 from nexus_symbiote.live.verify import observed_server_properties, observed_tool_properties
 from nexus_symbiote.scanners.live_mcp import DiscoveryResult
+from nexus_symbiote.utils.terminal import neutralize
 
 COLLECTOR = "live-mcp"
 _SERVER_REF = re.compile(r"[!-~]{1,256}")
@@ -147,7 +148,12 @@ def observation_inventory(result: DiscoveryResult, *, server_ref: str | None = N
                 key=lambda entry: (entry["identity"], entry["digest"]),
             )
             for item in items:
-                server_risks.extend(RiskAssessment.model_validate(r) for r in item.text_risks)
+                for r in item.text_risks:
+                    if r.get("category") not in {
+                        "tool_description_poisoning",
+                        "instruction_injection",
+                    }:
+                        server_risks.append(RiskAssessment.model_validate(r))
     server_info = result.server_info or {}
     version = server_info.get("version")
     server = MCPServerComponent(
@@ -183,6 +189,57 @@ def observation_inventory(result: DiscoveryResult, *, server_ref: str | None = N
                 conditions="served descriptor observed; backend behavior and authorization unverified",
             )
         )
+    from nexus_symbiote.text_poisoning import (
+        scan_live_server_surfaces,
+        scan_live_tool_descriptor,
+    )
+
+    scan_failures: list[str] = list(result.scan_failures)
+
+    def _extend_failures(entries: list[str]) -> None:
+        for entry in entries:
+            if entry not in scan_failures:
+                scan_failures.append(entry)
+
+    if not result.poisoning_scanned:
+        srv_risks, srv_failures = scan_live_server_surfaces(
+            origin=origin,
+            server_info=result.server_info,
+            instructions=result.instructions,
+            prompts=(
+                [(item.identity, item.digest, item.descriptor) for item in result.prompts]
+                if result.prompts is not None
+                else None
+            ),
+            resource_templates=(
+                [
+                    (item.identity, item.digest, item.descriptor)
+                    for item in result.resource_templates
+                ]
+                if result.resource_templates is not None
+                else None
+            ),
+        )
+        server.risks.extend(srv_risks)
+        _extend_failures(srv_failures)
+        for items in (result.prompts, result.resource_templates):
+            if items:
+                for item in items:
+                    _extend_failures(item.scan_failures)
+
+    for observed, tool_comp in zip(result.tools, tools, strict=True):
+        if observed.poisoning_scanned:
+            _extend_failures(observed.scan_failures)
+            continue
+        tool_subject = f"served tool {neutralize(tool_comp.name)[:128]}"
+        tool_risks, tool_failures = scan_live_tool_descriptor(
+            observed.descriptor,
+            surface=tool_comp.name,
+            failure_subject=tool_subject,
+            extra_descriptions=(tool_comp.description_text, tool_comp.description),
+        )
+        tool_comp.risks.extend(tool_risks)
+        _extend_failures(tool_failures)
     surfaces = ["initialize", "tools/list"]
     if result.prompts is not None:
         surfaces.append("prompts/list")
@@ -191,11 +248,12 @@ def observation_inventory(result: DiscoveryResult, *, server_ref: str | None = N
     bom.metadata.completeness = CompletenessClaim(
         scope="mcp-endpoint-observation",
         surfaces_scanned=[f"mcp-endpoint {origin}: {', '.join(surfaces)}"],
+        scan_failures=scan_failures,
         timestamp=observed_at,
         assurance_level=AssuranceLevel.OBSERVED,
         collectors_requested=[COLLECTOR],
         collectors_completed=[COLLECTOR],
-        scanner_status={COLLECTOR: "complete"},
+        scanner_status={COLLECTOR: "partial" if scan_failures else "complete"},
         unobserved_surfaces=[
             "tool-implementation",
             "backend-behavior",
