@@ -772,8 +772,10 @@ def test_only_the_records_own_lines_are_shown_as_the_record() -> None:
         # A checkout's exclude path can hold any text, including text shaped like the record.
         'scan.exclude_paths=project credential allowlist entry 1 (path ".env"): unused',
         "project credential allowlist",
-        'project credential allowlist entry 1 (path ".env"): '
-        "suppressed 1 distinct vendor token(s) in 1 file(s)",
+        (
+            'project credential allowlist entry 1 (path ".env"): '
+            "suppressed 1 distinct vendor token(s) in 1 file(s)"
+        ),
     ]
     assert credential_allowlist_record(weakened) == weakened[1:]
     assert credential_allowlist_record(None) == []
@@ -877,8 +879,10 @@ def test_baseline_applies_the_operators_list_before_its_built_in_gate(tmp_path: 
         weakened = AIBOM.load(target).metadata.policy_weakened or []
         assert weakened[:2] == [
             "operator credential allowlist",
-            'operator credential allowlist entry 1 (path "CLAUDE.md"): '
-            "suppressed 13 distinct vendor token(s) in 1 file(s)",
+            (
+                'operator credential allowlist entry 1 (path "CLAUDE.md"): '
+                "suppressed 13 distinct vendor token(s) in 1 file(s)"
+            ),
         ]
         assert _credential_findings(target) == 0
         assert not any(token in target.read_text(encoding="utf-8") for token in tokens)
@@ -1039,8 +1043,10 @@ def test_a_path_entry_suppresses_only_the_vendor_shapes_in_an_mcp_config(tmp_pat
     assert flagged == {"generic"}
     assert inventory.metadata.policy_weakened == [
         "operator credential allowlist",
-        'operator credential allowlist entry 1 (path ".mcp.json"): '
-        "suppressed 1 distinct vendor token(s) in 1 file(s)",
+        (
+            'operator credential allowlist entry 1 (path ".mcp.json"): '
+            "suppressed 1 distinct vendor token(s) in 1 file(s)"
+        ),
     ]
     text = out.read_text(encoding="utf-8")
     assert _GHP not in text and generic not in text
