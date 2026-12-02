@@ -15,6 +15,7 @@ import os
 import re
 import string
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import IO, Any, Literal
 
@@ -44,6 +45,9 @@ MAX_FILTER_CHARS = 512
 MAX_FIELD_CHARS = 2048
 REDACT_WINDOW = 4096
 MAX_REPLY_BYTES = 256 * 1024
+# What one tools/call may redact, so its cost is bounded per reply, not per field.
+REDACT_BUDGET = 2 * MAX_REPLY_BYTES
+_REDACTION_LEFT: ContextVar[float] = ContextVar("redaction_left", default=float("inf"))
 DEFAULT_MAX_ITEMS = 200
 DEFAULT_LIST_LIMIT = 50
 MAX_TRIFECTA_EVIDENCE = 20
@@ -209,9 +213,10 @@ class FrameError(ValueError):
 
 
 def _clean_text(value: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
-    raw = str(value)
-    if len(raw) > REDACT_WINDOW:
+    raw = str(value).encode("utf-8", "backslashreplace").decode("utf-8")
+    if len(raw) > min(REDACT_WINDOW, _REDACTION_LEFT.get()):
         return f"[withheld: {len(raw)} characters exceed the display bound]"
+    _REDACTION_LEFT.set(_REDACTION_LEFT.get() - len(raw))
     # Redact the whole string before slicing so a quoted secret closing anywhere is masked.
     cleaned = neutralize(redact_text(raw))
     if len(raw) > max_chars or len(cleaned) > max_chars:
@@ -632,10 +637,13 @@ class OfflineMCPServer:
     def _dispatch_tool(self, req_id: Any, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
         if (err := _validate_tool_args(name, args)) is not None:
             return self._error(req_id, -32602, err)
+        budget = _REDACTION_LEFT.set(REDACT_BUDGET)
         try:
             payload = getattr(self, f"_tool_{name}")(args)
         except (ValueError, RecursionError) as exc:
             return self._tool_result(req_id, {"error": _clean_text(exc)}, is_error=True)
+        finally:
+            _REDACTION_LEFT.reset(budget)
         return self._tool_result(req_id, payload, is_error=False)
 
     def _tool_inventory_summary(self, _args: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -832,6 +840,8 @@ class OfflineMCPServer:
         paged_keys = (*ref_list_keys, *_DECLARED_LIST_KEYS)
         reachable_set = {component_ref, *raw.get("reachable_components", [])}
         adv_entries = [e for e in self._advisories if e.component_ref in reachable_set]
+        # SHA-bound advisories are cleaned first: inventory text cannot spend their budget.
+        adv_page = [self._advisory_dict(e) for e in adv_entries[offset : offset + limit]]
         self_adv_entries = [
             e for e in self._self_reported_advisories if e.component_ref in reachable_set
         ]
@@ -865,7 +875,6 @@ class OfflineMCPServer:
             cleaned["shared_credential_surfaces_total"] = len(raw_shared)
             cleaned["shared_credential_holders_total"] = len(pairs)
             truncated = truncated or (offset + len(page_pairs) < len(pairs))
-        adv_page = [self._advisory_dict(e) for e in adv_entries[offset : offset + limit]]
         cleaned["ref_handle"] = self._ref_to_handle[component_ref]
         cleaned["offset"], cleaned["limit"] = offset, limit
         cleaned["advisory_coverage"] = self._advisory_coverage
@@ -931,11 +940,7 @@ class OfflineMCPServer:
         doc: dict[str, Any] = {
             "kind": _clean_text(finding.kind),
             "severity": finding.severity.value,
-            "scope_ref": (
-                self._ref_to_display[finding.scope_ref]
-                if finding.scope_ref in self._ref_to_display
-                else _clean_text(finding.scope_ref)
-            ),
+            "scope_ref": self._ref_entry(finding.scope_ref)["bom_ref"],
             "summary": _clean_text(finding.summary),
             "component_refs": [self._ref_entry(r) for r in ranked_refs],
             "component_refs_total": len(comp_refs_all),

@@ -6,7 +6,6 @@ import io
 import json
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -14,17 +13,23 @@ import pytest
 
 from nexus_symbiote.advisories import AdvisoryReport
 from nexus_symbiote.core.aibom import AIBOM, DependencyEdge
-from nexus_symbiote.core.hashing import hash_bytes
-from nexus_symbiote.core.models import AgentComponent, ToolComponent
+from nexus_symbiote.core.enums import RiskSeverity
+from nexus_symbiote.core.hashing import hash_bytes, parse_json_strict
+from nexus_symbiote.core.models import AgentComponent, RiskAssessment, ToolComponent
 from nexus_symbiote.mcp_server import (
     MAX_REPLY_BYTES,
+    REDACT_BUDGET,
+    REDACT_WINDOW,
     OfflineMCPServer,
     _cap_reply_payload,
     _clean_text,
     run_mcp_server_streams,
 )
 from nexus_symbiote.modes import Mode, enforce
+from nexus_symbiote.trifecta import FlowFinding, TrifectaReport
+from nexus_symbiote.utils.secrets import redact_text
 from nexus_symbiote.vex_decisions import load_advisory_report
+from tests.support import scaling_ratio
 
 _TOKEN = "ghp_" + "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78"  # noqa: S105
 _TOOLS = (
@@ -92,7 +97,7 @@ def test_limit_bounds_every_returned_list() -> None:
 
 
 def test_graph_error_does_not_echo_a_credential_cut_by_the_clip() -> None:
-    ref = "r" * 158 + ":" + _TOKEN + "tail"
+    ref = "r" * 159 + ":" + _TOKEN + "tail"
     assert _TOKEN[:12] not in _clean_text(ref)
     bom = AIBOM(
         components=[ToolComponent(bom_ref="tool:victim", name="victim")],
@@ -121,23 +126,32 @@ def test_probe_reaches_the_quoted_value_horizon() -> None:
 
 
 def test_token_tail_stripping_scales_linearly() -> None:
-    def cost(run: int) -> float:
-        text = "a" * run + "!" + "b" * (14_000 - run)
-        best = float("inf")
-        for _ in range(5):
-            start = time.perf_counter()
-            _clean_text(text)
-            best = min(best, time.perf_counter() - start)
-        return best
+    # Within the window and past the 2,048-character clip, the clipped head is a run of token
+    # characters, a "!", and more of them. Each start in the first run reads up to the "!"
+    # under a ``[...]+$`` pattern, so that run costs its square; ``rstrip`` stops at the "!".
+    # The text's length is fixed, so linear work keeps a ratio near 1 (quadratic: 4.6 to 5).
+    def strip(scale: int) -> None:
+        run = 480 * scale
+        text = "a" * run + "!" + "b" * (2100 - run)
+        assert _clean_text(text).startswith("a" * run + "!...")
 
-    assert cost(2400) < 8 * cost(600)
+    assert scaling_ratio(strip, factor=4) < 2.5
 
 
-def _loaded_server(tmp_path: Path, *, checked: int, errors: list[str]) -> OfflineMCPServer:
+def _loaded_server(
+    tmp_path: Path,
+    *,
+    checked: int,
+    errors: list[str],
+    advisories: list[dict[str, Any]] | None = None,
+) -> OfflineMCPServer:
     bom = AIBOM(components=[ToolComponent(bom_ref="tool:victim", name="victim")])
     digest = hash_bytes(bom.to_native_json().encode())
     report = AdvisoryReport(
-        components_checked=checked, errors=errors, inventory_sha256=digest, advisories=[]
+        components_checked=checked,
+        errors=errors,
+        inventory_sha256=digest,
+        advisories=advisories or [],
     ).to_dict()
     path = tmp_path / "advisories.json"
     path.write_text(json.dumps(report), encoding="utf-8")
@@ -255,9 +269,6 @@ def test_wire_cap_fallback_without_structured_content() -> None:
 
 
 def test_clean_text_masks_long_quoted_cookie_and_shrinking_prefix_secret() -> None:
-    from nexus_symbiote.core.enums import RiskSeverity
-    from nexus_symbiote.core.models import RiskAssessment
-
     cookie_raw = 'Cookie: session="FIRST_WORD LEAKED_COOKIE_SECRET ' + "x " * 1500 + '"'
     assert "LEAKED_COOKIE_SECRET" not in _clean_text(cookie_raw)
     assert "Cookie: session=***" in _clean_text(cookie_raw)
@@ -291,8 +302,6 @@ def test_clean_text_masks_long_quoted_cookie_and_shrinking_prefix_secret() -> No
 
 
 def test_request_id_recovery_rejects_lone_surrogates_and_duplicate_top_level_ids() -> None:
-    from nexus_symbiote.core.hashing import parse_json_strict
-
     for raw in (
         '{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}',
         '{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}',
@@ -328,23 +337,17 @@ def test_request_id_recovery_rejects_lone_surrogates_and_duplicate_top_level_ids
 
 
 def _count_redacted(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    import nexus_symbiote.mcp_server as mod
-
     seen: list[int] = []
-    real = mod.redact_text
 
     def counting(text: str) -> str:
         seen.append(len(text))
-        return real(text)
+        return redact_text(text)
 
-    monkeypatch.setattr(mod, "redact_text", counting)
+    monkeypatch.setattr("nexus_symbiote.mcp_server.redact_text", counting)
     return seen
 
 
 def _findings_bom(n: int, size: int, *, names: int = 0) -> AIBOM:
-    from nexus_symbiote.core.enums import RiskSeverity
-    from nexus_symbiote.core.models import RiskAssessment
-
     big = "z" * size
     risks = [
         RiskAssessment(severity=RiskSeverity.HIGH, category=big, detail=big, recommendation=big)
@@ -358,8 +361,6 @@ def _findings_bom(n: int, size: int, *, names: int = 0) -> AIBOM:
 def test_redaction_work_is_bounded_per_page_and_at_startup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from nexus_symbiote.mcp_server import REDACT_WINDOW
-
     seen = _count_redacted(monkeypatch)
     server = OfflineMCPServer(_findings_bom(100, 1_000_000, names=200))
     assert sum(seen) <= (1 + 200 * 2) * REDACT_WINDOW
@@ -369,8 +370,6 @@ def test_redaction_work_is_bounded_per_page_and_at_startup(
 
 
 def test_window_boundary_is_shown_and_one_longer_is_withheld() -> None:
-    from nexus_symbiote.mcp_server import REDACT_WINDOW
-
     exact = "w " * (REDACT_WINDOW // 2)
     shown = _clean_text(exact)
     assert len(exact) == REDACT_WINDOW and shown.startswith("w w w")
@@ -382,9 +381,6 @@ def test_window_boundary_is_shown_and_one_longer_is_withheld() -> None:
 
 
 def test_withheld_text_shows_no_content_in_any_tool_reply() -> None:
-    from nexus_symbiote.core.enums import RiskSeverity
-    from nexus_symbiote.core.models import RiskAssessment
-
     marker = "SENTINEL_" + "Q" * 5000
     bom = AIBOM(
         components=[
@@ -412,3 +408,198 @@ def test_withheld_text_shows_no_content_in_any_tool_reply() -> None:
         text = json.dumps(_call(server, name, args))
         assert "SENTINEL" not in text and "QQQQ" not in text
     assert "withheld" in json.dumps(_call(server, "get_findings", {}))
+
+
+# Round 4: M-1 (redaction bounded per reply), F-1 (lone surrogates) and L-2 (cleaned fields).
+
+
+def _alias(i: int) -> str:
+    return (f"ALIAS{i:04d} {_TOKEN} " + "token=a " * 512)[:REDACT_WINDOW]
+
+
+def _alias_server(field: str, count: int = 300) -> OfflineMCPServer:
+    row = {"id": "CVE-2026-0001", "severity": "high", field: [_alias(i) for i in range(count)]}
+    holder = ToolComponent(bom_ref="tool:victim", name="victim", properties={"advisories": [row]})
+    return OfflineMCPServer(AIBOM(components=[holder]))
+
+
+@pytest.mark.parametrize(
+    ("field", "name", "args"),
+    [
+        ("aliases", "get_advisories", {"limit": 1}),
+        ("fixed_versions", "get_advisories", {"limit": 1}),
+        ("aliases", "blast_radius", {"component_ref": "tool:victim", "limit": 1}),
+        ("fixed_versions", "blast_radius", {"component_ref": "tool:victim", "limit": 1}),
+    ],
+)
+def test_one_tool_call_redacts_at_most_the_reply_budget(
+    monkeypatch: pytest.MonkeyPatch, field: str, name: str, args: dict[str, Any]
+) -> None:
+    # 300 entries of 4,096 characters, each under the window: 1,228,800 characters that
+    # round 3 redacted on every call, whatever the reply could show.
+    server = _alias_server(field)
+    seen = _count_redacted(monkeypatch)
+    _call(server, name, args)
+    assert REDACT_WINDOW < sum(seen) <= REDACT_BUDGET
+
+
+# The advisory's id and component_ref ("CVE-2026-0001", "tool:victim") are redacted first.
+_SIX_ALIASES = 6 * REDACT_WINDOW + 24
+_WITHHELD = f"[withheld: {REDACT_WINDOW} characters exceed the display bound]"
+
+
+def _shown_aliases(server: OfflineMCPServer) -> list[str]:
+    content = _call(server, "get_advisories", {})["structuredContent"]
+    (row,) = content["self_reported_advisories"]
+    return [alias for alias in row["aliases"] if alias != _WITHHELD]
+
+
+def test_text_past_the_budget_is_withheld_by_its_length_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("nexus_symbiote.mcp_server.REDACT_BUDGET", _SIX_ALIASES)
+    server = _alias_server("aliases", count=40)
+    seen = _count_redacted(monkeypatch)
+    reply = _call(server, "get_advisories", {})
+    # Only six entries were read; the other 34 show their length, no content and no hash.
+    assert seen.count(REDACT_WINDOW) == 6
+    (row,) = reply["structuredContent"]["self_reported_advisories"]
+    assert [alias[:9] for alias in row["aliases"][:6]] == [f"ALIAS{i:04d}" for i in range(6)]
+    assert row["aliases"][6:] == [_WITHHELD] * 34
+    assert _TOKEN[4:16] not in json.dumps(reply) and "ALIAS0006" not in json.dumps(reply)
+
+
+def test_each_tool_call_starts_a_fresh_budget_and_none_applies_outside_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("nexus_symbiote.mcp_server.REDACT_BUDGET", _SIX_ALIASES)
+    hostile = _alias_server("aliases", count=40)
+    assert [alias[:9] for alias in _shown_aliases(hostile)] == [f"ALIAS{i:04d}" for i in range(6)]
+    # Outside a call nothing is spent: a text under the window is still read whole.
+    assert _clean_text("w " * 2000).startswith("w w w")
+    # A server built after a spent call still shows its names, and accepts string ids.
+    after = OfflineMCPServer(AIBOM(components=[ToolComponent(bom_ref="tool:a", name="plain")]))
+    listed = _call(after, "list_components", {})["structuredContent"]["components"]
+    assert [item["name"] for item in listed] == ["plain"]
+    reply = hostile.handle_message({"jsonrpc": "2.0", "id": "req-7", "method": "ping"})
+    assert reply == {"jsonrpc": "2.0", "id": "req-7", "result": {}}
+    # The next call on the same server gets the whole budget again.
+    assert len(_shown_aliases(hostile)) == 6
+
+
+def test_bound_advisories_are_redacted_before_inventory_text_in_blast_radius(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bound = {"id": "CVE-2026-BOUND", "bom_ref": "tool:victim", "severity": "high"}
+    bound["summary"] = "bound summary stays readable"
+    server = _loaded_server(tmp_path, checked=1, errors=[], advisories=[bound])
+    hostile = {
+        "subject": "tool:victim",
+        "limitations": [f"L{i:04d} " + "x " * 2040 for i in range(200)],
+        "reachable_components": [],
+    }
+    monkeypatch.setattr("nexus_symbiote.mcp_server.compute_blast_radius", lambda *_: hostile)
+    monkeypatch.setattr("nexus_symbiote.mcp_server.REDACT_BUDGET", 4 * REDACT_WINDOW)
+    content = _call(server, "blast_radius", {"component_ref": "tool:victim"})
+    assert content["isError"] is False
+    (advisory,) = content["structuredContent"]["reachable_advisories"]
+    assert advisory["summary"] == "bound summary stays readable"
+    # The inventory's own text, read after the advisory, is what ran out of budget.
+    assert content["structuredContent"]["limitations"][-1].startswith("[withheld:")
+
+
+@pytest.mark.parametrize(("name", "args"), _TOOLS)
+def test_a_lone_surrogate_in_the_inventory_leaves_every_reply_valid_i_json(
+    name: str, args: dict[str, Any]
+) -> None:
+    lone = "half\ud800pair"
+    victim = ToolComponent(
+        bom_ref="tool:victim",
+        name=lone,
+        version=lone,
+        risks=[RiskAssessment(severity=RiskSeverity.HIGH, category=lone, detail=lone)],
+    )
+    reply = OfflineMCPServer(AIBOM(components=[victim])).handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }
+    )
+    assert reply is not None and "error" not in reply
+    assert parse_json_strict(json.dumps(reply)) == reply
+    text = json.dumps(reply["result"]["structuredContent"])
+    if name == "minimum_elements":
+        # Its CycloneDX export refuses the value, and says so; it does not blame the request.
+        assert reply["result"]["isError"] is True and "lone surrogate" in text
+    else:
+        assert reply["result"]["isError"] is False, reply
+        if name in {"list_components", "get_findings", "evidence_profile"}:
+            assert "half\\\\ud800pair" in text  # The escape text, not the surrogate.
+
+
+def test_a_lone_surrogate_is_shown_as_its_escape_text() -> None:
+    assert _clean_text("half\ud800pair") == "half\\ud800pair"
+    assert _clean_text("\U0001f600 pair") == "\U0001f600 pair"
+
+
+_DIRTY = f"x {_TOKEN} \x1b[31mred"
+
+
+def _dirty_advisory_server(field: str) -> OfflineMCPServer:
+    row: dict[str, Any] = {"id": "CVE-2026-0002", "severity": "high"}
+    row[field] = [_DIRTY] if field == "aliases" else _DIRTY
+    holder = ToolComponent(bom_ref="tool:victim", name="victim", properties={"advisories": [row]})
+    return OfflineMCPServer(AIBOM(components=[holder]))
+
+
+def _dirty_trifecta(monkeypatch: pytest.MonkeyPatch, field: str) -> OfflineMCPServer:
+    texts = {"summary": "s", "recommendation": "r", field: _DIRTY}
+    finding = FlowFinding(
+        kind="lethal_trifecta",
+        severity=RiskSeverity.HIGH,
+        scope_ref="tool:victim",
+        summary=texts["summary"],
+        component_refs=("tool:victim",),
+        evidence=(),
+        recommendation=texts["recommendation"],
+    )
+    report = TrifectaReport(scopes_evaluated=1, findings=(finding,), shadowed_refs=())
+    monkeypatch.setattr("nexus_symbiote.mcp_server.analyze_trifecta", lambda _bom: report)
+    return OfflineMCPServer(AIBOM(components=[ToolComponent(bom_ref="tool:victim", name="v")]))
+
+
+@pytest.mark.parametrize(
+    ("field", "tool"),
+    [
+        ("aliases", "get_advisories"),
+        ("package", "get_advisories"),
+        ("version", "list_components"),
+        ("category", "get_findings"),
+        ("summary", "trifecta_flows"),
+        ("recommendation", "trifecta_flows"),
+    ],
+)
+def test_every_inventory_text_field_is_redacted_and_neutralized(
+    monkeypatch: pytest.MonkeyPatch, field: str, tool: str
+) -> None:
+    if tool == "get_advisories":
+        server = _dirty_advisory_server(field)
+    elif tool == "trifecta_flows":
+        server = _dirty_trifecta(monkeypatch, field)
+    else:
+        risk = RiskAssessment(severity=RiskSeverity.HIGH, category="c", detail="d")
+        if field == "category":
+            risk = RiskAssessment(severity=RiskSeverity.HIGH, category=_DIRTY, detail="d")
+        victim = ToolComponent(
+            bom_ref="tool:victim",
+            name="victim",
+            version=_DIRTY if field == "version" else "1.0",
+            risks=[risk],
+        )
+        server = OfflineMCPServer(AIBOM(components=[victim]))
+    text = json.dumps(_call(server, tool, {}))
+    assert _TOKEN[4:16] not in text
+    assert "\\u001b" not in text and "\x1b" not in text
+    assert "red" in text  # The field was shown, not dropped.
