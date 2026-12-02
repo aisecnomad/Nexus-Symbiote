@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ast
 import builtins
+import re
 import sys
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -329,6 +331,32 @@ _RISKY_ATTRIBUTES = frozenset(
 _RISKY_MODULES = frozenset({"builtins", "importlib"})
 
 
+# What the files of a project store by name, as an attribute of anything but ``self`` or in a
+# namespace (``module.Mine = x``, ``setattr(module, "Mine", x)``, ``module.__dict__["Mine"] = x``,
+# ``update(Mine=x)``): any of them may bind the name of a class another file defines anew. The
+# text is searched, strings and comments included, so that code built from a string is met too.
+_STORED = re.compile(
+    r"""
+    (?<!\bself)\.[ \t]*([^\W\d]\w*)[ \t]*(?::[^=\n]+)?(?:[-+*/%&|^@]|//|>>|<<|\*\*)?=(?!=)
+    | \b(?:setattr|delattr)\s*\([^,()]*,\s*(["'])([^\W\d]\w*)\2
+    | __dict__\s*\[\s*(["'])([^\W\d]\w*)\4
+    | \b(?:globals|locals|vars)\s*\([^()]*\)\s*\[\s*(["'])([^\W\d]\w*)\6
+    | \.\s*(?:update|setdefault)\s*\(\s*\{?\s*(?:(["'])([^\W\d]\w*)\8|([^\W\d]\w*)\s*=)
+    """,
+    re.VERBOSE,
+)
+# What stores by a name the file does not spell, which may rebind any name of another file.
+_WILD = re.compile(
+    r"""
+    \b(?:setattr|delattr)\s*\((?!\s*self\s*,)[^,()]*,\s*(?!["'])
+    | (?<!self\.)\b__dict__\b
+    | \bvars\s*\(\s*[^)\s]
+    | (?<![.\w])(?:exec|eval)\s*\(
+    """,
+    re.VERBOSE,
+)
+
+
 def _itself(node: ast.AST) -> bool:
     """``self`` or ``super()``, which stand for an instance, not for a class of the file."""
     return (isinstance(node, ast.Name) and node.id == "self") or (
@@ -519,6 +547,9 @@ class PythonReader:
         self._reads: dict[int, tuple[str, ast.expr | None] | None] = {}
         self._lineages: dict[tuple[int, str | None, int], tuple[str | None, bool]] = {}
         self._owned: dict[int, frozenset[str]] = {}
+        # What every file of the project stores by name, noted before any is read.
+        self._stores: set[str] = set()
+        self._wild = False
         self._spelled: dict[int, _Spelling] = {}
         # Whether every call a name is given to as options is an SDK's, by name.
         self._sdk_options: dict[str, bool] = {}
@@ -528,6 +559,16 @@ class PythonReader:
         self._steps = 0
         self._cut = False
         self._shallow = False
+
+    def observe(self, text: str) -> None:
+        """Note what a file of the project stores by name, whatever it names: another file of the
+        project may rebind, so, a class the files read here define. Call it for every file before
+        ``add`` is called for any."""
+        if not text.isascii():
+            text = unicodedata.normalize("NFKC", text)
+        for found in _STORED.finditer(text):
+            self._stores.update(name for name in found.groups() if name and name.isidentifier())
+        self._wild = self._wild or _WILD.search(text) is not None
 
     def add(self, path: str, text: str) -> None:
         """Analyse one file that may import a known SDK; files come one at a time, in order."""
@@ -1488,8 +1529,10 @@ class PythonReader:
         ``method`` of its own. A class the reader cannot see into may add one: it is not plain."""
         if (
             module.loud
+            or self._wild
             or not isinstance(node, ast.Name)
             or node.id in module.stored
+            or node.id in self._stores
             or node.id in module.imports
             or node.id in module.unfollowed
             or module.starred
@@ -1547,14 +1590,18 @@ class PythonReader:
             deferred = origin == "functools.partial"
             function, arguments = arguments[0], arguments[1:]
             origin = self.origin(module, function)
+        through = False
         if origin is not None and origin.startswith(LOCAL) and "(" not in origin:
             # A project's class that adds no constructor is the SDK class it extends.
             if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
                 # ``Mine.from_pretrained``, of a class that extends an SDK's loader.
                 owner = self._inherited(module, function.value, function.attr)
+                through = owner is not None
                 origin = origin if owner is None else f"{owner}.{function.attr}"
             else:
-                origin = self._inherited(module, function) or origin
+                read = self._inherited(module, function)
+                through = read is not None
+                origin = read or origin
         local = self._project_callee(module, function, origin)
         if (_library(origin) or _python(origin)) and (
             _hops(function) <= 1 or _class_member((origin or "").split("()", 1)[0])
@@ -1593,6 +1640,11 @@ class PythonReader:
         for key in MODEL_KEYWORDS:
             if key in keywords and (key != "repo_id" or symbol in REPO_ID_CLASSES):
                 found.append((keywords[key], embedding or key in EMBEDDING_KEYWORDS))
+        if through:
+            # The bases a file names are read in that file only, and another module of the
+            # project may change the class: a model given to it by keyword stays the gap it is
+            # on ``main``, whatever the file says, though the model is recorded as read.
+            self._given.update((value.lineno, value.col_offset) for value, _ in found)
         position = (
             _row(base, POSITIONAL_MODELS) if origin is not None and "(" not in origin else None
         )
