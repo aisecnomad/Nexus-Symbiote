@@ -34,7 +34,7 @@ from nexus_symbiote.scanners.source_references import (
 from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.validators.completeness import CompletenessValidator
 from nexus_symbiote.validators.integrity import IntegrityValidator
-from tests.support import load_script, otlp_export, otlp_span
+from tests.support import load_script, otlp_export, otlp_span, scaling_ratio
 
 PLANTED = "sk-proj-" + "Zq7" * 16
 UNREAD = "bound to a value the collector cannot read as a model; not inventoried"
@@ -5472,3 +5472,1418 @@ def test_a_value_beside_text_that_is_no_text_is_not_read(
     result = scan(tmp_path, {"app.py": source})
     assert set(models(result)) == found
     assert list(result.surfaces_excluded) == [unread("app.py", 3)] * gaps
+
+
+# Call shapes that load a model and were recorded wrongly, or not at all, with no gap
+# (issue #482). Each case must fail on the collector before the fix and pass after it.
+LOADERS = (
+    "from sentence_transformers import CrossEncoder, SentenceTransformer\n"
+    "from transformers import AutoModel, pipeline\n"
+    "from vllm import LLM\n"
+    "from functools import partial\n"
+)
+_NOT_NAMED = "an SDK name is reached with getattr or setattr"
+_ASSIGNED = "an attribute of an SDK loader is assigned"
+_PARTIAL = "a model loader is bound with functools.partial"
+
+
+THROUGH = (
+    "given to a class of the project that is read through its bases in this file only, and "
+    "another module may change it"
+)
+
+
+def _loader_scan_all(tmp_path: Path, body: str) -> tuple[dict[str, bool | None], list[str]]:
+    result = scan(tmp_path, {"app.py": LOADERS + body})
+    found = {name: model.trust_remote_code for name, model in models(result).items()}
+    return found, [*result.surfaces_excluded, *result.scan_failures]
+
+
+def _loader_scan(tmp_path: Path, body: str) -> tuple[dict[str, bool | None], list[str]]:
+    """What a program records, and its gaps but the one that a class read through its bases has."""
+    found, gaps = _loader_scan_all(tmp_path, body)
+    return found, [gap for gap in gaps if THROUGH not in gap]
+
+
+@pytest.mark.parametrize(
+    ("body", "remote"),
+    [
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, True)", True),
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, False)", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, flag())", True),
+        ("CrossEncoder('org/model', None, None, None, None, None, True)", True),
+        ("LLM('org/model', None, 'auto', False, True)", True),
+        ("LLM('org/model', None, 'auto', False, False)", None),
+        # The same flag by name, as before, and False is recorded as not set, as by name.
+        ("SentenceTransformer('org/model', trust_remote_code=True)", True),
+        # A position short of the flag's leaves it unset, at the last position before it too.
+        ("SentenceTransformer('org/model', None, None)", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, None)", None),
+        ("CrossEncoder('org/model', None, None, None, None, None)", None),
+        ("LLM('org/model', None, 'auto')", None),
+        # The releases that put the flag elsewhere: sentence-transformers 2.7 has it 7th, a
+        # CrossEncoder of 3.1 to 3.4 has it 9th and vllm 0.4.0 has it 4th.
+        ("SentenceTransformer('org/model', None, None, None, None, None, True)", True),
+        ("CrossEncoder('org/model', None, None, None, None, None, None, None, True)", True),
+        ("LLM('org/model', None, 'auto', True)", True),
+        # A false literal or an empty container at either position is no flag, as at the other.
+        ("SentenceTransformer('org/model', None, None, None, None, None, None, None)", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, '', 0)", None),
+        ("SentenceTransformer('org/model', None, None, None, None, None, [], {})", None),
+        ("CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, (), '', 0)", None),
+        ("LLM('org/model', None, 'auto', 0, None)", None),
+        # A pipeline's flag is 14th up to transformers 4.45 and 15th from 4.46.
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 11}True)", True),
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 12}True)", True),
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 10}True)", None),
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 13}True)", None),
+        (f"pipeline('text-generation', 'org/model', {'None, ' * 13}None)", None),
+    ],
+)
+def test_a_flag_given_by_position_is_read_from_the_sdks_signature(
+    tmp_path: Path, body: str, remote: bool | None
+):
+    found, gaps = _loader_scan(tmp_path, "def flag(): ...\n" + body + "\n")
+    assert found == {"org/model": remote}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "SentenceTransformer('org/model', *args)",
+        # A starred argument at the flag's own position may hold it.
+        "SentenceTransformer('org/model', None, None, None, None, None, None, *args)",
+        "CrossEncoder('org/model', None, None, None, None, None, *args)",
+        "LLM('org/model', None, 'auto', False, *args)",
+    ],
+)
+def test_a_starred_argument_before_the_flags_position_is_a_gap_not_a_clean_record(
+    tmp_path: Path, call: str
+):
+    found, gaps = _loader_scan(tmp_path, "args = ()\n" + call + "\n")
+    assert found == {"org/model": None}
+    assert gaps == [f"app.py:6: {REMOTE}"]
+
+
+@pytest.mark.parametrize(
+    ("body", "model", "remote"),
+    [
+        ("pipeline('text-generation', 'org/model', trust_remote_code=True)", "org/model", True),
+        ("pipeline('text-generation', 'org/model')", "org/model", None),
+        (
+            "pipeline('text-generation', model='org/model', trust_remote_code=True)",
+            "org/model",
+            True,
+        ),
+    ],
+)
+def test_a_pipelines_model_is_its_second_positional_argument(
+    tmp_path: Path, body: str, model: str, remote: bool | None
+):
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {model: remote}
+    assert gaps == []
+
+
+def test_a_task_alone_is_not_a_model(tmp_path: Path):
+    found, gaps = _loader_scan(tmp_path, "pipeline('text-generation')\n")
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "getattr(AutoModel, 'from_pretrained')('org/model', trust_remote_code=True)",
+        "load = getattr(AutoModel, 'from_pretrained')\nload('org/model', trust_remote_code=True)",
+        "setattr(AutoModel, 'from_pretrained', print)",
+    ],
+)
+def test_getattr_or_setattr_of_an_sdk_name_is_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert len(gaps) == 1 and gaps[0].startswith("app.py:") and _NOT_NAMED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "getattr(AutoModel, '__name__')",
+        "getattr(Path('x'), 'name')",
+        "getattr(object(), 'from_pretrained')",
+        "getattr(Path, 'from_pretrained')",
+        "import json\ngetattr(json, 'from_pretrained')",
+        "getattr(AutoModel, 'config_class', None)",
+        "reply = AutoModel.from_pretrained('org/model')\ngetattr(reply, 'config', None)",
+    ],
+)
+def test_getattr_of_a_dunder_or_a_result_or_a_non_sdk_is_not_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, "from pathlib import Path\n" + body + "\n")
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A class name, a model call and a name that is not known are each a way to a loader.
+        "getattr(AutoModel, 'Config')",
+        "getattr(AutoModel, 'generate')",
+        "getattr(AutoModel, 'from_pretrained')",
+        "name = input()\ngetattr(AutoModel, name)",
+        "import transformers\ngetattr(transformers, 'AutoModel')",
+    ],
+)
+def test_getattr_of_an_sdk_name_by_a_loader_a_class_or_an_unknown_name_is_a_gap(
+    tmp_path: Path, body: str
+):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert len(gaps) == 1 and _NOT_NAMED in gaps[0]
+
+
+def test_getattr_of_what_a_loader_made_is_not_a_gap_even_by_a_model_call_name(tmp_path: Path):
+    # The name passes the filter; what it is taken from is an instance, not an SDK name.
+    _, gaps = _loader_scan(
+        tmp_path, "reply = AutoModel.from_pretrained('org/model')\ngetattr(reply, 'generate')\n"
+    )
+    assert gaps == []
+
+
+def test_getattr_of_a_class_of_the_project_is_not_a_gap(tmp_path: Path):
+    _, gaps = _loader_scan(tmp_path, "class Mine: ...\ngetattr(Mine, 'from_pretrained', None)\n")
+    assert gaps == []
+
+
+def test_a_partial_of_a_weights_loader_is_a_gap_because_its_later_call_sets_options(
+    tmp_path: Path,
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "partial(AutoModel.from_pretrained, 'org/model')(trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": None}
+    assert len(gaps) == 1 and gaps[0].startswith("app.py:") and _PARTIAL in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "partial(AutoModel.from_pretrained, 'org/model', trust_remote_code=True)",
+        "partial(print, 'org/model')",
+    ],
+)
+def test_a_partial_that_says_the_flag_or_loads_nothing_is_not_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mine(SentenceTransformer):\n    pass\nMine('org/model', trust_remote_code=True)",
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer): ...",
+                "class Deeper(Mine): ...",
+                "Deeper('org/model', trust_remote_code=True)",
+            )
+        ),
+        "class Mine(AutoModel): ...\nMine.from_pretrained('org/model', trust_remote_code=True)",
+    ],
+)
+def test_a_class_that_extends_an_sdk_class_is_that_sdk_class(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_subclass_that_defines_its_own_constructor_is_not_read_as_the_sdk_class(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mine(SentenceTransformer):\n"
+        "    def __init__(self, name):\n"
+        "        super().__init__(name)\n"
+        "Mine('org/model')\n",
+    )
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\n".join(
+            (
+                "AutoModel.from_pretrained = partial(AutoModel.from_pretrained, trust_remote_code=True)",
+                "AutoModel.from_pretrained('org/model')",
+            )
+        ),
+        "SentenceTransformer.__init__ = lambda self, name: None",
+        "AutoModel.__new__ = staticmethod(lambda cls, *args: object.__new__(cls))",
+        "AutoModel.from_pretrained, other = print, 2",
+    ],
+)
+def test_assigning_an_attribute_of_a_weights_loader_is_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert len(gaps) == 1 and gaps[0].startswith("app.py:") and _ASSIGNED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "SentenceTransformer.encode = lambda self, text: text",
+        "AutoModel._keys_to_ignore_on_load_unexpected = []",
+        "AutoModel.cache, other = 1, 2",
+        "transformers.AutoModel = print",
+    ],
+)
+def test_assigning_an_attribute_that_loads_no_model_is_not_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert gaps == []
+
+
+def test_assigning_an_attribute_of_an_sdk_that_loads_no_weights_is_not_a_gap(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "import openai\nimport litellm\nopenai.api_key = 'x'\nlitellm.drop_params = True\n"
+        },
+    )
+    assert list(result.surfaces_excluded) == [] and list(result.scan_failures) == []
+
+
+def test_the_control_with_the_flag_by_name_is_unchanged(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path, "AutoModel.from_pretrained('org/model', trust_remote_code=True)\n"
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_subclass_of_a_class_that_loads_no_weights_is_not_read_as_an_sdk_call(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "from langchain_core.tools import BaseTool\n"
+            "class Mine(BaseTool): ...\n"
+            "def build(**kwargs):\n"
+            "    return Mine(name='x', **kwargs)\n"
+        },
+    )
+    assert models(result) == {}
+    assert list(result.surfaces_excluded) == [] and list(result.scan_failures) == []
+
+
+def _chain(length: int) -> str:
+    lines = ["class C1(SentenceTransformer): ..."]
+    lines += [f"class C{n}(C{n - 1}): ..." for n in range(2, length + 1)]
+    return "\n".join([*lines, f"C{length}('org/model', trust_remote_code=True)"])
+
+
+@pytest.mark.parametrize(("length", "read"), [(1, True), (4, True), (5, False), (6, False)])
+def test_a_class_is_read_as_the_loader_it_extends_up_to_four_classes_deep(
+    tmp_path: Path, length: int, read: bool
+):
+    found, gaps = _loader_scan(tmp_path, _chain(length) + "\n")
+    assert found == ({"org/model": True} if read else {})
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A metaclass, its own constructor, a constructor given as an attribute, and a base
+        # of its own that does any of them: the call is not the loader's, so it is not read as it.
+        "class Meta(type): ...\nclass Mine(SentenceTransformer, metaclass=Meta): ...",
+        "class Mine(SentenceTransformer):\n    def __new__(cls, *args, **kwargs): ...",
+        "def ini(self, name): ...\nclass Mine(SentenceTransformer):\n    __init__ = ini",
+        "class Meta(type): ...\nclass Base(metaclass=Meta): ...\nclass Mine(Base, SentenceTransformer): ...",
+        "class Mix:\n    def __init__(self): ...\nclass Mine(Mix, SentenceTransformer): ...",
+        "class Base(SentenceTransformer):\n    def __init__(self, name): ...\nclass Mine(Base): ...",
+        # A decorator may give back another class, and a dataclass makes its own constructor.
+        "def deco(cls): return cls\n@deco\nclass Mine(SentenceTransformer): ...",
+        "from dataclasses import dataclass\n@dataclass\nclass Mine(SentenceTransformer):\n    n: int = 0",
+        # The same inside a block of the class body, which runs as the class is made.
+        "class Mine(SentenceTransformer):\n    if True:\n        def __init__(self, name): ...",
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer):",
+                "    try:",
+                "        def __init__(self, name): ...",
+                "    except ImportError: ...",
+            )
+        ),
+        "class Mine(SentenceTransformer):\n    with open('f'):\n        __init__ = print",
+        "class Mine(SentenceTransformer):\n    for _ in (1,):\n        def __new__(cls, *args): ...",
+        # A generic base is read through its subscript, to the class that adds a constructor.
+        "\n".join(
+            (
+                "from typing import Generic, TypeVar",
+                "T = TypeVar('T')",
+                "class Base(Generic[T]):",
+                "    def __init__(self, name): ...",
+                "class Mine(Base[int], SentenceTransformer): ...",
+            )
+        ),
+    ],
+)
+def test_a_class_that_changes_how_its_loader_is_built_is_not_read_as_it(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_mixin_that_adds_nothing_does_not_hide_the_loader_it_is_mixed_with(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mix: ...\nclass Mine(Mix, SentenceTransformer): ...\n"
+        "Mine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "\n".join(
+            (
+                "    @classmethod",
+                "    def from_pretrained(cls, name):",
+                "        return super().from_pretrained(name, trust_remote_code=True)",
+            )
+        ),
+        "    from_pretrained = classmethod(lambda cls, name: None)",
+    ],
+)
+def test_a_class_that_defines_the_loader_method_it_is_called_by_is_not_read_as_the_sdks(
+    tmp_path: Path, override: str
+):
+    # The override may pass options the call does not show, so ``Mine.from_pretrained('m')`` is
+    # no clean read of the SDK's. A call of the class itself is still its loader's.
+    found, gaps = _loader_scan(
+        tmp_path, "class Mine(AutoModel):\n" + override + "\nMine.from_pretrained('org/model')\n"
+    )
+    assert found == {} and gaps == []
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mine(SentenceTransformer):\n"
+        + override
+        + "\nMine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True} and gaps == []
+
+
+@pytest.mark.parametrize("project", [True, False])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "from mixmod import Mix\nclass Mine(Mix, SentenceTransformer): ...",
+        "from mixmod import Mix\nclass Mine(SentenceTransformer, Mix): ...",
+        "import mixmod\nclass Mine(mixmod.Mix, SentenceTransformer): ...",
+        "import mixmod\nclass Mine(mixmod.Meta, SentenceTransformer): ...",
+        "from abcd import Mix\nclass Mine(Mix, SentenceTransformer): ...",
+        "from typingx import Mix\nclass Mine(Mix, SentenceTransformer): ...",
+        "from mixmod import Mix\nAlias = Mix\nclass Mine(Alias, SentenceTransformer): ...",
+        "from mixmod import Mix\nclass Mine(Mix[int], SentenceTransformer): ...",
+        "from mixmod import Mix\nclass Base(Mix): ...\nclass Mine(Base, SentenceTransformer): ...",
+        "def make(): ...\nclass Mine(make(), SentenceTransformer): ...",
+        "bases = ()\nclass Mine(*bases, SentenceTransformer): ...",
+    ],
+)
+def test_a_base_the_reader_cannot_see_into_may_change_construction_so_it_is_not_read_as_the_loader(
+    tmp_path: Path, body: str, project: bool
+):
+    # ``Mix.__init__`` may pass ``trust_remote_code=True``: a call of the class is no clean read
+    # of the SDK's, so it is no record, as when classes were not read at all.
+    files = {"app.py": LOADERS + body + "\nMine('org/model')\n"}
+    if project:
+        files["mixmod.py"] = (
+            "class Mix:\n    def __init__(self, name, **kwargs):\n"
+            "        super().__init__(name, trust_remote_code=True, **kwargs)\n"
+            "class Meta(type):\n    def __call__(cls, *args, **kwargs): ...\n"
+        )
+    result = scan(tmp_path, files)
+    assert models(result) == {}
+    assert [*result.surfaces_excluded, *result.scan_failures] == []
+
+
+@pytest.mark.parametrize(
+    "bases",
+    [
+        "SentenceTransformer, object",
+        "SentenceTransformer, Generic[T]",
+        "SentenceTransformer, typing.Generic[T]",
+        "abc.ABC, SentenceTransformer",
+        "SentenceTransformer, Protocol",
+        "SentenceTransformer, ExtProtocol",
+        "Plain[int], SentenceTransformer",
+    ],
+)
+def test_a_base_that_changes_no_construction_leaves_the_class_read_as_the_loader(
+    tmp_path: Path, bases: str
+):
+    prelude = (
+        "import abc\nimport typing\nfrom typing import Generic, Protocol, TypeVar\n"
+        "from typing_extensions import Protocol as ExtProtocol\n"
+        "T = TypeVar('T')\nclass Plain(Generic[T]): ...\n"
+    )
+    found, gaps = _loader_scan(
+        tmp_path, prelude + f"class Mine({bases}): ...\nMine('org/model', trust_remote_code=True)\n"
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer):",
+                "    def build(self):",
+                "        def __init__(): ...",
+                "        return __init__",
+            )
+        ),
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer):",
+                "    def build(self):",
+                "        __new__ = 1",
+                "        return __new__",
+            )
+        ),
+        "class Mine(SentenceTransformer):\n    pick = lambda: [__init__ for __init__ in ()]",
+        "class Mine(SentenceTransformer):\n    class Inner:\n        def __init__(self): ...",
+        # A comprehension is a scope of its own, and a name that is read is not one that is bound.
+        "class Mine(SentenceTransformer):\n    xs = [__init__ for __init__ in range(1)]",
+        "class Mine(SentenceTransformer):\n    ys = {__new__: 1 for __new__ in ()}",
+        "class Mine(SentenceTransformer):\n    default = dict.fromkeys((__init__,))",
+        "class Mine(SentenceTransformer):\n    zs = {__init__ for __init__ in range(1)}",
+        "class Mine(SentenceTransformer):\n    ws = (__new__ for __new__ in range(1))",
+        "class Mine(SentenceTransformer):\n    pick = lambda: (__init__ := 1)",
+    ],
+)
+def test_a_name_a_method_binds_is_no_constructor_of_the_class(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mine(Mine, SentenceTransformer): ...",
+        "class Mine(Other, SentenceTransformer): ...\nclass Other(Mine): ...",
+        "class Mine(One): ...\nclass One(Two): ...\nclass Two(Mine, SentenceTransformer): ...",
+    ],
+)
+def test_classes_that_extend_one_another_are_not_read_and_do_not_end_the_scan(
+    tmp_path: Path, body: str
+):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_class_reached_by_a_short_and_a_long_arm_is_as_deep_as_the_long_one(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class D(SentenceTransformer): ...\nclass C(D): ...\nclass P(C): ...\n"
+        "class Y(C): ...\nclass X(Y): ...\nclass Mine(P, X): ...\n"
+        "Mine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize("order", [("ctor", "method"), ("method", "ctor")])
+def test_a_class_is_read_for_its_constructor_and_not_for_the_loader_method_it_overrides(
+    tmp_path: Path, order: tuple[str, str]
+):
+    # The same class, called both ways in one file: each call is read for what it runs.
+    calls = {
+        "ctor": "Mine('org/model', trust_remote_code=True)",
+        "method": "Mine.from_pretrained('org/other')",
+    }
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mine(SentenceTransformer):\n"
+        "    @classmethod\n"
+        "    def from_pretrained(cls, name):\n"
+        "        return super().from_pretrained(name)\n"
+        + "\n".join(calls[call] for call in order)
+        + "\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A name the file imports and also defines may be either one when it runs.
+        "\n".join(
+            (
+                "try:",
+                "    from mixmod import Mix",
+                "except ImportError:",
+                "    class Mix: ...",
+                "class Mine(Mix, SentenceTransformer): ...",
+            )
+        ),
+        "\n".join(
+            (
+                "from typing import TYPE_CHECKING",
+                "if TYPE_CHECKING:",
+                "    from mixmod import Mix",
+                "else:",
+                "    class Mix: ...",
+                "class Mine(Mix, SentenceTransformer): ...",
+            )
+        ),
+        "from mixmod import Mix\nclass Mix: ...\nclass Mine(Mix, SentenceTransformer): ...",
+        "class Mix: ...\nfrom mixmod import Mix\nclass Mine(Mix, SentenceTransformer): ...",
+        "import mixmod as Mix\nclass Mix: ...\nclass Mine(Mix, SentenceTransformer): ...",
+        # A star import may bind any name, so a class the file defines may not be the one used.
+        "from mixmod import *\nclass Mix: ...\nclass Mine(Mix, SentenceTransformer): ...",
+        # The class that is called is the one that is both imported and defined.
+        "from mixmod import Mine\nclass Mine(SentenceTransformer): ...",
+        "class Mine(SentenceTransformer): ...\nfrom mixmod import Mine",
+    ],
+)
+def test_a_name_the_file_imports_and_also_defines_is_not_read_as_the_class_it_defines(
+    tmp_path: Path, body: str
+):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(("bases", "remote"), [("A, B", True), ("B, A", None)])
+def test_a_class_with_two_arms_is_read_as_the_loader_of_the_first_arm(
+    tmp_path: Path, bases: str, remote: bool | None
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class A(SentenceTransformer): ...\nclass B(CrossEncoder): ...\n"
+        + f"class Mine({bases}): ...\n"
+        + "Mine('org/model', None, None, None, None, None, None, True)\n",
+    )
+    assert found == {"org/model": remote}
+    assert gaps == []
+
+
+def test_the_lineages_of_a_file_are_not_kept_for_the_next_file():
+    found = Declarations(ScanResult(scanner_name="source"))
+    reader = source_python.PythonReader(found, frozenset({"a.py", "b.py"}))
+    reader.add("a.py", LOADERS + "class Mine(SentenceTransformer): ...\nMine('org/model')\n")
+    assert reader._lineages == {}
+    assert reader._owned == {}
+
+
+@pytest.mark.parametrize("base", ["Exception", "dict", "int", "type", "BaseException"])
+def test_of_the_builtins_only_object_is_a_base_that_changes_nothing(tmp_path: Path, base: str):
+    found, gaps = _loader_scan(
+        tmp_path,
+        f"class Mine({base}, SentenceTransformer): ...\nMine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_class_defined_twice_is_not_read_as_either_definition(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "\n".join(
+            (
+                "import random",
+                "if random.random():",
+                "    class Mine(SentenceTransformer): ...",
+                "else:",
+                "    class Mine(SentenceTransformer):",
+                "        def __init__(self, name): ...",
+                "Mine('org/model', trust_remote_code=True)",
+                "",
+            )
+        ),
+    )
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_base_subscripted_twice_is_read_through_both_subscripts(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "\n".join(
+            (
+                "from typing import Generic, TypeVar",
+                "T = TypeVar('T')",
+                "class Plain(Generic[T]): ...",
+                "class Mine(Plain[int][str], SentenceTransformer): ...",
+                "Mine('org/model', trust_remote_code=True)",
+                "",
+            )
+        ),
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mine(SentenceTransformer):\n    class __init__: ...",
+        "class Mine(SentenceTransformer):\n    from mixmod import init as __init__",
+        "class Mine(SentenceTransformer):\n    import mixmod as __init__",
+        "class Mine(SentenceTransformer):\n    import __init__.sub",
+        "class Mine(SentenceTransformer):\n    from mixmod import __new__",
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer):",
+                "    try:",
+                "        pass",
+                "    except Exception as __init__:",
+                "        pass",
+            )
+        ),
+        "class Mine(SentenceTransformer):\n    match 1:\n        case __init__:\n            pass",
+        "class Mine(SentenceTransformer):\n    match [1]:\n        case [*__init__]:\n            pass",
+        "class Mine(SentenceTransformer):\n    match {}:\n        case {**__init__}:\n            pass",
+        "class Mine(SentenceTransformer):\n    with open('f') as __init__:\n        pass",
+        "class Mine(SentenceTransformer):\n    (__init__ := print)",
+    ],
+)
+def test_every_way_a_class_body_binds_a_constructor_is_one(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_class_with_its_own_constructor_is_still_the_loader_for_a_loader_method(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mine(AutoModel):\n    def __init__(self, config): ...\n"
+        + "Mine.from_pretrained('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_name_imported_by_a_path_too_long_to_follow_is_not_a_class_of_the_file(
+    tmp_path: Path,
+):
+    # The import is a gap of its own; the name it binds is still not the class defined after it.
+    long_path = ".".join(["a"] * 150)
+    result = scan(
+        tmp_path,
+        {
+            "app.py": LOADERS
+            + f"from {long_path} import Mix\n"
+            + "class Mix: ...\nclass Mine(Mix, SentenceTransformer): ...\n"
+            + "Mine('org/model', trust_remote_code=True)\n"
+        },
+    )
+    assert models(result) == {}
+    assert any(CUT in gap for gap in [*result.surfaces_excluded, *result.scan_failures])
+
+
+def test_two_classes_of_one_name_in_different_functions_are_each_read_for_themselves(
+    tmp_path: Path,
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "\n".join(
+            (
+                "def first():",
+                "    class Mine(SentenceTransformer): ...",
+                "    return Mine('org/first', trust_remote_code=True)",
+                "def second():",
+                "    class Mine(SentenceTransformer):",
+                "        def __init__(self, name): ...",
+                "    return Mine('org/second', trust_remote_code=True)",
+                "",
+            )
+        ),
+    )
+    assert found == {"org/first": True}
+    assert gaps == []
+
+
+def test_an_async_loader_method_of_a_class_is_a_method_of_its_own(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "\n".join(
+            (
+                "class Mine(AutoModel):",
+                "    @classmethod",
+                "    async def from_pretrained(cls, name): ...",
+                "Mine.from_pretrained('org/model', trust_remote_code=True)",
+                "",
+            )
+        ),
+    )
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_very_long_chain_of_classes_is_not_read_and_does_not_exhaust_the_stack(tmp_path: Path):
+    found, gaps = _loader_scan(tmp_path, _chain(3000) + "\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_hierarchy_of_classes_with_many_bases_each_is_read_in_linear_time(tmp_path: Path):
+    def run(scale: int) -> None:
+        width = 8 * scale
+        lines = ["class C4(SentenceTransformer): ..."]
+        for level in range(3, -1, -1):
+            lines.append(f"class C{level}({', '.join([f'C{level + 1}'] * width)}): ...")
+        lines.append("C0('org/model', trust_remote_code=True)")
+        scan(tmp_path / str(scale), {"app.py": LOADERS + "\n".join(lines) + "\n"})
+
+    assert scaling_ratio(run) < 10
+
+
+@pytest.mark.parametrize(
+    ("bases", "remote"),
+    [("SentenceTransformer, CrossEncoder", True), ("CrossEncoder, SentenceTransformer", None)],
+)
+def test_a_class_is_read_as_the_first_loader_it_extends(
+    tmp_path: Path, bases: str, remote: bool | None
+):
+    # A call runs the constructor of the first base that has one, so its positions are the ones
+    # read: the flag is 8th for a SentenceTransformer, and is not at the 7th or 9th of the other.
+    found, gaps = _loader_scan(
+        tmp_path,
+        f"class Mine({bases}): ...\nMine('org/model', None, None, None, None, None, None, True)\n",
+    )
+    assert found == {"org/model": remote}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # What another release has at the other position: a revision, a cache folder, a size.
+        "SentenceTransformer('org/model', None, None, None, None, None, None, 'main')",
+        "SentenceTransformer('org/model', None, None, None, None, None, 'cache')",
+        "SentenceTransformer('org/model', None, None, None, None, None, None, 1)",
+        "SentenceTransformer('org/model', None, None, None, None, None, None, 'yes')",
+        "SentenceTransformer('org/model', None, None, None, None, None, None, 1.5)",
+        "SentenceTransformer('org/model', None, None, None, None, None, None, b'x')",
+        "CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, {'a': 1})",
+        "CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, 'main')",
+        "CrossEncoder('org/model', 1, 512, 'cpu', {}, {}, None, None, 1)",
+        "LLM('org/model', None, 'auto', False, 4)",
+        "LLM('org/model', None, 'auto', False, 'yes')",
+        "LLM('org/model', None, 'auto', 0, 'x')",
+        "LLM('org/model', None, 'auto', 'x')",
+        f"pipeline('text-generation', 'org/model', {'None, ' * 11}'yes')",
+        f"pipeline('text-generation', 'org/model', {'None, ' * 12}1)",
+    ],
+)
+def test_a_text_or_a_number_that_is_true_at_a_flags_position_is_a_gap(tmp_path: Path, body: str):
+    # Libraries read the flag by its truth, so the value may be the flag in the release that has it
+    # there, and a parameter of another kind in another: it is not known to be no flag.
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {"org/model": None}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
+
+
+@pytest.mark.parametrize("plain", ["{1}", "(1, 2)", "f'{x}'", "lambda: 0", "{'a': 1}", "[1]"])
+def test_a_set_a_tuple_a_text_template_or_a_lambda_at_a_flags_position_is_a_gap(
+    tmp_path: Path, plain: str
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        f"x = 1\nSentenceTransformer('org/model', None, None, None, None, None, {plain}, {plain})\n",
+    )
+    assert found == {"org/model": None}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
+
+
+def test_a_flag_by_name_is_the_only_one_read_when_the_other_position_holds_another_argument(
+    tmp_path: Path,
+):
+    # ``cache_folder`` is 7th for sentence-transformers 3 and later: a name there is not the flag.
+    found, gaps = _loader_scan(
+        tmp_path,
+        "cache = '.'\nSentenceTransformer('org/model', None, None, None, None, None, cache, "
+        "trust_remote_code=False)\n",
+    )
+    assert found == {"org/model": None}
+    assert gaps == []
+
+
+def test_the_positions_of_a_constructor_are_not_read_from_a_method_of_what_it_made(
+    tmp_path: Path,
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "SentenceTransformer('org/model').encode('x', None, None, None, None, None, True, "
+        "model='org/other')\n",
+    )
+    assert found == {"org/model": None, "org/other": None}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Loop(Loop): ...\nLoop('org/model', trust_remote_code=True)",
+        "class A(B): ...\nclass B(A): ...\nA('org/model', trust_remote_code=True)",
+        "class Loop(Loop, SentenceTransformer): ...\nLoop('org/model', trust_remote_code=True)",
+    ],
+)
+def test_cyclic_class_inheritance_does_not_recurse_unboundedly(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {} and gaps == []
+
+
+def test_diamond_inheritance_of_plain_mixin_still_reads_loader(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mix: ...\nclass Left(Mix): ...\nclass Right(Mix, SentenceTransformer): ...\n"
+        "class Mine(Left, Right): ...\nMine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True} and gaps == []
+
+
+# The second review of #484: a class read as the loader it extends must not turn what ``main``
+# gave a gap into a clean record, when the file changes the class in a way the reader does not
+# follow, and a flag by position, or a getattr, must not stop the scan or read as no flag.
+INJECT = "def inject(self, *args, **kwargs): ...\n"
+KEYWORD_CALL = "Mine(model_name_or_path='org/model')\n"
+POSITIONAL_CALL = "Mine('org/model')\n"
+LOUD = {
+    "a hook of a base, __init_subclass__": (
+        "class Base(SentenceTransformer):\n    def __init_subclass__(cls, **kwargs): ...\n"
+        "class Mine(Base): ...\n"
+    ),
+    "an async hook": (
+        "class Base(SentenceTransformer):\n    async def __init_subclass__(cls): ...\n"
+        "class Mine(Base): ...\n"
+    ),
+    "a descriptor's __set_name__": (
+        "class D:\n    def __set_name__(self, owner, name): ...\n"
+        "class Mine(SentenceTransformer):\n    x = D()\n"
+    ),
+    "a subscripted base's __class_getitem__": (
+        "class Base(SentenceTransformer):\n    def __class_getitem__(cls, item): ...\n"
+        "class Mine(Base[int]): ...\n"
+    ),
+    "a metaclass's __prepare__": (
+        "class Meta(type):\n    def __prepare__(mcs, name, bases): ...\n"
+        "class Mine(SentenceTransformer): ...\n"
+    ),
+    "an __mro_entries__": (
+        "class Other:\n    def __mro_entries__(self, bases): ...\n"
+        "class Mine(SentenceTransformer): ...\n"
+    ),
+    "__init_subclass__ assigned to a base": (
+        INJECT
+        + "class Base(SentenceTransformer): ...\nBase.__init_subclass__ = classmethod(inject)\n"
+        "class Mine(Base): ...\n"
+    ),
+    "__set_name__ assigned to a descriptor's class": (
+        INJECT
+        + "class D: ...\nD.__set_name__ = inject\nclass Mine(SentenceTransformer):\n    x = D()\n"
+    ),
+    "__class_getitem__ assigned": (
+        INJECT
+        + "class Base(SentenceTransformer): ...\nBase.__class_getitem__ = classmethod(inject)\n"
+        "class Mine(Base[int]): ...\n"
+    ),
+    "setattr of a hook": (
+        INJECT + "class Base(SentenceTransformer): ...\n"
+        "setattr(Base, '__init_subclass__', classmethod(inject))\nclass Mine(Base): ...\n"
+    ),
+    "the defaults of a constructor changed": (
+        "class Mine(SentenceTransformer): ...\nMine.__init__.__defaults__ = (None,)\n"
+    ),
+    "the code of a loader replaced": (
+        INJECT + "class Mine(SentenceTransformer): ...\n"
+        "Mine.from_pretrained.__func__.__code__ = inject.__code__\n"
+    ),
+    "setattr on an attribute of a constructor": (
+        "class Mine(SentenceTransformer): ...\nsetattr(Mine.__init__, '__defaults__', ())\n"
+    ),
+    "the constructor of an instance's class": (
+        "class Mine(SentenceTransformer):\n    def swap(self):\n"
+        "        self.__class__.__init__ = None\n"
+    ),
+    "the name rebound by an attribute of a module": (
+        "import sys\nclass Other: ...\nclass Mine(SentenceTransformer): ...\n"
+        "sys.modules[__name__].Mine = Other\n"
+    ),
+    "the name rebound by setattr on a module": (
+        "import sys\nclass Other: ...\nclass Mine(SentenceTransformer): ...\n"
+        "setattr(sys.modules[__name__], 'Mine', Other)\n"
+    ),
+    "the name deleted from a module": (
+        "import sys\nclass Mine(SentenceTransformer): ...\ndelattr(sys.modules[__name__], 'Mine')\n"
+    ),
+    "the name deleted from a module by del": (
+        "import sys\nclass Mine(SentenceTransformer): ...\ndel sys.modules[__name__].Mine\n"
+    ),
+    "type.__delattr__": (
+        "class Mine(SentenceTransformer): ...\ntype.__delattr__(Mine, '__init__')\n"
+    ),
+    "the name of a base rebound by an attribute of a module": (
+        "import sys\nclass Other: ...\nclass Base(SentenceTransformer): ...\nclass Mine(Base): ...\n"
+        "sys.modules[__name__].Base = Other\n"
+    ),
+    "setattr of a harmless name on any object": (
+        "class Mine(SentenceTransformer): ...\nconfig = object()\nsetattr(config, 'x', 1)\n"
+    ),
+    "setattr of an instance": (
+        "class Mine(SentenceTransformer):\n    def put(self):\n        setattr(self, 'x', 1)\n"
+    ),
+    "globals() read": "class Mine(SentenceTransformer): ...\nnames = globals().get('x')\n",
+    "vars() read": "class Mine(SentenceTransformer): ...\nother = vars(Mine)\n",
+    "locals() read": "class Mine(SentenceTransformer): ...\nlocal = locals()['x']\n",
+    "object.__setattr__ of an instance": (
+        "class Mine(SentenceTransformer):\n    def put(self, name, value):\n"
+        "        object.__setattr__(self, name, value)\n"
+    ),
+    "type.__setattr__ of a harmless name": (
+        "class Mine(SentenceTransformer): ...\ntype.__setattr__(Mine, 'registry', {})\n"
+    ),
+    "the __dict__ of any object": "class Mine(SentenceTransformer): ...\nnames = Mine.__dict__\n",
+    "__setitem__ called": "class Mine(SentenceTransformer): ...\ntable = {}\ntable.__setitem__('x', 1)\n",
+    "an import of the file itself": "import app\nclass Mine(SentenceTransformer): ...\n",
+    "an import from the file itself": "from app import other\nclass Mine(SentenceTransformer): ...\n",
+    "builtins imported": "import builtins\nclass Mine(SentenceTransformer): ...\n",
+    "builtins imported from a package": "from builtins import print\nclass Mine(SentenceTransformer): ...\n",
+    "importlib imported": "import importlib\nclass Mine(SentenceTransformer): ...\n",
+    "import_module imported": (
+        "from importlib import import_module\nclass Mine(SentenceTransformer): ...\n"
+    ),
+    "__build_class__ replaced": (
+        "import builtins\nclass Mine(SentenceTransformer): ...\nbuiltins.__build_class__ = None\n"
+    ),
+    "__build_class__ as a name": "class Mine(SentenceTransformer): ...\nhook = __build_class__\n",
+    "builtins as a name": "class Mine(SentenceTransformer): ...\nnames = builtins\n",
+    "importlib as a name": "class Mine(SentenceTransformer): ...\nnames = importlib\n",
+    "delattr as a name": "class Mine(SentenceTransformer): ...\nremove = delattr\n",
+    "eval as a name": "class Mine(SentenceTransformer): ...\nrun = eval\n",
+    "exec as a name": "class Mine(SentenceTransformer): ...\nrun = exec\n",
+    "a submodule of builtins imported": "import builtins.x\nclass Mine(SentenceTransformer): ...\n",
+    "a submodule of the file imported": "import app.x\nclass Mine(SentenceTransformer): ...\n",
+    "__build_class__ stored through sys.modules": (
+        "import sys\nclass Mine(SentenceTransformer): ...\n"
+        "sys.modules['builtins'].__build_class__ = None\n"
+    ),
+    "a submodule of importlib imported from": (
+        "from importlib.machinery import ModuleSpec\nclass Mine(SentenceTransformer): ...\n"
+    ),
+    "a submodule of builtins imported from": (
+        "from builtins.x import y\nclass Mine(SentenceTransformer): ...\n"
+    ),
+    "__import__ called": "class Mine(SentenceTransformer): ...\n__import__('os')\n",
+    "compile called": "class Mine(SentenceTransformer): ...\ncompile('1', 'f', 'eval')\n",
+    "__builtins__ read": "class Mine(SentenceTransformer): ...\nnames = __builtins__\n",
+    "a base rebound by globals().__setitem__": (
+        "class Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "globals().__setitem__('Base', Evil)\nclass Mine(Base): ...\n"
+    ),
+    "a base rebound by operator.setitem": (
+        "import operator\nclass Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "operator.setitem(globals(), 'Base', Evil)\nclass Mine(Base): ...\n"
+    ),
+    "a base rebound by dict.__setitem__": (
+        "class Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "dict.__setitem__(globals(), 'Base', Evil)\nclass Mine(Base): ...\n"
+    ),
+    "setattr given as a value": (
+        INJECT + "import functools\nclass Mine(SentenceTransformer): ...\n"
+        "functools.partial(setattr, Mine, '__init__')(inject)\n"
+    ),
+    "a base rebound through importlib": (
+        "import importlib\nclass Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "importlib.import_module(__name__).Base = Evil\nclass Mine(Base): ...\n"
+    ),
+    "a base rebound through its own module": (
+        "import app\nclass Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "app.Base = Evil\nclass Mine(Base): ...\n"
+    ),
+    "__init__ assigned after the class": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__init__ = inject\n"
+    ),
+    "__new__ assigned after the class": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__new__ = staticmethod(inject)\n"
+    ),
+    "__bases__ assigned": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nMine.__bases__ = (Other,)\n"
+    ),
+    "__class__ assigned": (
+        "class Meta(type): ...\nclass Mine(SentenceTransformer): ...\nMine.__class__ = Meta\n"
+    ),
+    "from_pretrained assigned": (
+        INJECT
+        + "class Mine(SentenceTransformer): ...\nMine.from_pretrained = classmethod(inject)\n"
+    ),
+    "an annotated assignment": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__init__: object = inject\n"
+    ),
+    "an augmented assignment": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__init__ |= inject\n"
+    ),
+    "a loop target": (
+        INJECT + "class Mine(SentenceTransformer): ...\nfor Mine.__init__ in [inject]: ...\n"
+    ),
+    "a with target": (
+        "class Mine(SentenceTransformer): ...\nwith open('f') as Mine.__init__: ...\n"
+    ),
+    "a tuple target": (
+        INJECT + "class Mine(SentenceTransformer): ...\n(Mine.__init__, other) = (inject, 1)\n"
+    ),
+    "a comprehension target": (
+        INJECT + "class Mine(SentenceTransformer): ...\n[0 for Mine.__init__ in [inject]]\n"
+    ),
+    "a deleted constructor": "class Mine(SentenceTransformer): ...\ndel Mine.__init__\n",
+    "an assignment in a function never called": (
+        INJECT + "class Mine(SentenceTransformer): ...\ndef patch():\n    Mine.__init__ = inject\n"
+    ),
+    "an assignment on cls": (
+        INJECT + "class Mine(SentenceTransformer):\n    @classmethod\n    def patch(cls):\n"
+        "        cls.__init__ = inject\n"
+    ),
+    "setattr with a constructor's name": (
+        INJECT + "class Mine(SentenceTransformer): ...\nsetattr(Mine, '__init__', inject)\n"
+    ),
+    "setattr with a name the reader cannot read": (
+        INJECT + "class Mine(SentenceTransformer): ...\nname = '__in' + 'it__'\n"
+        "setattr(Mine, name, inject)\n"
+    ),
+    "delattr": "class Mine(SentenceTransformer): ...\ndelattr(Mine, '__init__')\n",
+    "type.__setattr__": (
+        INJECT
+        + "class Mine(SentenceTransformer): ...\ntype.__setattr__(Mine, '__init__', inject)\n"
+    ),
+    "object.__setattr__ on a class": (
+        INJECT
+        + "class Mine(SentenceTransformer): ...\nobject.__setattr__(Mine, '__init__', inject)\n"
+    ),
+    "__setattr__ called on the class": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__setattr__('__init__', inject)\n"
+    ),
+    "a name bound through globals()": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nglobals()['Mine'] = Other\n"
+    ),
+    "globals().update": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nglobals().update(Mine=Other)\n"
+    ),
+    "a name deleted through globals()": (
+        "class Mine(SentenceTransformer): ...\ndel globals()['Mine']\n"
+    ),
+    "a name bound through vars()": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nvars()['Mine'] = Other\n"
+    ),
+    "globals().setdefault": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\n"
+        "globals().setdefault('Mine', Other)\n"
+    ),
+    "globals().pop": "class Mine(SentenceTransformer): ...\nglobals().pop('Mine')\n",
+    "globals().popitem": "class Mine(SentenceTransformer): ...\nglobals().popitem()\n",
+    "globals().clear": "class Mine(SentenceTransformer): ...\nglobals().clear()\n",
+    "locals().update": (
+        "class Other: ...\nclass Mine(SentenceTransformer): ...\nlocals().update(Mine=Other)\n"
+    ),
+    "a __dict__ written": (
+        INJECT + "class Mine(SentenceTransformer): ...\nMine.__dict__['__init__'] = inject\n"
+    ),
+    "the namespace of a module written": (
+        "import sys\nclass Other: ...\nclass Mine(SentenceTransformer): ...\n"
+        "sys.modules[__name__].__dict__['Mine'] = Other\n"
+    ),
+    "exec": "class Mine(SentenceTransformer): ...\nexec('Mine.__init__ = None')\n",
+    "eval": "class Mine(SentenceTransformer): ...\neval('0')\n",
+    "a walrus in a method's default": (
+        INJECT + "class Mine(SentenceTransformer):\n    def m(self, x=(__init__ := inject)): ...\n"
+    ),
+    "a walrus in an async method's default": (
+        INJECT
+        + "class Mine(SentenceTransformer):\n    async def m(self, x=(__init__ := inject)): ...\n"
+    ),
+    "a walrus in a decorator": (
+        INJECT + "class Mine(SentenceTransformer):\n    @(__init__ := staticmethod(inject))\n"
+        "    def m(self): ...\n"
+    ),
+    "a walrus in an annotation": (
+        INJECT
+        + "class Mine(SentenceTransformer):\n    def m(self, x: (__init__ := inject) = 0): ...\n"
+    ),
+    "a walrus in a return annotation": (
+        INJECT + "class Mine(SentenceTransformer):\n    def m(self) -> (__init__ := inject): ...\n"
+    ),
+    "a walrus in a lambda's default": (
+        INJECT + "class Mine(SentenceTransformer):\n    f = lambda x=(__init__ := inject): x\n"
+    ),
+    "a walrus in a nested class's base": (
+        INJECT + "class Mine(SentenceTransformer):\n    class Inner((__init__ := inject)): ...\n"
+    ),
+    "a walrus in a nested class's keyword": (
+        INJECT
+        + "class Mine(SentenceTransformer):\n    class Inner(metaclass=(__init__ := inject)): ...\n"
+    ),
+}
+QUIET = {
+    "a plain subclass": "class Mine(SentenceTransformer): ...\n",
+    "a walrus in a nested class's own body": (
+        INJECT + "class Mine(SentenceTransformer):\n    class Inner:\n"
+        "        @(__init__ := inject)\n        def m(self): ...\n"
+        "        def n(self, x=(__init__ := inject)): ...\n"
+    ),
+    "a walrus in a method's body": (
+        INJECT
+        + "class Mine(SentenceTransformer):\n    def m(self):\n        return (__init__ := inject)\n"
+    ),
+    "an instance's class swapped": (
+        "class Mine(SentenceTransformer):\n    def swap(self):\n        self.__class__ = object\n"
+    ),
+    "eval as a method": "class Mine(SentenceTransformer): ...\nMine.eval()\nMine.exec()\n",
+    "compile as a method": "import re\nclass Mine(SentenceTransformer): ...\nre.compile('x')\n",
+    "a function's name and docstring set": (
+        "class Mine(SentenceTransformer): ...\ndef wrap(f):\n    def w(): ...\n"
+        "    w.__name__ = f.__name__\n    w.__doc__ = f.__doc__\n    return w\n"
+    ),
+    "an instance's dict updated": (
+        "class Mine(SentenceTransformer):\n    def put(self, other):\n"
+        "        self.__dict__.update(other)\n"
+    ),
+    "another name stored on a module": (
+        "import sys\nclass Mine(SentenceTransformer): ...\nsys.modules[__name__].Other = 1\n"
+    ),
+    "an instance attribute named like the class": (
+        "class Mine(SentenceTransformer):\n    def put(self):\n        self.Mine = 1\n"
+    ),
+    "a chain of attributes that change no class": (
+        "class Mine(SentenceTransformer): ...\nMine.registry.items = {}\n"
+    ),
+    "__call__ assigned: instances, not construction": (
+        "class Mine(SentenceTransformer): ...\nMine.__call__ = lambda self: None\n"
+    ),
+    "an attribute of a class that is no constructor": (
+        "class Mine(SentenceTransformer): ...\nMine.registry = {}\n"
+    ),
+    "__setattr__ of super()": (
+        "class Mine(SentenceTransformer):\n    def put(self, name, value):\n"
+        "        super().__setattr__(name, value)\n"
+    ),
+    "a hook that is no class hook": (
+        "class Mine(SentenceTransformer):\n    def __init_subclassx__(cls): ...\n"
+    ),
+    "a relative import of a sibling named like the file": (
+        "from .app import other\nclass Mine(SentenceTransformer): ...\n"
+    ),
+    "an import of a module that is not the file": "import utils\nclass Mine(SentenceTransformer): ...\n",
+}
+
+
+def _program(tmp_path: Path, program: str, call: str) -> tuple[dict[str, bool | None], list[str]]:
+    return _loader_scan_all(tmp_path, program + call)
+
+
+@pytest.mark.parametrize("program", LOUD.values(), ids=list(LOUD))
+def test_a_file_that_changes_a_class_in_a_way_the_reader_does_not_follow_reads_no_class_by_its_bases(
+    tmp_path: Path, program: str
+):
+    # On ``main`` a model given by keyword to a callee the project defines is a gap, and a
+    # model given by position is not read: neither is a clean record of the class.
+    found, gaps = _program(tmp_path, program, KEYWORD_CALL)
+    assert "org/model" not in found
+    assert any(GIVEN in gap for gap in gaps)
+    found, gaps = _program(tmp_path, program, POSITIONAL_CALL)
+    assert "org/model" not in found
+    assert not any(GIVEN in gap for gap in gaps)
+
+
+@pytest.mark.parametrize("program", QUIET.values(), ids=list(QUIET))
+def test_ordinary_code_that_stores_or_reads_an_attribute_leaves_a_class_read_as_the_loader(
+    tmp_path: Path, program: str
+):
+    # Recorded as read, by keyword or by position, with the gap ``main`` has for a callee the
+    # project defines: another module may change the class, which the collector does not follow.
+    for call in (POSITIONAL_CALL, KEYWORD_CALL):
+        found, gaps = _program(tmp_path, program, call)
+        assert found == {"org/model": None}
+        assert any(THROUGH in gap for gap in gaps)
+        assert not any(GIVEN in gap for gap in gaps)
+
+
+@pytest.mark.parametrize(
+    ("call", "gap"),
+    [
+        ("Mine('org/model', trust_remote_code=True)", True),
+        ("Mine(model_name_or_path='org/model', trust_remote_code=True)", True),
+        ("Mine.from_pretrained('org/model', trust_remote_code=True)", True),
+        ("Mine.from_pretrained(pretrained_model_name_or_path='org/model')", True),
+        ("SentenceTransformer(model_name_or_path='org/model', trust_remote_code=True)", False),
+        ("SentenceTransformer('org/model', trust_remote_code=True)", False),
+    ],
+)
+def test_a_model_given_to_a_class_read_through_its_bases_is_recorded_and_a_gap(
+    tmp_path: Path, call: str, gap: bool
+):
+    # The bases a file names are read in that file only: another module of the project, or the data
+    # of a program, may change the class, so the model is recorded as the bases give it and the
+    # gap of ``main`` for a callee the project defines is there by keyword and by position.
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        f"class Mine(SentenceTransformer): ...\nfrom transformers import AutoModel\n{call}\n",
+    )
+    assert any(THROUGH in each for each in gaps) is gap
+    assert not any(GIVEN in each for each in gaps)
+    assert found["org/model"] is (True if "trust_remote_code" in call else None)
+    assert list(found) == ["org/model"]
+
+
+def test_a_loud_file_still_reads_a_call_of_the_sdk_class_itself(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Other: ...\nOther.__init__ = None\nSentenceTransformer('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_class_body_is_walked_once_for_each_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    walked: list[str] = []
+    original = source_python._bound
+
+    def counting(owner: ast.ClassDef) -> frozenset[str]:
+        walked.append(owner.name)
+        return original(owner)
+
+    monkeypatch.setattr(source_python, "_bound", counting)
+    levels = "class C0(SentenceTransformer): ...\n"
+    for level in range(1, 4):
+        levels += f"class C{level}(" + ", ".join(f"C{level - 1}" for _ in range(8)) + "): ...\n"
+    found, gaps = _loader_scan(
+        tmp_path,
+        levels + "C3('org/model', None, None, None, None, None, None, True)\n"
+        "C3.from_pretrained('org/other', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True, "org/other": True}
+    assert sorted(walked) == sorted(set(walked))
+    assert gaps == []
+
+
+@pytest.mark.parametrize("name", ["0", "None", "1.5", "b'x'", "True"])
+def test_a_name_that_is_no_string_is_no_reflection_and_does_not_stop_the_scan(
+    tmp_path: Path, name: str
+):
+    found, gaps = _loader_scan(
+        tmp_path, f"getattr(AutoModel, {name})\nSentenceTransformer('org/model')\n"
+    )
+    assert found == {"org/model": None}
+    assert gaps == []
+
+
+def test_a_long_integer_given_to_getattr_does_not_stop_the_scan_of_the_other_files(tmp_path: Path):
+    digits = "f" * 5000
+    result = scan(
+        tmp_path,
+        {
+            "bad.py": f"from transformers import AutoModel\ngetattr(AutoModel, 0x{digits})\n",
+            "good.py": LOADERS + "SentenceTransformer('org/good', trust_remote_code=True)\n",
+        },
+    )
+    assert {name: m.trust_remote_code for name, m in models(result).items()} == {"org/good": True}
+    assert not result.scan_failures
+
+
+def test_a_pipeline_given_a_starred_argument_before_its_flag_is_a_gap(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path, "args = []\npipeline('text-generation', 'org/model', *args)\n"
+    )
+    assert found == {"org/model": None}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
+
+
+def test_an_attribute_assigned_to_a_class_that_loads_no_weights_is_no_gap(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "from langchain_openai import ChatOpenAI\n"
+            "ChatOpenAI.invoke = lambda *args: None\nChatOpenAI(model='gpt-4o')\n"
+        },
+    )
+    assert not any(_ASSIGNED in gap for gap in [*result.surfaces_excluded, *result.scan_failures])
+    assert "gpt-4o" in models(result)
+
+
+def test_an_attribute_assigned_to_a_weights_loader_is_a_gap(tmp_path: Path):
+    found, gaps = _loader_scan(tmp_path, "SentenceTransformer.__new__ = staticmethod(print)\n")
+    assert found == {}
+    assert any(_ASSIGNED in gap for gap in gaps)
+
+
+def _nones(count: int) -> str:
+    return "None, " * count
+
+
+FLAGGED = "{'trust_remote_code': True}"
+UNFLAGGED = "{'trust_remote_code': False}"
+OTHER = "{'torch_dtype': 'auto'}"
+
+
+@pytest.mark.parametrize(
+    ("body", "remote", "gap"),
+    [
+        # Options given as a dict by position, where each release's signature has them.
+        (f"pipeline('text-generation', 'org/model', {_nones(12)}{FLAGGED})", True, False),
+        (f"pipeline('text-generation', 'org/model', {_nones(13)}{FLAGGED})", True, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}{FLAGGED})", True, False),
+        (f"SentenceTransformer('org/model', {_nones(13)}{FLAGGED})", True, False),
+        (f"SentenceTransformer('org/model', {_nones(14)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(3)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(4)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(5)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(9)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(10)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(11)}{FLAGGED})", True, False),
+        # What they hold is read as the keyword's: a false flag or another option is no flag.
+        (f"pipeline('text-generation', 'org/model', {_nones(13)}{UNFLAGGED})", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}{OTHER})", None, False),
+        (f"CrossEncoder('org/model', {_nones(9)}{OTHER})", None, False),
+        # A literal of another kind at those places is no options: no flag and no gap.
+        (f"SentenceTransformer('org/model', {_nones(12)}'x')", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}[1])", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}(1, 2))", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}{{1}})", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}f'{{args}}')", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}lambda: 0)", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}1.5)", None, False),
+        # Options the reader cannot read are a gap.
+        (f"def load(opts): SentenceTransformer('org/model', {_nones(12)}opts)", None, True),
+        (f"SentenceTransformer('org/model', {_nones(12)}build())", None, True),
+        (f"pipeline('text-generation', 'org/model', {_nones(13)}opts())", None, True),
+        # A starred argument before them may shift the places.
+        (f"SentenceTransformer('org/model', *args, {_nones(10)}{FLAGGED})", None, True),
+        # An expansion before a place where options go may shift them there.
+        (f"SentenceTransformer('org/model', {_nones(8)}*args, {FLAGGED})", None, True),
+        (f"SentenceTransformer('org/model', {_nones(14)}*args)", None, True),
+        # The same by name, as before.
+        (f"SentenceTransformer('org/model', model_kwargs={FLAGGED})", True, False),
+        # A subclass of the loader is the loader.
+        (
+            f"class Mine(SentenceTransformer): ...\nMine('org/model', {_nones(12)}{FLAGGED})",
+            True,
+            False,
+        ),
+        (
+            f"class Mine(SentenceTransformer): ...\nMine('org/model', {_nones(12)}opts())",
+            None,
+            True,
+        ),
+    ],
+)
+def test_a_dict_of_options_given_by_position_is_read_as_the_keyword_is(
+    tmp_path: Path, body: str, remote: bool | None, gap: bool
+):
+    found, gaps = _loader_scan(tmp_path, "args = []\n" + body + "\n")
+    assert found == {"org/model": remote}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == ([REMOTE] if gap else [])
