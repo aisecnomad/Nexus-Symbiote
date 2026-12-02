@@ -5822,3 +5822,25 @@ def test_a_class_that_defines_the_loader_method_it_is_called_by_is_not_read_as_t
         + "\nMine('org/model', trust_remote_code=True)\n",
     )
     assert found == {"org/model": True} and gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Loop(Loop): ...\nLoop('org/model', trust_remote_code=True)",
+        "class A(B): ...\nclass B(A): ...\nA('org/model', trust_remote_code=True)",
+        "class Loop(Loop, SentenceTransformer): ...\nLoop('org/model', trust_remote_code=True)",
+    ],
+)
+def test_cyclic_class_inheritance_does_not_recurse_unboundedly(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {} and gaps == []
+
+
+def test_diamond_inheritance_of_plain_mixin_still_reads_loader(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mix: ...\nclass Left(Mix): ...\nclass Right(Mix, SentenceTransformer): ...\n"
+        "class Mine(Left, Right): ...\nMine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True} and gaps == []

@@ -1359,11 +1359,16 @@ class PythonReader:
     ) -> str | None:
         """The weights loader a project's class takes its constructor from, or the ``method``
         called on it, when no class on the way changes either."""
-        found, plain = self._lineage(module, function, method, 0)
+        found, plain = self._lineage(module, function, method, 0, set())
         return found if plain else None
 
     def _lineage(
-        self, module: Module, node: ast.expr, method: str | None, depth: int
+        self,
+        module: Module,
+        node: ast.expr,
+        method: str | None,
+        depth: int,
+        seen: set[int],
     ) -> tuple[str | None, bool]:
         """The weights loader a project's class extends, and whether every project class on the
         way, ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, no constructor of its own
@@ -1374,18 +1379,27 @@ class PythonReader:
         owner = resolved[1][0].node
         if not isinstance(owner, ast.ClassDef):
             return None, True
-        plain = depth < MAX_INHERITANCE and not owner.keywords and not _adds(owner, method)
-        found = None
-        for base in owner.bases:
-            origin = self.origin(module, base)
-            if origin is not None and not origin.startswith(LOCAL) and _sdk(origin):
-                if found is None and _loads_weights(origin):
-                    found = origin
-                continue
-            inherited, inherited_plain = self._lineage(module, base, method, depth + 1)
-            found = found or inherited
-            plain = plain and inherited_plain
-        return found, plain
+        if depth >= MAX_INHERITANCE or owner.keywords or _adds(owner, method):
+            return None, False
+        owner_id = id(owner)
+        if owner_id in seen:
+            return None, False
+        seen.add(owner_id)
+        try:
+            found = None
+            for base in owner.bases:
+                origin = self.origin(module, base)
+                if origin is not None and not origin.startswith(LOCAL) and _sdk(origin):
+                    if found is None and _loads_weights(origin):
+                        found = origin
+                    continue
+                inherited, inherited_plain = self._lineage(module, base, method, depth + 1, seen)
+                if not inherited_plain:
+                    return None, False
+                found = found or inherited
+            return found, True
+        finally:
+            seen.remove(owner_id)
 
     def _models(self, module: Module, call: ast.Call) -> None:
         """Record the literal model identifiers a call into an SDK, or an unknown callee, gives."""
