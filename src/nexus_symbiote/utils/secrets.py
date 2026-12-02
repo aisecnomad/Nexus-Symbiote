@@ -118,7 +118,7 @@ _JWT = r"eyJ[\w-]{8,}+\.[\w-]{8,}+(?:\.[\w-]++)?"
 # Credential formats with a fixed prefix. sk- also names ordinary things
 # (sk-learn-classifier), so it counts only at a word boundary.
 TOKEN_SHAPE = re.compile(
-    rf"(?<![\w-])(?:{_JWT}|sk-[\w-]{{20,}}+|(?:AKIA|ASIA)[A-Z0-9]{{16}})"
+    rf"(?<![\w-])(?:{_JWT}|sk-[\w-]{{20,}}+|(?:AKIA|ASIA)[A-Z0-9]{{16}}(?![A-Za-z0-9]))"
     rf"|(?<![A-Za-z0-9])(?:{_DISTINCT_SHAPES})"
 )
 # Names matched against other evidence keep sk-... forms; a distinct token is redacted.
@@ -126,7 +126,9 @@ _NAMED_TOKEN = re.compile(rf"(?<![\w-]){_JWT}|(?<![A-Za-z0-9])(?:{_DISTINCT_SHAP
 # The same shapes with no boundary before them: a credential glued to a prefix, as in
 # "prod-sk-ant-...", "1ghp_..." or "xAKIA...". The sk- form also needs two digits, so a
 # plain name such as disk-management-service-v2 does not read as one.
-_EMBEDDED_TOKEN = re.compile(rf"(?:AKIA|ASIA)[A-Z0-9]{{16}}|(?:{_OTHER_DISTINCT_SHAPES})")
+_EMBEDDED_TOKEN = re.compile(
+    rf"(?:AKIA|ASIA)[A-Z0-9]{{16}}(?![A-Za-z0-9])|(?:{_OTHER_DISTINCT_SHAPES})"
+)
 _EMBEDDED_SK = re.compile(rf"sk-(?:{_SK_BODY})")
 _DISTINCT_SK_BODY = re.compile(_SK_BODY)
 _TOKEN_SEGMENT = re.compile(r"[\w-]++")
@@ -134,7 +136,9 @@ _TOKEN_SEGMENT = re.compile(r"[\w-]++")
 # Treat that lexical component as a unit. A specific provider marker with an
 # opaque body still supplies independent evidence, even after one of these words.
 _REGISTRY_SK_START = re.compile(
-    r"(?P<word>(?<![A-Za-z0-9])(?i:desk|disk|dusk|flask|husk|kiosk|mask|multitask|risk|task|tusk)-)|sk-"
+    r"(?P<word>(?<![A-Za-z0-9])(?i:ask|asterisk|brisk|cask|desk|disk|dusk|flask|harddisk|"
+    r"husk|kiosk|mask|multitask|mydisk|netdisk|obelisk|ramdisk|risk|subtask|task|tusk|"
+    r"vdisk|whisk)-)|sk-"
 )
 _PROVIDER_SK_BODY = re.compile(
     r"(?:(?:or-v1|lf)-[A-Za-z0-9_-]{20}|ant-[\w-]{20}|(?:proj|svcacct|admin)-[A-Za-z0-9]{20})"
@@ -267,6 +271,9 @@ _URL_TABS = str.maketrans("", "", "\t\r\n")
 
 # Eight digits in a row: a glued generic sk- body that reads as key material.
 _KEY_DIGITS = re.compile(r"\d{8}")
+# Separators may split a credential body but are not evidence by themselves. Registry
+# words ending in ``sk`` are removed above before this compact form is considered.
+_KEY_BODY_SEPARATORS = str.maketrans("", "", "-_")
 
 
 # A scheme split into chunks by its separators is read whole for a mixed-case run.
@@ -305,7 +312,13 @@ def glued_token(text: str) -> bool:
             if key < 0:
                 key = match.end()
         if key >= 0 and end - key >= 20:
-            if _KEY_DIGITS.search(text, key, end) or _secret_path(text[key:end]):
+            body = text[key:end]
+            compact = body.translate(_KEY_BODY_SEPARATORS)
+            if (
+                _KEY_DIGITS.search(body)
+                or _secret_path(body)
+                or (compact != body and (_KEY_DIGITS.search(compact) or _secret_path(compact)))
+            ):
                 return True
         jwt = text.find("eyJ", start, end)
         if jwt >= 0 and end - jwt >= 11 and _JWT_PAYLOAD_START.match(text, end):

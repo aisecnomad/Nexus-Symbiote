@@ -58,6 +58,8 @@ TOKEN_HOSTS = [
     "https://" + "".join(chr(ord(c) + 0xFEE0) for c in AWS) + ".example.com/x",
     f"https://xtask-{HEX}.example.com/x",
     "https://risk-ant-api03-AbCdEfGhIjKlMnOpQrSt.example.com/x",
+    "https://prod-sk-Jf3kX9aL-2mQp7Zr_1VtB5uA.example.com/a",
+    "https://xsk-12-34-56-78-90-12-34-56.example.com/a",
 ]
 KEPT = {
     "s3://bucket/key.parquet": "s3://bucket",
@@ -94,6 +96,39 @@ def test_a_token_in_the_scheme_or_host_withholds_the_origin(helper: str, url: st
 @pytest.mark.parametrize(("url", "shown"), KEPT.items())
 def test_a_scheme_word_and_a_plain_host_keep_the_origin(helper: str, url: str, shown: str) -> None:
     assert HELPERS[helper](url) == shown
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+@pytest.mark.parametrize(
+    "word",
+    [
+        "ask",
+        "asterisk",
+        "brisk",
+        "cask",
+        "harddisk",
+        "mydisk",
+        "netdisk",
+        "obelisk",
+        "ramdisk",
+        "subtask",
+        "vdisk",
+        "whisk",
+    ],
+)
+def test_a_lexical_word_ending_in_sk_before_a_hex_id_keeps_the_origin(
+    helper: str, word: str
+) -> None:
+    url = f"https://{word}-0123456789abcdef01234567.example.com/a"
+    assert HELPERS[helper](url) == f"https://{word}-0123456789abcdef01234567.example.com"
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+def test_a_long_region_label_that_starts_with_asia_is_not_an_aws_key(
+    helper: str,
+) -> None:
+    url = "https://REGION-ASIAPACIFICSOUTHEAST1.example.com/a"
+    assert HELPERS[helper](url) == "https://region-asiapacificsoutheast1.example.com"
 
 
 @pytest.mark.parametrize("helper", HELPERS)
@@ -171,6 +206,17 @@ def test_a_rag_source_name_with_a_glued_token_is_withheld_by_index(tmp_path: Pat
     assert shape not in json.dumps(by_ref)
     assert "docs_v2" in by_ref.values()
     assert any(name.startswith("docs ") for name in by_ref.values())
+
+
+def test_a_percent_encoded_token_in_a_rag_source_name_is_withheld_by_index(
+    tmp_path: Path,
+) -> None:
+    sources = [{"name": "docs %41KIAIOSFODNN7EXAMPLE"}]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    components = RAGScanner().scan(tmp_path).components
+    assert [(component.bom_ref, component.name) for component in components] == [
+        ("rag:rag_config.json#0", "[redacted]")
+    ]
 
 
 @pytest.mark.parametrize("url", [f"{AWS}://api.example.com/v1", f"https://x{AWS}.example.com/v1"])
