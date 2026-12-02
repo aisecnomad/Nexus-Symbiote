@@ -382,7 +382,7 @@ class Scanner(ABC):
                         # An alias can point at an action name, including an escaped YAML
                         # scalar. A document that never names an allowlisted repository,
                         # in any spelling GitHub accepts, cannot gain one through an alias.
-                        reference = action_reference(token.value)
+                        reference = action_reference(token.value) if "@" in token.value else None
                         if reference is not None and reference[0] in workflow_actions:
                             named = True
                     else:

@@ -326,3 +326,25 @@ def test_workflow_bom_ref_neutralizes_escape_sequences_and_allows_secret_named_w
         )
         assert res.exit_code == 0, res.output
         assert "\x1b" not in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "mention",
+    ["with: {repository: openai/codex-action}", "with: {name: anthropics/claude-code-action}"],
+)
+def test_an_anchored_workflow_that_only_mentions_an_agent_repository_is_not_refused(
+    tmp_path, mention
+):
+    # GitHub runs a repository action only with a ref, so a scalar without "@" names no
+    # step: an anchored workflow that mentions the repository elsewhere is not an agent's.
+    text = (
+        "on: push\ndefaults: &d {run: {shell: bash}}\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+        f"    defaults: *d\n    steps:\n    - uses: actions/checkout@v4\n      {mention}\n"
+    )
+    write_workflow(tmp_path, text)
+    result = IDEAgentScanner().scan(tmp_path)
+    assert not result.components and not result.scan_failures
+    write_workflow(tmp_path, text.replace("actions/checkout@v4", "openai/codex-action@v1"))
+    result = IDEAgentScanner().scan(tmp_path)
+    assert not result.components
+    assert result.scan_failures == [f"{WORKFLOW}: YAML mapping parse failed or unsupported"]
