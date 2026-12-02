@@ -51,6 +51,63 @@ process and limits; do not treat this regression corpus as that held-out set.
 No representative sample or independently adjudicated performance claim is
 provided by this repository today.
 
+### Upstream-labelled MCP pilot
+
+The [pilot manifest](upstream-manifest.json) pins four MCP projects across Python, JavaScript,
+and Go to their latest default-branch revisions before 1 October 2026 UTC. The sample covers
+a protocol reference server, two cloud-provider implementations, and one Go toolset. Each
+project's maintainers published the tool names used as ground truth. The Cloud Run README's
+two prompt names are the only explicit negatives. The projects, source paths, and label
+sources were set before running the scanner and were kept after seeing the results.
+
+The [recorded run](upstream-results-v1.json) evaluated `3a73328b` with the locked development
+environment on Linux and Python 3.12.16. It found 6 of 18 documented tools, with 10 silent
+misses and 2 unknowns due to a reported collection gap. That gives 33.3%–44.4% recall over
+these labels. Both prompt decoys were left out and there were zero unlabeled predictions.
+
+| Surface | Expected tools | Detected | Silent misses | Unknown |
+| --- | ---: | ---: | ---: | ---: |
+| MCP Time reference server | 2 | 0 | 0 | 2 |
+| AWS Documentation server (global and China registrations) | 6 | 6 | 0 | 0 |
+| Google Cloud Run server (local and remote registrations) | 7 | 0 | 7 | 0 |
+| GitHub MCP server (Context toolset) | 3 | 0 | 3 | 0 |
+
+This is a convenience sample of documented static MCP tool names. It includes Go to show
+what the collector returns outside its supported languages. It contains neither independently
+adjudicated undocumented labels nor a representative agent population. Use the results to
+compare scanner revisions on these fixed inputs. The report keeps exclusions, failures,
+and unlabeled predictions visible and does not impose a passing score.
+
+Fetch the manifest's pinned Git objects into a scratch directory using network access:
+
+```bash
+snapshot_dir=$(mktemp -d)
+python - "$snapshot_dir" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+dest = Path(sys.argv[1])
+manifest = json.loads(Path('benchmarks/inventory/upstream-manifest.json').read_text())
+for case in manifest['cases']:
+    snapshot = dest / case['id']
+    subprocess.run(['git', 'init', '--bare', str(snapshot)], check=True, timeout=30)
+    subprocess.run(
+        ['git', '-C', str(snapshot), 'fetch', '--no-tags', '--depth=1',
+         'https://github.com/' + case['repository'] + '.git', case['revision']],
+        check=True, timeout=300,
+    )
+PY
+```
+
+Then run from the evaluated checkout with its locked dependencies. The runner uses Git
+archives from the local object stores and scans them with the offline guard enabled.
+
+```bash
+PYTHONPATH=src python benchmarks/inventory/run_upstream_inventory.py "$snapshot_dir"
+```
+
 ### Sign and check a result outside a release
 
 Releases use the workflow attestation described in the next section. For a result you
