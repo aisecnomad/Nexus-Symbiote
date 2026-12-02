@@ -163,7 +163,11 @@ class has the body evaluate: a default, a decorator, an annotation, a base) or, 
 `object` or one of `typing`, `typing_extensions` or `abc`; one that does, or has a base the
 reader cannot see into (another module's class, a name the file also imports, a call's result,
 a starred base), is not read as the loader, nor is an alias of a project class, a class of
-another module or one made with `type()`. No class of a file is read that way when the file may
+another module or one made with `type()`. A model given by keyword to a class read this way is
+recorded and stays the coverage gap it is on `main` (a model argument given to a callee the
+project defines), because another module of the project may change the class, which the
+collector does not follow; one given by position is recorded. No class of a file is read that
+way when the file may
 change a class in a way the reader does not follow: it defines `__init_subclass__`,
 `__set_name__`, `__class_getitem__`, `__mro_entries__` or `__prepare__`; it stores `__init__`,
 `__new__`, `__bases__`, `__class__`, a hook or a loader's name (`from_pretrained`) on anything but
@@ -171,10 +175,16 @@ change a class in a way the reader does not follow: it defines `__init_subclass_
 `setattr`, `delattr`, `globals`, `locals`, `vars`, `eval`, `exec`, `compile`, `__import__`,
 `__build_class__`, `builtins` or `importlib`, or the `__setattr__`, `__delattr__`, `__setitem__`
 or `__dict__` of anything but `self`; or it imports `builtins`, `importlib` or itself. A class
-is not read either when the file stores an attribute of its name, or of its base's, on anything
-but `self` (`module.Mine = x`). A call of such a class is what it was before the reading: a model
-given to it by keyword is a gap, one given by position is not read. A construction that code in another
-module of the project changes is not seen, and issue #496 tracks it. Without it, the model
+is not read either when any file of the project that the collector reads (it notes every one
+first, those that name no SDK too) stores an attribute, or a key of a namespace, of its name or of its
+base's on anything but `self` (`module.Mine = x`, `setattr(module, "Mine", x)`,
+`module.__dict__["Mine"] = x`, `update(Mine=x)`), and no class is read when any such file
+stores by a name it does not spell (`setattr` with a name that is no literal, a `__dict__` that
+is no `self`'s, `vars` given an argument, `exec` or `eval`). A call of such a class is what it
+was before the reading: a model given to it by keyword is a gap, one given by position is not
+read. Code that a file does not read (a test, an example, a build output, another language, text
+it builds and runs without `eval` or `exec`, `pickle`, a subprocess) may still change a class,
+which issue #496 tracks. Without it, the model
 collector reads a `./` or `../` path, a weight file and a weight loader's directory of recorded
 weights.
 
