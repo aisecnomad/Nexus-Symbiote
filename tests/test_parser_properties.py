@@ -942,6 +942,37 @@ def _nested_spreads(size: int) -> str:
     return "d = dict(model='gpt-4o')\ng = " + "lambda: " * size + "(" + spreads + ")\n"
 
 
+_LOADER = "from sentence_transformers import SentenceTransformer\n"
+
+
+def _class_aliases(size: int) -> str:
+    # Each alias of a class is read through its bases once, and each call of it once.
+    aliases = "".join(f"A{i} = Mine\nA{i}('org/m{i}')\n" for i in range(size))
+    return _LOADER + "class Mine(SentenceTransformer): ...\n" + aliases
+
+
+def _rebound_classes(size: int) -> str:
+    # A name bound over and over to a class is read for each call, as far as the bound allows.
+    return _LOADER + "class Mine(SentenceTransformer): ...\n" * size + "Mine('org/m')\n" * size
+
+
+def _typed_classes(size: int) -> str:
+    made = "".join(
+        f"T{i} = type('T{i}', (SentenceTransformer,), {{}})\nT{i}('m')\n" for i in range(size)
+    )
+    return _LOADER + made
+
+
+def _class_method_calls(size: int) -> str:
+    # ``cls`` and ``super()`` are told from other names for each call, in a class of many methods.
+    methods = "".join(
+        f"    @classmethod\n    def l{i}(cls):\n        return cls('org/m{i}')\n"
+        f"    def i{i}(self):\n        super().__init__('org/m{i}')\n"
+        for i in range(size)
+    )
+    return _LOADER + "class M(SentenceTransformer):\n" + methods
+
+
 def _shared_options(size: int) -> str:
     # Each call given one dict as options asks whether every call it is given to is an SDK's.
     return "k = {}\n" + "OpenAI(model_kwargs=k)\n" * size
@@ -967,6 +998,10 @@ def _spread_nested(size: int) -> str:
         _nested_spreads,
         _shared_options,
         _spread_nested,
+        _class_aliases,
+        _rebound_classes,
+        _typed_classes,
+        _class_method_calls,
     ],
     ids=[
         "rebinds",
@@ -979,6 +1014,10 @@ def _spread_nested(size: int) -> str:
         "nested-spreads",
         "shared-options",
         "spread-nested",
+        "class-aliases",
+        "rebound-classes",
+        "typed-classes",
+        "class-method-calls",
     ],
 )
 def test_reading_python_source_is_linear_in_its_size(tmp_path, shape):

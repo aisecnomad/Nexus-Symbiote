@@ -126,8 +126,8 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
 # had it at: sentence-transformers 2.7 puts it 7th for SentenceTransformer, 3 to 5 8th, and
 # CrossEncoder 7th, except 3.1 to 3.4 where it is 9th; vllm 0.4.0 puts it 4th for LLM, later ones 5th;
 # transformers puts it 14th for pipeline up to 4.45 and 15th from 4.46 (read from each release's
-# signature); SparseEncoder (5.0 to 5.3) puts it 8th. Newer releases of the others, and 6.x of
-# sentence-transformers, take it by keyword only.
+# signature); SparseEncoder (5.0 to 5.3) puts it 8th. Newer releases of the others, and
+# sentence-transformers from 5.4, take it by keyword only.
 POSITIONAL_FLAGS: dict[tuple[str, str], tuple[int, ...]] = {
     ("sentence_transformers", "CrossEncoder"): (6, 8),
     ("sentence_transformers", "SentenceTransformer"): (6, 7),
