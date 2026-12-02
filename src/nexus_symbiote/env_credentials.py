@@ -11,6 +11,7 @@ import io
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -148,6 +149,17 @@ def _candidates(text: str) -> Iterator[str]:
 def _wrapped_context(quote: str, text: str) -> str:
     """A quoted value written across lines, with a credential name before it."""
     return f"{_CREDENTIAL_CONTEXT}{quote}{text}{quote}"
+
+
+def _flattened(text: str) -> str:
+    """``text`` with each line break, and the blanks around it, made one space.
+
+    The source reader joins a token across one line break at most, because more lines would
+    be separate list items there. Read across spaces it joins any number of pieces inside a
+    quoted value, as it does for one written on a single line, and still stops at a piece
+    that starts another token.
+    """
+    return " ".join(line.strip(" \t") for line in text.split("\n"))
 
 
 def _vendor(value: str) -> str:
@@ -658,7 +670,7 @@ def _line_findings(
                 index += 1
                 value = "\n".join(parts)
                 # A token wrapped over these lines is one the vendor label should name.
-                labelled = _wrapped_context(quote, value)
+                labelled = _wrapped_context(quote, _flattened(value))
         known.add(value)
         if loader is not None and loader != value:
             known.add(loader)
@@ -711,7 +723,11 @@ def _template_findings(
     for span in reversed(list(_dotenv_spans(lines))):
         covered = range(span.first, span.last + 1)
         seen = {token for number in covered for token in candidates[number]}
-        joined = _candidates(_wrapped_context(span.quote, span.text))
+        flat = _flattened(span.text)
+        joined = chain(
+            _candidates(_wrapped_context(span.quote, span.text)),
+            _candidates(_wrapped_context(span.quote, flat)),
+        )
         wrapped = [token for token in dict.fromkeys(joined) if token not in seen]
         if not wrapped:
             continue

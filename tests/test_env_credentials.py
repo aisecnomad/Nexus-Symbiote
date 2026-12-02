@@ -1045,6 +1045,7 @@ def _wrapped_pair(prefix: str, body: str, cut: int) -> tuple[str, str]:
 
 
 _HF_BODY = "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH"  # hf_ then 34 letters: every piece is letters
+_SPLIT_TOKEN = "ghp_" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0xYxYxY"  # noqa: S105 - synthetic
 _GH_BODY = _GHP[4:]
 
 
@@ -1104,6 +1105,69 @@ def test_a_quote_that_never_closes_still_fails_the_file_closed_for_a_plain_key(
     details, failures = _details(tmp_path, {".env.example": "A='qz\nB=1\n"})
     assert details == []
     assert failures == ["an env file: env file has an unterminated quoted value; not collected"]
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("pieces", [3, 4])
+def test_a_token_wrapped_over_more_than_two_lines_of_a_quoted_value_is_found(
+    tmp_path: Path, quote: str, pieces: int
+) -> None:
+    # The source reader joins across one line break at most. A span is also read with its
+    # breaks made spaces, which that reader joins across inside a quoted value, as it does
+    # on one line. #472's 9f935650 found these and 1a2f58a8 did not.
+    token = _SPLIT_TOKEN
+    cuts = [0, 16, 29, 34, len(token)] if pieces == 4 else [0, 16, 29, len(token)]
+    parts = [token[a:b] for a, b in zip(cuts, cuts[1:], strict=False)]
+    text = f"A={quote}" + "\n".join(parts) + f"{quote}\n"
+    details, failures = _details(tmp_path, {".env.example": text})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
+    # CRLF ends the same lines.
+    crlf, _ = _details(tmp_path / "crlf", {".env.example": text.replace("\n", "\r\n")})
+    assert crlf == details
+
+
+def test_two_tokens_on_two_lines_of_one_quoted_value_stay_two_findings(tmp_path: Path) -> None:
+    # Reading the lines as one must not merge neighbours into a token that is neither.
+    first, second = (
+        "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4",
+        "sk-proj-" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6",
+    )
+    text = f'K="{_ghp(1)}\n{_ghp(2)}\n{first}\n{second}"\n'
+    details, failures = _details(tmp_path, {".env.example": text})
+    assert len(details) == 4 and not failures
+
+
+def test_a_space_split_token_in_a_template_follows_the_source_rule(tmp_path: Path) -> None:
+    # A space joins a token inside a quoted value or one assigned to a credential name, as in
+    # source files. In a plain value it does not: reading it so would find "sk-" and the
+    # words after it in prose. A decision, recorded in docs/credential-allowlist.md.
+    token = _SPLIT_TOKEN
+    split = f"{token[:16]} {token[16:]}"
+    for text, found in (
+        (f"GITHUB_TOKEN={split}\n", 1),
+        (f'NOTE="{split}"\n', 1),
+        (f"NOTE={split}\n", 0),
+        (f"# {split}\n", 0),
+    ):
+        details, failures = _details(tmp_path / str(abs(hash(text))), {".env.example": text})
+        assert (len(details), failures) == (found, []), text
+
+
+def test_a_store_larger_than_the_bound_named_by_a_path_entry_is_no_failure(tmp_path: Path) -> None:
+    (tmp_path / ".env.big").write_text("A=1\n" * 262_200, encoding="utf-8")
+    assert (tmp_path / ".env.big").stat().st_size > env_credentials.MAX_ENV_BYTES
+    _, failures = _details(tmp_path, {".env": "PORT=1\n"})
+    assert failures == [
+        f"an env file: env file exceeds {env_credentials.MAX_ENV_BYTES} bytes; not collected"
+    ]
+    with bind_credential_allowlist(_path_allowlist(".env.big")):
+        _, failures = _details(tmp_path, {})
+        usage = credential_allowlist_usage("operator")
+    assert failures == []
+    assert usage == [
+        'operator credential allowlist entry 1 (path ".env.big"): suppressed 1 env file(s)'
+    ]
 
 
 def test_a_line_with_several_quoted_values_reads_each_one_that_runs_on(tmp_path: Path) -> None:
@@ -1260,6 +1324,17 @@ def test_a_token_wrapped_over_the_lines_of_a_store_value_is_named_by_its_vendor(
 ) -> None:
     head, tail = _wrapped_pair("ghp_", _GH_BODY, 20)
     details, _ = _details(tmp_path, {".env": f'CERT="{head}\n{tail}"\nPORT=1\n'})
+    assert details[0] == ".env:1: CERT holds a github credential."
+
+
+def test_a_token_wrapped_over_three_lines_of_a_store_value_is_named_by_its_vendor(
+    tmp_path: Path,
+) -> None:
+    # The label reads the value with its line breaks made spaces, as a template is read, so
+    # the shape is whole when the value wraps over more lines than the source reader joins.
+    token = _SPLIT_TOKEN
+    text = f'CERT="{token[:16]}\n{token[16:29]}\n{token[29:]}"\nPORT=1\n'
+    details, _ = _details(tmp_path, {".env": text})
     assert details[0] == ".env:1: CERT holds a github credential."
 
 

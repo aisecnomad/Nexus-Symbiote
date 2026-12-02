@@ -126,7 +126,24 @@ however a loader or a shell reads the file. Shapes are matched as in collected
 source: whitespace separates words, so `Bearer sk-...` keeps its token. A token is
 also found after an escape python-dotenv decodes such as `\n`, after a zero-width
 character, and wrapped over the lines of a quoted value. The finding names the line
-that holds the token, or for a wrapped one the line that opens the value. A shape that
+that holds the token, or for a wrapped one the line that opens the value.
+
+A quote after `=` opens a value whatever its key, so a line a loader refuses (`BAD
+KEY="open`), a backtick, a value that never closes, or an earlier value on the same line
+cannot hide a later one; the value then runs to the next quote like it. A value over
+several lines is read twice: as written, and with each line break made a space, so a token
+wrapped over any number of lines joins as one written across spaces inside the quotes
+does in source files, with the credential name those files need before it. What source
+files do not join, these do not either:
+
+- a piece that starts another vendor prefix (a wrapped token whose next line begins
+  `SK…` is read as two), and an all-letter piece in the middle of a token wrapped over
+  three lines or more, which is the end of the quoted value only for the last piece;
+- a token split by a space in a value that is neither quoted nor assigned to a credential
+  name: `GITHUB_TOKEN=ghp_… …` and `K="ghp_… …"` are findings, `K=ghp_… …` and a comment
+  `# ghp_… …` are not. Reading them would find `sk-` and the words after it in prose.
+
+A shape that
 only looks like a token, or one an entry names, does not hide a later one: each distinct
 shape on a line is a finding of its own with its own commitment, and every shape, suppressed
 or not, counts toward the limit of 32 per file, as in source files.
