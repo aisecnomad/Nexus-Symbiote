@@ -123,11 +123,13 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
 }  # fmt: skip
 # Calls whose ``trust_remote_code`` may be given by position, to each index the SDK's signature has
 # had it at: sentence-transformers 2.7 puts it 7th for SentenceTransformer, 3 to 5 8th, and
-# CrossEncoder 7th, except 3.1 to 3.4 where it is 9th; vllm 0.4.0 puts it 4th for LLM, later ones 5th.
-# Newer releases take it by keyword only.
+# CrossEncoder 7th, except 3.1 to 3.4 where it is 9th; vllm 0.4.0 puts it 4th for LLM, later ones 5th;
+# transformers puts it 14th for pipeline up to 4.45 and 15th from 4.46 (read from each release's
+# signature). Newer releases of the others take it by keyword only.
 POSITIONAL_FLAGS: dict[tuple[str, str], tuple[int, ...]] = {
     ("sentence_transformers", "CrossEncoder"): (6, 8),
     ("sentence_transformers", "SentenceTransformer"): (6, 7),
+    ("transformers", "pipeline"): (13, 14),
     ("vllm", "LLM"): (3, 4),
 }
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.

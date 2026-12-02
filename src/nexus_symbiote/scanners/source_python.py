@@ -152,6 +152,9 @@ class Module:
     starred: bool = False
     # Names an import binds by a path too long to follow: not in ``imports``, still not the file's own.
     unfollowed: set[str] = field(default_factory=set)
+    # Whether the file may change what a class it defines is made or called as in a way the
+    # reader does not follow, so that no class of it is read through the bases it names.
+    loud: bool = False
     # The calls each name is given to as options, which may change the dict they are given.
     options: dict[str, list[ast.Call]] = field(default_factory=dict)
     # Names the module imports from two places, so which one Python binds last is not known.
@@ -274,13 +277,13 @@ def _loads_weights(origin: str) -> bool:
 
 def _own(owner: ast.ClassDef) -> Iterator[ast.AST]:
     """The nodes a class body runs as the class is made, those of a nested ``if``, ``try`` or
-    loop too, but not what a method, a lambda, a comprehension or a nested class holds."""
+    loop too, and what a method, a lambda, a comprehension or a nested class has the body
+    evaluate (a default, a decorator, a base), but not what runs when they are called."""
     stack: list[ast.AST] = list(owner.body)
     while stack:
         node = stack.pop()
         yield node
-        if not isinstance(node, _SCOPES):
-            stack.extend(ast.iter_child_nodes(node))
+        stack.extend(_outside(node) if isinstance(node, _SCOPES) else ast.iter_child_nodes(node))
 
 
 def _binds(node: ast.AST) -> str | None:
@@ -296,10 +299,82 @@ def _binds(node: ast.AST) -> str | None:
     return None
 
 
-def _adds(owner: ast.ClassDef, method: str | None) -> bool:
-    """Whether a class defines its own constructor, or the method called on it."""
-    names = {"__init__", "__new__"} if method is None else {method}
-    return any(_binds(node) in names for node in _own(owner))
+def _bound(owner: ast.ClassDef) -> frozenset[str]:
+    """The names a class body binds as the class is made."""
+    return frozenset(name for node in _own(owner) if (name := _binds(node)) is not None)
+
+
+# Methods a class has another class run, or call, as it is made: a base's, a descriptor's, a
+# subscripted base's. They may give the class a constructor, or a base, of their own.
+_HOOKS = frozenset(
+    {"__class_getitem__", "__init_subclass__", "__mro_entries__", "__prepare__", "__set_name__"}
+)
+# What storing on a class may change about what it is made as, or what a loader makes of it.
+_CHANGES = _HOOKS | CLASS_METHODS | frozenset({"__bases__", "__class__", "__init__", "__new__"})
+_NAMESPACES = frozenset({"globals", "locals", "vars"})
+_WRITES = frozenset({"clear", "pop", "popitem", "setdefault", "update"})
+
+
+def _itself(node: ast.AST) -> bool:
+    """``self`` or ``super()``, which stand for an instance, not for a class of the file."""
+    return (isinstance(node, ast.Name) and node.id == "self") or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "super"
+    )
+
+
+def _namespace(node: ast.AST) -> bool:
+    """``globals()``, ``locals()``, ``vars(...)``, or the ``__dict__`` of anything but an instance."""
+    if isinstance(node, ast.Attribute):
+        return node.attr == "__dict__" and not _itself(node.value)
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in _NAMESPACES
+    )
+
+
+def _setting(node: ast.Call) -> bool:
+    """Whether a call of ``setattr``, ``delattr`` or an object's ``__setattr__`` may store an
+    attribute that changes a class, on anything but an instance."""
+    function = node.func
+    target: ast.expr | None
+    if isinstance(function, ast.Name) and function.id in ("setattr", "delattr"):
+        target, rest = (node.args[0] if node.args else None), node.args[1:]
+    elif isinstance(function, ast.Attribute) and function.attr in ("__setattr__", "__delattr__"):
+        if isinstance(function.value, ast.Name) and function.value.id in ("object", "type"):
+            target, rest = (node.args[0] if node.args else None), node.args[1:]
+        else:
+            target, rest = function.value, node.args
+    else:
+        return False
+    if target is None or _itself(target):
+        return False
+    named = rest[0] if rest else None
+    return not (
+        isinstance(named, ast.Constant)
+        and isinstance(named.value, str)
+        and named.value not in _CHANGES
+    )
+
+
+def _dynamic(node: ast.AST) -> bool:
+    """Whether a node may change a class the file defines, or what it is made or called as, in a
+    way the reader does not follow: a hook that runs as a class is made, an attribute stored on
+    anything but an instance, a namespace written, or text run as code."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node.name in _HOOKS
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return node.attr in _CHANGES and not _itself(node.value)
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return _namespace(node.value)
+    if not isinstance(node, ast.Call):
+        return False
+    function = node.func
+    if isinstance(function, ast.Name) and function.id in ("eval", "exec"):
+        return True
+    if isinstance(function, ast.Attribute) and function.attr in _WRITES:
+        return _namespace(function.value)
+    return _setting(node)
 
 
 # Bases that change no construction: what a class is without one, and what a type hint makes.
@@ -310,15 +385,24 @@ def _inert(origin: str | None) -> bool:
     return origin is not None and any(_under(origin, prefix) for prefix in _INERT)
 
 
-_NOT_FLAGS = (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.JoinedStr, ast.Lambda)
-
-
 def _not_a_flag(value: ast.expr) -> bool:
-    """Whether an argument at a flag's position is plainly no flag, such as a string a
-    release's signature has there: a literal that is no bool, or a container."""
+    """Whether an argument at a flag's position is no flag in any release: a false literal,
+    which ``trust_remote_code`` reads as unset, or an empty container."""
+    if isinstance(value, ast.Constant):
+        return not value.value
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    return isinstance(value, (ast.List, ast.Tuple)) and not value.elts
+
+
+def _another_parameter(value: ast.expr) -> bool:
+    """Whether an argument at a flag's position, that is no false literal or empty container, is
+    a literal other than ``True``: the flag in a release that has it there, as the libraries read
+    the flag by its truth, and in another release a text, a number or a container that a
+    parameter of another kind takes."""
     if isinstance(value, ast.Constant):
         return not isinstance(value.value, bool)
-    return isinstance(value, _NOT_FLAGS)
+    return isinstance(value, (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.JoinedStr, ast.Lambda))
 
 
 def _private(name: str) -> bool:
@@ -428,6 +512,7 @@ class PythonReader:
         self._lookups: dict[_Scoped, tuple[_Scoped, list[_Value]] | None] = {}
         self._reads: dict[int, tuple[str, ast.expr | None] | None] = {}
         self._lineages: dict[tuple[int, str | None, int], tuple[str | None, bool]] = {}
+        self._owned: dict[int, frozenset[str]] = {}
         self._spelled: dict[int, _Spelling] = {}
         # Whether every call a name is given to as options is an SDK's, by name.
         self._sdk_options: dict[str, bool] = {}
@@ -457,7 +542,7 @@ class PythonReader:
         if self._cut or self._steps <= 0:
             self._found.gap(path, 1, _CUT)
         tables = (self._origins, self._named, self._scoped, self._lookups, self._reads)
-        for table in (*tables, self._lineages, self._spelled, self._sdk_options):
+        for table in (*tables, self._lineages, self._owned, self._spelled, self._sdk_options):
             table.clear()
 
     @staticmethod
@@ -493,6 +578,7 @@ class PythonReader:
             module.nodes.append(node)
             if len(module.nodes) > bound:
                 return False
+            module.loud = module.loud or _dynamic(node)
             module.scopes[node] = scope
             if isinstance(node, (ast.Global, ast.Nonlocal)):
                 kind = "global" if isinstance(node, ast.Global) else "nonlocal"
@@ -1348,9 +1434,10 @@ class PythonReader:
             return
         named = call.args[1] if len(call.args) > 1 else None
         if isinstance(named, ast.Constant):
-            # A name that is no class, loader or call of an SDK's, such as ``get_num_gpus``.
-            attribute = str(named.value)
-            if not (
+            attribute = named.value
+            # ``getattr`` and ``setattr`` raise for a name that is no string; and a name that is no
+            # class, loader or call of an SDK's, such as ``get_num_gpus``, is no model to load.
+            if not isinstance(attribute, str) or not (
                 attribute in CLASS_METHODS or attribute in MODEL_CALLS or attribute[:1].isupper()
             ):
                 return
@@ -1391,13 +1478,15 @@ class PythonReader:
         ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, decorator, constructor or
         ``method`` of its own. A class the reader cannot see into may add one: it is not plain."""
         if (
-            not isinstance(node, ast.Name)
+            module.loud
+            or not isinstance(node, ast.Name)
             or node.id in module.imports
             or node.id in module.unfollowed
             or module.starred
         ):
             # A name the file also imports may be the import when it runs, as a fallback or a
-            # branch for type checking makes it, and a star import may bind any name.
+            # branch for type checking makes it, and a star import may bind any name. A file
+            # that changes a class by a hook, a store or a namespace is read no further.
             return None, False
         resolved = self._resolve(module, node.id, node)
         owner = resolved[1][0].node if resolved is not None and len(resolved[1]) == 1 else None
@@ -1410,10 +1499,18 @@ class PythonReader:
             self._lineages[key] = self._extends(module, owner, method, depth)
         return self._lineages[key]
 
+    def _adds(self, owner: ast.ClassDef, method: str | None) -> bool:
+        """Whether a class defines its own constructor, or the method called on it."""
+        if id(owner) not in self._owned:
+            self._owned[id(owner)] = _bound(owner)
+        return not self._owned[id(owner)].isdisjoint(
+            {"__init__", "__new__"} if method is None else {method}
+        )
+
     def _extends(
         self, module: Module, owner: ast.ClassDef, method: str | None, depth: int
     ) -> tuple[str | None, bool]:
-        plain = not (owner.keywords or owner.decorator_list or _adds(owner, method))
+        plain = not (owner.keywords or owner.decorator_list or self._adds(owner, method))
         found = None
         for base in owner.bases:
             while isinstance(base, ast.Subscript):
@@ -1524,11 +1621,14 @@ class PythonReader:
             if any(isinstance(argument, ast.Starred) for argument in arguments[: max(slots) + 1]):
                 opaque.append(arguments[0])
             else:
-                flags += [
-                    arguments[slot]
-                    for slot in slots
-                    if slot < len(arguments) and not _not_a_flag(arguments[slot])
-                ]
+                for slot in slots:
+                    if slot >= len(arguments) or _not_a_flag(arguments[slot]):
+                        continue
+                    # A text, a number or a container that is true may be the flag in the release
+                    # whose signature has it there: the options are not known.
+                    (opaque if _another_parameter(arguments[slot]) else flags).append(
+                        arguments[slot]
+                    )
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
         for options, named_options in given:
             if not (named_options or isinstance(options, _DICTS)):
