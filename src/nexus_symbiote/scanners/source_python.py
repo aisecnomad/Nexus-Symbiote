@@ -1707,6 +1707,11 @@ class PythonReader:
         """True when a name has multiple bindings and at least one is a class extending a loader."""
         if module.loud or not isinstance(node, ast.Name) or module.starred:
             return False
+        # Resolving a fresh name can walk its enclosing scopes. Once the allowance
+        # is spent, retain the module's coverage gap and stop doing new lookups.
+        if self._steps <= 0:
+            self._cut = True
+            return False
         resolved = self._resolve(module, node.id, node)
         if resolved is None or len(resolved[1]) <= 1:
             return False
