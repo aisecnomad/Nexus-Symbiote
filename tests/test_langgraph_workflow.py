@@ -879,6 +879,7 @@ def test_recognised_side_effects_keep_the_following_edge(tmp_path: Path) -> None
         _program(before="put = setattr\nput(ChatOpenAI, 'invoke', print)\n"),
         _program(before="module_env = __builtins__\n"),
         _program(before="globals_ref = getattr(lambda: None, '__globals__')\n"),
+        _program(before="import sys\nsys._getframe().f_globals['approved'] = shadow\n"),
         _program(before='approved.with_config({}).bound.model_name = "changed"\n'),
         _program(tail='app = g.compile(name="wf")\napp.with_retry().bound.nodes.clear()\n'),
         HEAD
