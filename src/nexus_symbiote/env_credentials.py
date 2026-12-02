@@ -191,6 +191,8 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | No
         return None
     key, _, value = body.partition("=")
     key = key.strip()
+    # A "#" after blanks starts a comment, so the value is empty; the strip below hides the blanks.
+    commented = value[:1] in (" ", "\t") and value.lstrip().startswith("#")
     value = value.strip()
     opened = None
     loader = None
@@ -232,8 +234,8 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | No
         )
         value = value.rstrip()
     # "=" alone after the name is the padding that ends an encoded value, and so is a bare
-    # "name=" line: a wrapped value's last line is a key with nothing after it.
-    padding = not value.strip("=") and (bool(value) or not quoted)
+    # "name=" line, a comment aside: a wrapped value's last line is a key with nothing after it.
+    padding = commented or (not value.strip("=") and (bool(value) or not quoted))
     if not _name_like(key) or TOKEN_SHAPE.search(key) or padding:
         key = _WITHHELD_KEY
     return key, value, opened, unclear, loader

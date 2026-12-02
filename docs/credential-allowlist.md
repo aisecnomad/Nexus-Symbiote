@@ -88,7 +88,7 @@ an inventory against its checkout.
 A key name is exported only when it reads as a name: one case (`OPENAI_API_KEY`,
 `http_proxy`), at most 64 characters, and words of at most 15 characters between
 underscores. Any other is shown as `a key name`, and so is a name with nothing after
-the `=`: that is how the last line of a wrapped value reads.
+the `=`, or only a comment: that is how the last line of a wrapped value reads.
 
 Loaders and shells do not agree on where every value ends, and a value that runs
 on puts its own text before an `=` on a later line. The reader treats these as
