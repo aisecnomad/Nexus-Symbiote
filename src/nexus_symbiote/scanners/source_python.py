@@ -1,6 +1,6 @@
 """Read the model identifiers Python source gives an SDK, without importing or running it.
 
-Only a file that imports a known SDK is analysed; ``docs/collectors.md`` says what is read
+Files can import an SDK or a project class that extends its loader; ``docs/collectors.md`` says what is read
 and what is a gap. A model argument is followed within its file to each text it may hold.
 Each name in each scope is worked out once, so the work is linear.
 """
@@ -189,6 +189,9 @@ class Module:
     touched: set[str] = field(default_factory=set)
     spread: set[int] = field(default_factory=set)
     starred: bool = False
+    star_paths: set[str] = field(default_factory=set)
+    star_loaders: dict[tuple[str, str | None], str | None] = field(default_factory=dict)
+    descriptor_owners: dict[ast.ClassDef, bool] = field(default_factory=dict)
     # Names an import binds by a path too long to follow: not in ``imports``, still not the file's own.
     unfollowed: set[str] = field(default_factory=set)
     # Whether the file may change what a class it defines is made or called as in a way the
@@ -556,6 +559,10 @@ class PythonReader:
         """``files`` names every Python file of the project, read or not: each may shadow."""
         self._found = declarations
         self._files = files
+        self.export_names: set[str] = set()
+        self._star_names: dict[str, frozenset[str] | None] = {}
+        self._descriptors: set[tuple[str, str]] = set()
+        self._exported: dict[tuple[str, str, str | None], tuple[str, bool]] = {}
         self._resolved: dict[tuple[str, str], tuple[str | None, bool]] = {}
         self._local: dict[tuple[str, str], tuple[bool, bool]] = {}
         # Kept for one file at a time, keyed by its syntax nodes.
@@ -578,12 +585,134 @@ class PythonReader:
         self._cut = False
         self._shallow = False
 
+    def index_descriptors(self, path: str, text: str) -> None:
+        """Index a class that defines the descriptor hook, without running its body."""
+        self._cut = self._shallow = False
+        module = self._load(path, text)
+        if module is None:
+            return
+        self._steps = self._allowance(module)
+        for name, bindings in module.bindings.get(None, {}).items():
+            if any(
+                isinstance(node, ast.ClassDef) and "__set_name__" in _bound(node)
+                for node in bindings
+            ):
+                self._descriptors.add((path, name))
+        self._finish_module(module)
+
+    @staticmethod
+    def _starred_names(module: Module) -> frozenset[str] | None:
+        """Public names unless a statically readable __all__ explicitly selects others."""
+        names = module.bindings.get(None, {})
+        exports = names.get("__all__", [])
+        if not exports:
+            return (
+                None
+                if module.loud
+                else frozenset(name for name in names if not name.startswith("_"))
+            )
+        if (
+            len(exports) == 1
+            and isinstance(exports[0], (ast.List, ast.Tuple))
+            and "__all__" not in module.touched
+            and not module.loud
+        ):
+            items = [_constant(item) for item in exports[0].elts]
+            if all(isinstance(item, str) for item in items):
+                return frozenset(item for item in items if isinstance(item, str))
+        return None
+
+    def index_classes(self, path: str, text: str) -> None:
+        """Index module-level loader class definitions before reading any of their callers."""
+        self._cut = self._shallow = False
+        module = self._load(path, text)
+        if module is None:
+            return
+        self._steps = self._allowance(module)
+        if self._imports_sdk(module):
+            self._star_names[path] = self._starred_names(module)
+            for name, bindings in module.bindings.get(None, {}).items():
+                if self._steps <= 0:
+                    break
+                for binding in bindings:
+                    if not isinstance(binding, ast.ClassDef):
+                        continue
+                    for method in (None, *sorted(CLASS_METHODS)):
+                        loader, plain = self._made(module, binding, method, 0)
+                        if loader is None:
+                            continue
+                        certain = len(bindings) == 1 and self._readable(module, name)
+                        self._exported[path, name, method] = loader, plain and certain
+                        file = PurePosixPath(path)
+                        self.export_names.update(
+                            (file.parent.name if file.name == "__init__.py" else file.stem, name)
+                        )
+        self._finish_module(module)
+
+    def _project_symbol(self, module: Module, target: ast.expr) -> tuple[str, str] | None:
+        if not isinstance(target, (ast.Name, ast.Attribute)):
+            return None
+        origin = self.origin(module, target)
+        if origin is None or not origin.startswith(LOCAL + "."):
+            return None
+        package, _, name = origin[len(LOCAL) + 1 :].rpartition(".")
+        path = self._project_file(package, module.path.rpartition("/")[0]) if package else None
+        return (path, name) if path is not None else None
+
+    def _imported_loader(
+        self, module: Module, target: ast.expr, method: str | None = None
+    ) -> tuple[str, bool] | None:
+        """A directly imported project class, or a possible binding from a star import."""
+        if not self._exported:
+            return None
+        symbol = self._project_symbol(module, target)
+        if (
+            symbol is not None
+            and (direct := self._exported.get((*symbol, method))) is not None
+            and self._plain(module, target)
+        ):
+            return direct
+        if (
+            not module.star_paths
+            or not isinstance(target, ast.Name)
+            or target.id not in self.export_names
+        ):
+            return None
+        bound = self._resolve(module, target.id, target)
+        if bound is not None and bound[0][0] != id(module.tree):
+            return None
+        key = (target.id, method)
+        if key not in module.star_loaders:
+            module.star_loaders[key] = None
+            for path in module.star_paths:
+                self._steps -= 1
+                if self._steps <= 0:
+                    break
+                visible = self._star_names.get(path)
+                if visible is not None and target.id not in visible:
+                    continue
+                exported = self._exported.get((path, target.id, method))
+                if exported is not None:
+                    module.star_loaders[key] = exported[0]
+                    break
+        loader = module.star_loaders[key]
+        return (loader, False) if loader is not None else None
+
+    def _imported_call(self, module: Module, function: ast.expr) -> tuple[str, bool] | None:
+        """The SDK entry point a cross-module call may reach, and whether it is inherited."""
+        method = None
+        if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
+            method, function = function.attr, function.value
+        imported = self._imported_loader(module, function, method)
+        if imported is None:
+            return None
+        loader, plain = imported
+        entry = loader if method is None else f"{loader}.{method}"
+        return entry, plain and not module.loud and not module.starred
+
     def add(self, path: str, text: str) -> None:
         """Analyse one file that may import a known SDK; files come one at a time, in order."""
         self._cut = self._shallow = False
-        if len(self._resolved) + len(self._local) > MAX_CACHED:
-            self._resolved.clear()
-            self._local.clear()
         module = self._load(path, text)
         if module is None:
             return
@@ -620,8 +749,24 @@ class PythonReader:
             self._shadowed(name, module) for name in (*module.modules, *module.members)
         ):
             self._found.gap(path, 1, _SHADOWED)
+        elif self._exported:
+            # Only inspect the imported class in a module with no SDK imports. Other
+            # functions in that file can use ordinary strings named "model".
+            for node in module.nodes:
+                if isinstance(node, ast.Call):
+                    imported = self._imported_call(module, node.func)
+                    if imported is not None:
+                        self._models(module, node)
+                elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                    self._replaced(module, node)
+            self._summarise(module, self._given, _GIVEN)
+            self._summarise(module, self._unread, _UNREAD)
+            self._summarise(module, self._through, _THROUGH)
+        self._finish_module(module)
+
+    def _finish_module(self, module: Module) -> None:
         if self._cut or self._steps <= 0:
-            self._found.gap(path, 1, _CUT)
+            self._found.gap(module.path, 1, _CUT)
         tables = (self._origins, self._named, self._scoped, self._lookups, self._reads)
         for table in (*tables, self._lineages, self._owned, self._spelled, self._sdk_options):
             table.clear()
@@ -632,6 +777,9 @@ class PythonReader:
         return min(MAX_STEPS, 10_000 + 50 * len(module.nodes))
 
     def _load(self, path: str, text: str) -> Module | None:
+        if len(self._resolved) + len(self._local) > MAX_CACHED:
+            self._resolved.clear()
+            self._local.clear()
         names = (run[0] for found in IMPORTED.finditer(text) for run in DOTTED.finditer(found[1]))
         if sum(len(name) * (name.count(".") + 1) for name in names) > 4 * len(text) + 65_536:
             self._found.gap(path, 1, _PREFIXES)
@@ -732,6 +880,10 @@ class PythonReader:
                 if alias.name == "*":
                     module.modules.add(base if len(base) <= MAX_ORIGIN else base.split(".")[0])
                     module.starred = True
+                    if self._star_names and len(base) <= MAX_ORIGIN:
+                        path = self._project_file(base, module.path.rpartition("/")[0])
+                        if path in self._star_names and path is not None:
+                            module.star_paths.add(path)
                 elif len(base) > MAX_ORIGIN:
                     self._bind_import(module, alias, alias.asname or alias.name, base)
                 else:
@@ -1671,6 +1823,9 @@ class PythonReader:
         while isinstance(target, ast.Attribute):
             if target.attr in _LOADING:
                 owner = self.origin(module, target.value)
+                if self._imported_loader(module, target.value) is not None:
+                    self._found.gap(module.path, node.lineno, _REPLACED)
+                    return
                 if owner is not None and not owner.startswith(LOCAL) and _sdk(owner):
                     if _loads_weights(owner):
                         self._found.gap(module.path, node.lineno, _REPLACED)
@@ -1772,12 +1927,34 @@ class PythonReader:
             {"__init__", "__new__"} if method is None else {method}
         )
 
+    def _installs_descriptor(self, module: Module, owner: ast.ClassDef) -> bool:
+        if not self._descriptors:
+            return False
+        if owner not in module.descriptor_owners:
+            installed = False
+            for node in _own(owner):
+                self._steps -= 1
+                if self._steps <= 0:
+                    installed = True
+                    break
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(
+                    node.value, ast.Call
+                ):
+                    if self._project_symbol(module, node.value.func) in self._descriptors:
+                        installed = True
+                        break
+            module.descriptor_owners[owner] = installed
+        return module.descriptor_owners[owner]
+
     def _extends(
         self, module: Module, owner: ast.ClassDef, method: str | None, depth: int
     ) -> tuple[str | None, bool]:
         found, plain = self._bases(module, owner.bases, method, depth)
         return found, plain and not (
-            owner.keywords or owner.decorator_list or self._adds(owner, method)
+            owner.keywords
+            or owner.decorator_list
+            or self._adds(owner, method)
+            or self._installs_descriptor(module, owner)
         )
 
     def _bases(
@@ -1793,8 +1970,12 @@ class PythonReader:
             if _inert(origin):
                 continue
             if origin is not None and not origin.startswith(LOCAL) and _sdk(origin):
-                if found is None and _loads_weights(origin):
-                    found = origin
+                if found is None:
+                    if _loads_weights(origin):
+                        found = origin
+                    else:
+                        # An earlier SDK mixin can supply the constructor or loading method.
+                        plain = False
                 continue
             inherited, inherited_plain = self._lineage(module, base, method, depth + 1)
             found = found or inherited
@@ -1814,6 +1995,13 @@ class PythonReader:
         ``Loader.__init__(self, ...)`` in it: the origin to read it by, the arguments it gives the
         loader, whether the class is read through its bases, and whether it extends a loader and
         changes how it is made, so that what it passes on is not read."""
+        imported = self._imported_call(module, function)
+        if imported is not None:
+            entry, inherited = imported
+            if inherited:
+                return entry, arguments, True, False
+            # The defining file establishes a project class even if its alias is lowercase.
+            return f"{LOCAL}.Class", arguments, False, True
         method: str | None = None
         project = origin is not None and origin.startswith(LOCAL) and "(" not in origin
         if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
@@ -2073,7 +2261,15 @@ class PythonReader:
             # The bases a file names are read in that file only, and another module of the
             # project, or the data of a program, may change the class: the model is recorded as
             # read, and a gap says so, whether the model is given by keyword or by position.
-            self._through.update((value.lineno, value.col_offset) for value, _ in found)
+            if self._imported_call(module, function) is None:
+                self._through.update((value.lineno, value.col_offset) for value, _ in found)
+            elif found:
+                self._found.gap(
+                    module.path,
+                    call.lineno,
+                    "imported loader class is read through the bases in its defining file; "
+                    "runtime changes are not followed",
+                )
         if "id" in keywords and any(_under(base, root) for root in ("agno.models", "phi.model")):
             found.append((keywords["id"], False))
         named = None

@@ -73,7 +73,7 @@ unknown.
 ## Declarations in application source
 
 The `source` collector uses CPython's source encoding rules and parses files whose imports may name
-a known SDK. It never imports or executes project code or contacts the SDK. Project modules take
+a known SDK or a module that exports a known loader subclass. It never imports or executes project code or contacts the SDK. Project modules take
 precedence when an import resolves to them, including a local `agents` package or `agents.researcher`.
 
 The collector reads model keywords (`model=` and variants, deployment names, `llm=` and
@@ -170,7 +170,7 @@ bound more than once when each binding makes the same loader and adds nothing, a
 method or hook, and `cls` in a class method of such a class; `super().__init__(...)` and
 `super().from_pretrained(...)` in a class that extends a loader, and `Loader.__init__(self, ...)` or
 `Base.__init__(self, ...)` of a class of the project that extends one, are calls of the loader
-itself, as is a call of `type(name, bases, namespace)` where it is written. A class of another module is not followed. The call is recorded as
+itself, as is a call of `type(name, bases, namespace)` where it is written. Direct imports of a module-level loader subclass, including qualified calls and import aliases, use the bases in its defining file. An earlier SDK mixin with an unknown implementation makes the call unresolved. A direct write to an imported loader’s constructor or loading method produces a coverage gap at the write. A wildcard import that can supply a known project loader produces a gap at its call. A fixed literal `__all__` narrows the imported names, and a local parameter shadows the wildcard binding. A loader that assigns an instance of an imported project descriptor with a declared `__set_name__` hook to a class attribute is treated as an unread constructor. The call is recorded as
 the bases give it, and a coverage gap says that the class is read through its bases in its file
 only: another module of the project, or the data of a program, may change it, which the collector
 does not follow. No class of a file is read that way when the file may
