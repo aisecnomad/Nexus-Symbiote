@@ -37,10 +37,11 @@ A suppressed finding leaves the inventory, so each command records what the list
 
 ```text
 operator credential allowlist entry 1 (path "CLAUDE.md"): suppressed 1 distinct vendor token(s) in 1 file(s)
-operator credential allowlist entry 2 (fingerprint): unused
+operator credential allowlist entry 2 (path "deploy/.env"): suppressed 1 env file(s)
+operator credential allowlist entry 3 (fingerprint): unused
 ```
 
-A glob is quoted, so its text cannot read as another line. A fingerprint is not repeated, and no token appears. A token counts once however often, and in however many files, it repeats; the file count says how many files held one. An `unused` entry is a candidate for removal. When a collector did not run or did not complete, for instance under `scan --scanner model`, or a file was refused, the line says `unused in a partial collection` instead.
+A glob is quoted, so its text cannot read as another line. A fingerprint is not repeated, and no token appears. A token counts once however often, and in however many files, it repeats; the file count says how many files held one. An env store counts once, whatever number of its assignments the entry withheld. An `unused` entry is a candidate for removal. When a collector did not run or did not complete, for instance under `scan --scanner model`, or a file was refused, the line says `unused in a partial collection` instead.
 
 The counts cover the collection that command ran: `scan` records its own pass, and `validate --project` and `risk --project` record the pass they repeat against the checkout. `validate` repeats it when completeness is required or `--all-packages` or `--advisory-db` is given. When a command collects nothing, for instance `validate` under a policy that skips completeness and with neither option, the record says `not evaluated, nothing was collected` instead of calling an entry unused. A file a collector refuses adds no finding with or without the list, so what the list matched there is not counted. Every shape counts toward the limit of 32 per file, suppressed or not, so a file over it is refused and is a collection failure even when a path entry names it: move such samples into files of at most 32 shapes each, or out of the checkout.
 
@@ -66,3 +67,91 @@ A path entry suppresses every vendor-shaped token in each matching file, includi
 The finding still does not contain the token. An allowlist entry does not either: it names a digest or a path.
 
 Fingerprint entries are portable and use an unkeyed digest. Anyone with the allowlist can test guesses offline. Use fingerprints only for reviewed, publicly known sample tokens. A narrowly scoped path entry lets a reviewer allow a fixture without publishing a fingerprint.
+
+## `.env` files
+
+A `.env*` file is reported by path, line, key name and vendor type. Its value is not hashed: many of those values are low-entropy passwords, and a published unsalted SHA-256 can be attacked. A source finding does not publish an unkeyed digest either. With `NEXUS_SYMBIOTE_SOURCE_BINDING_KEY` set it records a keyed HMAC; otherwise it says the value is unbound.
+
+`.env.example`, `.env.sample` and `.env.template` are templates. They use that same commitment, and still never include the token.
+
+A path-glob allowlist entry suppresses a `.env` file. Fingerprint entries apply only to vendor shapes in templates. Store assignments use path entries exclusively, so matching a store never needs a digest of its value. A store a path entry names is no collection failure when its text cannot be read, as an encrypted `.env.gpg` cannot, or when it is over the size or line bound; its values are then unknown, so the findings of that run show `an env file` and `a key name` for every file and key.
+
+If a path or key contains an assignment value from any scanned `.env` file,
+including the text python-dotenv puts in place of `${...}` such as a
+`${NAME:-default}` default, the finding displays `an env file` or `a key name`. Allowlisted assignments
+also protect these labels. Collection diagnostics and exclusions withhold
+sensitive locations. When an input is incomplete or the comparison budget is
+exhausted, the collector withholds all file and key names in its findings.
+`validate --project` and `risk --project` repeat this collection when checking
+an inventory against its checkout.
+
+A key name is exported only when it reads as a name: one case (`OPENAI_API_KEY`,
+`http_proxy`), at most 64 characters, and words of at most 15 characters between
+underscores. Any other is shown as `a key name`.
+
+Loaders and shells do not agree on where every value ends, and a value that runs
+on puts its own text before an `=` on a later line. The reader treats these as
+values whose end is in doubt:
+
+- a value written across lines without quotes, or a backtick left open at the end of
+  its line;
+- a backslash before a closing quote, any text after a closing quote, and a `#`
+  right after it (a comment to python-dotenv, value text to a shell);
+- an unquoted value that ends in a backslash, holds a quote a shell leaves open after
+  an escaped quote, holds `$'` (which bash and dash read differently), `$(`, `<<`,
+  `$[`, `<(` or `>(`, starts with `(` (a bash array), or leaves a `${` open;
+- a `$(`, `${` or backtick still open at the quote that would close a double-quoted
+  value, or holding a quote, `#`, `<<` or `case`, which this reader does not follow;
+- a `#` after whitespace other than a space or tab, such as a no-break space or a
+  form feed, which python-dotenv takes for a comment and a shell does not; a space and
+  `#` inside quotes in an unquoted value, as in `K=prefix" # token"`, are value text to a
+  shell, which reads the token as part of the value;
+- a key a shell does not take for a name (letters, digits and `_`), such as
+  `BAD KEY="...` or `x"=1`: python-dotenv refuses or binds it, while a shell may read
+  a quote or a here-document on from that line;
+- a carriage return with more text after it on its line, which loaders take for a line
+  end and a shell does not, or a NUL byte, which a shell deletes before it reads the file.
+
+When a file has one of them, or a line that is neither blank, a comment nor an
+assignment, every finding in that file shows `a key name`. From that point each
+line that has the form of an assignment is reported on its own, so no assignment is
+hidden inside a value. A byte order mark at the start of a file is not part of its
+first line. A line of a store that assigns nothing, a comment for instance, is still
+checked, and a vendor shape on it is reported with the key withheld. A shell
+assignment not written `NAME=value`, such as `for NAME in ...` or `read NAME`, is
+reported only when its line holds a vendor shape.
+
+Every line of a template is checked for every vendor shape on it, comments included,
+however a loader or a shell reads the file. Shapes are matched as in collected
+source: whitespace separates words, so `Bearer sk-...` keeps its token. A token is
+also found after an escape python-dotenv decodes such as `\n`, after a zero-width
+character, and wrapped over the lines of a quoted value. The finding names the line
+that holds the token, or for a wrapped one the line that opens the value.
+
+A quote after `=` opens a value whatever its key, so a line a loader refuses (`BAD
+KEY="open`), a backtick, or an earlier value on the same line cannot hide a later one;
+the value then runs to the next quote like it. A value that never closes on a line a
+loader accepts (`A="open`) is the exception: where it ends is not known, so the whole
+template is a collection failure and reports no finding. A value over several lines is
+read twice: as written, and with each line break made a space, so a token
+wrapped over any number of lines joins as one written across spaces inside the quotes
+does in source files, with the credential name those files need before it. What source
+files do not join, these do not either:
+
+- a piece that starts another vendor prefix (a wrapped token whose next line begins
+  `SK…` is read as two), and an all-letter piece in the middle of a token wrapped over
+  three lines or more, which is the end of the quoted value only for the last piece;
+- a wrapped token that directly follows `-` or `_`, as in `${NAME:-ghp_…` over two lines,
+  which is found on one line;
+- a token split by a space in a value that is neither quoted nor assigned to a credential
+  name: `GITHUB_TOKEN=ghp_… …` and `K="ghp_… …"` are findings, `K=ghp_… …` and a comment
+  `# ghp_… …` are not. Reading them would find `sk-` and the words after it in prose.
+
+A shape that
+only looks like a token, or one an entry names, does not hide a later one: each distinct
+shape on a line is a finding of its own with its own commitment, and every shape, suppressed
+or not, counts toward the limit of 32 per file, as in source files.
+
+A symlink must point to the same kind of file. Store-to-store and
+template-to-template links inside the checkout are supported. A link that
+crosses those categories or leads to another file type is a collection failure.
