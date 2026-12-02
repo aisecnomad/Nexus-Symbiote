@@ -130,17 +130,26 @@ _NAMED_TOKEN = re.compile(rf"(?<![\w-]){_JWT}|(?<![A-Za-z0-9])(?:{_DISTINCT_SHAP
 # The same shapes with no boundary before them: a credential glued to a prefix, as in
 # "prod-sk-ant-...", "1ghp_..." or "xAKIA...". The sk- form also needs two digits, so a
 # plain name such as disk-management-service-v2 does not read as one.
-_HOST_EMBEDDED_TOKEN = re.compile(rf"{_AWS_KEY_ID}(?![A-Z0-9])|(?:{_OTHER_DISTINCT_SHAPES})")
+# A geographical label can start with ASIA and span an ID. Exempt the complete
+# region word only; an unrelated trailing letter or digit cannot make an ID public.
+_ASIA_REGION = r"(?<![A-Za-z0-9])ASIAPACIFIC(?:NORTH|SOUTH)(?:EAST|WEST)[0-9]{1,2}(?![A-Za-z0-9])"
+_HOST_EMBEDDED_TOKEN = re.compile(rf"(?!{_ASIA_REGION}){_AWS_KEY_ID}|(?:{_OTHER_DISTINCT_SHAPES})")
 _EMBEDDED_TOKEN = re.compile(rf"{_AWS_KEY_ID}|(?:{_OTHER_DISTINCT_SHAPES})")
 _EMBEDDED_SK = re.compile(rf"sk-(?:{_SK_BODY})")
 _DISTINCT_SK_BODY = re.compile(_SK_BODY)
 _TOKEN_SEGMENT = re.compile(r"[\w-]++")
+# Dated service labels qualify only as whole host segments. Other sk- bodies,
+# including a provider token beside either service name, retain the usual checks.
+_DATED_SERVICE_LABEL = re.compile(
+    r"(?i:dask-(?:scheduler|worker)|msk-broker)(?:-[0-9]{1,4})?"
+    r"-[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:-[0-9]{1,2})?"
+)
 # A complete public package word can end in the two letters of the key prefix.
 # Treat that lexical component as a unit. A specific provider marker with an
 # opaque body still supplies independent evidence, even after one of these words.
 _REGISTRY_SK_START = re.compile(
-    r"(?P<word>(?<![A-Za-z0-9])(?i:ask|asterisk|brisk|cask|dask|desk|disk|dusk|flask|harddisk|"
-    r"husk|kiosk|mask|msk|multitask|mydisk|netdisk|obelisk|ramdisk|risk|subtask|task|tusk|"
+    r"(?P<word>(?<![A-Za-z0-9])(?i:ask|asterisk|brisk|cask|desk|disk|dusk|flask|harddisk|"
+    r"husk|kiosk|mask|multitask|mydisk|netdisk|obelisk|ramdisk|risk|subtask|task|tusk|"
     r"vdisk|whisk)-)|sk-"
 )
 _PROVIDER_SK_BODY = re.compile(
@@ -179,6 +188,8 @@ def holds_token_shape(text: str, *, require_sk_boundary: bool = False, host: boo
     # can tell us anything new about the remaining length and digit count.
     for segment in _TOKEN_SEGMENT.finditer(text):
         start, end = segment.span()
+        if host and _DATED_SERVICE_LABEL.fullmatch(text, start, end):
+            continue
         if require_sk_boundary:
             key = -1
             for match in _REGISTRY_SK_START.finditer(text, start, end):
@@ -307,6 +318,8 @@ def glued_token(text: str, *, host: bool = False) -> bool:
         return False
     for segment in _TOKEN_SEGMENT.finditer(text):
         start, end = segment.span()
+        if host and _DATED_SERVICE_LABEL.fullmatch(text, start, end):
+            continue
         key = -1
         for match in _REGISTRY_SK_START.finditer(text, start, end):
             if match.lastgroup == "word":
