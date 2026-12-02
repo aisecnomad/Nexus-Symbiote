@@ -6830,6 +6830,132 @@ def test_a_constructor_that_calls_a_loader_through_a_class_of_the_project_is_rea
     assert len(gaps) == 1 and THROUGH in gaps[0]
 
 
+INLINE_TYPED = {
+    "a call of the class": "type('M', (SentenceTransformer,), {})('org/model', trust_remote_code=True)",
+    "a call by keyword": (
+        "type('M', [SentenceTransformer], {})(model_name_or_path='org/model', trust_remote_code=True)"
+    ),
+    "a loader method": "type('M', (AutoModel,), {}).from_pretrained('org/model', trust_remote_code=True)",
+}
+
+
+@pytest.mark.parametrize("program", INLINE_TYPED.values(), ids=list(INLINE_TYPED))
+def test_a_class_made_by_type_where_it_is_called_is_read_as_the_loader_it_extends(
+    tmp_path: Path, program: str
+):
+    found, gaps = _loader_scan_all(tmp_path, program + "\n")
+    assert found == {"org/model": True}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "type('M', (SentenceTransformer,), {'__init__': print})('org/model')",
+        "type('M', (SentenceTransformer,), ns)('org/model')",
+        "type('M', (SentenceTransformer,), {}, extra=1)('org/model')",
+        "type('M', (AutoModel,), {'from_pretrained': print}).from_pretrained('org/model')",
+    ],
+)
+def test_a_class_made_by_type_that_changes_its_loader_is_a_gap_where_it_is_called(
+    tmp_path: Path, program: str
+):
+    found, gaps = _loader_scan_all(tmp_path, program + "\n")
+    assert found == {}
+    assert gaps == [given("app.py", _ends_at(program + "\n"))]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Thread(target=type('M', (SentenceTransformer,), {}), args=('org/model',))",
+        "list(map(type('M', (SentenceTransformer,), {}), ['org/model']))",
+    ],
+)
+def test_a_class_made_by_type_given_to_a_runner_is_a_gap(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, MORE + body + "\n")
+    assert found == {}
+    assert len(gaps) == 1 and _PASSED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "type('M', (object,), {})('org/model', trust_remote_code=True)",
+        "type('M', (SentenceTransformer,))('org/model')",
+        "type('M', bases, {})('org/model')",
+        "type(x)('org/model')",
+        "def make(a, b, c): ...\nmake('M', (SentenceTransformer,), {})('org/model')",
+        "make = print\nmake('M', (AutoModel,), {}).from_pretrained('org/model')",
+    ],
+)
+def test_a_call_of_what_type_made_that_extends_no_loader_is_no_read(tmp_path: Path, program: str):
+    found, gaps = _loader_scan_all(tmp_path, program + "\n")
+    assert found == {} and gaps == []
+
+
+EXPLICIT_PARENT = {
+    "a class of the project": (
+        "class Base(SentenceTransformer): ...\nclass Sub(Base):\n    def __init__(self):\n"
+        "        Base.__init__(self, 'org/model', trust_remote_code=True)\n"
+    ),
+    "cls in a class method": (
+        "class M(SentenceTransformer):\n    @classmethod\n    def make(cls, obj):\n"
+        "        cls.__init__(obj, 'org/model', trust_remote_code=True)\n"
+    ),
+    "a class made by type()": (
+        "def build(self):\n    type('M', (SentenceTransformer,), {}).__init__(self, 'org/model', "
+        "trust_remote_code=True)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("program", EXPLICIT_PARENT.values(), ids=list(EXPLICIT_PARENT))
+def test_the_parent_call_of_a_class_of_the_project_is_the_call_of_the_loader_it_extends(
+    tmp_path: Path, program: str
+):
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {"org/model": True}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "class Base(SentenceTransformer):\n    def __init__(self, n): ...\nclass Sub(Base):\n"
+        "    def __init__(self):\n        Base.__init__(self, 'org/model')\n",
+        "class Meta(type): ...\nclass Base(SentenceTransformer, metaclass=Meta): ...\n"
+        "def build(self):\n    Base.__init__(self, 'org/model')\n",
+    ],
+)
+def test_the_parent_call_of_a_class_that_changes_its_loader_is_a_gap(tmp_path: Path, program: str):
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {}
+    assert gaps == [given("app.py", _ends_at(program))]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "class Base:\n    def __init__(self, n): ...\ndef build(self):\n    Base.__init__(self, 'org/model')\n",
+        "class Base(SentenceTransformer): ...\ndef build():\n    Base.__init__()\n",
+        "class Base(SentenceTransformer): ...\ndef build(self, args):\n    Base.other(self, 'org/model')\n",
+    ],
+)
+def test_the_parent_call_of_a_class_that_extends_no_loader_is_no_read(tmp_path: Path, program: str):
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {} and gaps == []
+
+
+def test_the_parent_call_of_a_class_of_the_project_with_a_starred_first_argument_is_a_gap(
+    tmp_path: Path,
+):
+    program = "class Base(SentenceTransformer): ...\ndef build(args):\n    Base.__init__(*args, 'org/model')\n"
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {}
+    assert gaps == [unread("app.py", 7)]
+
+
 NOT_THE_SUPER_CALL = {
     "a class that extends nothing": (
         "class W:\n    def __init__(self):\n        super().__init__('org/model')\n"

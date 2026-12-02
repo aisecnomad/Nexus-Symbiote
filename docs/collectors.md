@@ -146,7 +146,7 @@ position too, where the SDK's signature gives it one, at each place a release ha
 `SentenceTransformer` 7th (sentence-transformers 2.7) or 8th (3 to 5), `SparseEncoder` 8th (5.0 to
 5.3), `CrossEncoder` 7th or, in 3.1 to 3.4, 9th, `vllm.LLM` 4th (0.4.0) or 5th, and transformers'
 `pipeline` 14th (up to 4.45) or 15th (from 4.46); later releases of these take it by keyword
-only, as sentence-transformers 6 does for all its encoders, `MultiVectorEncoder` too. A call
+only (sentence-transformers from 5.4, and `MultiVectorEncoder`, which first appears in 6.0). A call
 does not say which release it is for, so a false literal or an empty container at one of those
 positions is no flag, `True` and any value that is no literal are read as the flag, and any
 other literal (a text, a number or a container that is not empty, which the flag may be in one
@@ -168,8 +168,9 @@ a starred base), is not read as the loader. So is the class an alias names (`M2 
 bound more than once when each binding makes the same loader and adds nothing, a class made with
 `type(name, bases, namespace)` whose namespace is a dict of text keys that name no constructor,
 method or hook, and `cls` in a class method of such a class; `super().__init__(...)` and
-`super().from_pretrained(...)` in a class that extends a loader, and `Loader.__init__(self, ...)`,
-are calls of the loader itself. A class of another module is not followed. The call is recorded as
+`super().from_pretrained(...)` in a class that extends a loader, and `Loader.__init__(self, ...)` or
+`Base.__init__(self, ...)` of a class of the project that extends one, are calls of the loader
+itself, as is a call of `type(name, bases, namespace)` where it is written. A class of another module is not followed. The call is recorded as
 the bases give it, and a coverage gap says that the class is read through its bases in its file
 only: another module of the project, or the data of a program, may change it, which the collector
 does not follow. No class of a file is read that way when the file may

@@ -13,7 +13,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import TypeVar
+from typing import TypeGuard, TypeVar
 
 from nexus_symbiote import limits
 from nexus_symbiote.scanners.base import parse_python
@@ -1626,6 +1626,8 @@ class PythonReader:
             if node.attr not in CLASS_METHODS:
                 return False
             node = node.value
+        if self._typed(node, module):
+            return self._type_made(module, node, None, 0)[0] is not None
         return self._lineage(module, node, None, 0)[0] is not None
 
     def _unresolved(self, module: Module, call: ast.Call) -> None:
@@ -1811,18 +1813,24 @@ class PythonReader:
             # ``Mine.from_pretrained``, of a class that extends an SDK's loader, or ``cls``.
             name = function.value
             made = origin == f"{_TYPED}.{function.attr}"
-            if not isinstance(name, ast.Name):
-                return self._super_of(module, call, function, origin, arguments)
-            owner = self._class_parameter(module, name) if origin is None else None
-            if not (project or made or owner is not None):
-                return self._super_of(module, call, function, origin, arguments)
-            method = function.attr
-            found, plain = (
-                self._lineage(module, name, method, 0)
-                if owner is None
-                else self._made(module, owner, method, 0)
-            )
-            label = f"{LOCAL}.{name.id if owner is None else owner.name}.{function.attr}"
+            if self._typed(name, module):
+                # ``type("M", (AutoModel,), {}).from_pretrained(...)``.
+                method = function.attr
+                found, plain = self._type_made(module, name, method, 0)
+                label = f"{LOCAL}.Type.{function.attr}"
+            else:
+                if not isinstance(name, ast.Name):
+                    return self._super_of(module, call, function, origin, arguments)
+                owner = self._class_parameter(module, name) if origin is None else None
+                if not (project or made or owner is not None):
+                    return self._super_of(module, call, function, origin, arguments)
+                method = function.attr
+                found, plain = (
+                    self._lineage(module, name, method, 0)
+                    if owner is None
+                    else self._made(module, owner, method, 0)
+                )
+                label = f"{LOCAL}.{name.id if owner is None else owner.name}.{function.attr}"
         elif isinstance(function, ast.Name):
             # A class of the file, an alias of one, a class made by ``type()``, ``cls``, or a name
             # the file also imports or binds anew, which may be the class it defines when it runs.
@@ -1835,6 +1843,10 @@ class PythonReader:
                 else self._made(module, owner, None, 0)
             )
             label = f"{LOCAL}.{function.id if owner is None else owner.name}"
+        elif self._typed(function, module):
+            # ``type("M", (SentenceTransformer,), {})("org/model", ...)``.
+            found, plain = self._type_made(module, function, None, 0)
+            label = f"{LOCAL}.Type"
         elif isinstance(function, ast.Attribute) and function.attr == "__init__":
             return self._super_of(module, call, function, origin, arguments)
         else:
@@ -1844,6 +1856,14 @@ class PythonReader:
         if not plain:
             return label, arguments, False, True
         return (found if method is None else f"{found}.{method}"), arguments, True, False
+
+    def _typed(self, node: ast.AST, module: Module) -> TypeGuard[ast.Call]:
+        """Whether a node is a call of ``type(name, bases, namespace)``."""
+        return (
+            isinstance(node, ast.Call)
+            and len(node.args) == 3
+            and self.origin(module, node.func) == "builtins.type"
+        )
 
     def _names_a_class(self, module: Module, name: ast.Name) -> bool:
         """Whether a name may be a class the file makes: it is bound to a class, an alias of a
@@ -1885,6 +1905,30 @@ class PythonReader:
             # A base that is a class of the project is read in this file only, as for a call of it.
             through = not self._direct(module, owner.bases)
             return (found if method is None else f"{found}.{method}"), arguments, through, False
+        if function.attr == "__init__" and arguments:
+            # ``Base.__init__(self, ...)`` of a class of the project, ``cls.__init__(obj, ...)``.
+            receiver = function.value
+            if self._typed(receiver, module):
+                found, plain = self._type_made(module, receiver, None, 0)
+                label = f"{LOCAL}.Type"
+            elif isinstance(receiver, ast.Name):
+                owner = self._class_parameter(module, receiver) if origin is None else None
+                if owner is None and not self._names_a_class(module, receiver):
+                    found, plain, label = None, False, ""
+                else:
+                    found, plain = (
+                        self._lineage(module, receiver, None, 0)
+                        if owner is None
+                        else self._made(module, owner, None, 0)
+                    )
+                    label = f"{LOCAL}.Class"
+            else:
+                found, plain, label = None, False, ""
+            if found is not None:
+                rest = arguments if isinstance(arguments[0], ast.Starred) else arguments[1:]
+                if not plain:
+                    return label, rest, False, True
+                return found, rest, True, False
         if (
             function.attr == "__init__"
             and _sdk(origin)
