@@ -63,10 +63,21 @@ def test_partial_and_secret_locators_keep_distinct_declarations_without_secrets(
     assert secret not in rendered and private not in rendered
 
 
+def test_credential_shaped_dataset_origin_is_withheld(tmp_path):
+    host = "FixtureLabel" + "Ab9c" * 6
+    write(tmp_path, "data/datasets.yaml", f"datasets: [{{id: 'https://{host}.example/events'}}]")
+    result = RAGScanner().scan(tmp_path)
+    [component] = result.components
+    assert component.name == "[redacted]"
+    assert result.scan_failures
+    assert host.lower() not in repr(result).lower()
+
+
 @pytest.mark.parametrize(
     ("name", "contents"),
     [
         ("data/datasets.yaml", "datasets: ["),
+        ("data/datasets.yaml", "other: 1"),
         ("data/datasets.yaml", "datasets: {}"),
         ("data/datasets.yaml", "datasets: [{id: 3}]"),
         ("data/datasets.yaml", "datasets: [{name: missing}]"),
