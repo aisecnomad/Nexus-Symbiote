@@ -169,12 +169,13 @@ def test_memory_agent_multiline_and_boundary_cases(pilot, monkeypatch, tmp_path)
     with pytest.raises(ValueError, match="tool_refs"):
         pilot.score(pilot.APPLICATIONS[1], doc)
 
-    # Another collector marked failed prevents claiming complete absence.
+    # An incomplete collector prevents claiming complete absence.
     doc["components"][1]["tool_refs"] = []
     doc["components"].pop()
-    doc["metadata"]["completeness"]["scanner_status"]["mcp"] = "failed"
-    incomplete = pilot.score(pilot.APPLICATIONS[1], doc)
-    assert incomplete["components"]["helper_as_tool"] == "unknown_negative"
+    for status in ("failed", "partial", "unknown"):
+        doc["metadata"]["completeness"]["scanner_status"]["mcp"] = status
+        incomplete = pilot.score(pilot.APPLICATIONS[1], doc)
+        assert incomplete["components"]["helper_as_tool"] == "unknown_negative"
 
     # main() exits 2 on invalid tool_version or deeply nested JSON (RecursionError).
     monkeypatch.setattr(

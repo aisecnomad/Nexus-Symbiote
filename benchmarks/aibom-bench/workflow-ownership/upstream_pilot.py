@@ -86,7 +86,7 @@ def score(app: Application, document: dict[str, Any]) -> dict[str, Any]:
     # slice, conservatively mark absences unknown if any surface has lost coverage.
     complete = (
         scanner_status.get("source") == "complete"
-        and all(status != "failed" for status in scanner_status.values())
+        and all(status == "complete" for status in scanner_status.values())
         and not coverage["scan_failures"]
         and not coverage["surfaces_excluded"]
         and not coverage.get("exclusions")
