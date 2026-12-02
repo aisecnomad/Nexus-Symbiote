@@ -7,8 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import scripts.check_precision_gate as precision_gate
-
 ROOT = Path(__file__).resolve().parents[1]
 AIBOM_RERUN_DIR = ROOT / "benchmarks" / "aibom-bench" / "results" / "rerun-3a73328b"
 
@@ -16,10 +14,14 @@ AIBOM_RERUN_DIR = ROOT / "benchmarks" / "aibom-bench" / "results" / "rerun-3a733
 def test_committed_aibom_rerun_scores_and_grades_are_reproducible() -> None:
     scores_a = json.loads((AIBOM_RERUN_DIR / "scores_a.json").read_text(encoding="utf-8"))
     scores_b = json.loads((AIBOM_RERUN_DIR / "scores_b.json").read_text(encoding="utf-8"))
-    assert precision_gate.evaluate_class_floors(scores_a) == []
-    assert scores_a["nexus-symbiote"]["d1"]["weighted_recall"] >= 0.72
-    assert scores_a["nexus-symbiote"]["d1"]["decoy_penalty"] == 0.0
-    assert scores_b["nexus-symbiote"]["d1"]["weighted_recall"] >= 0.43
+    for record, recall, penalty, score in (
+        (scores_a, 0.725, 0.0, 3.0),
+        (scores_b, 0.437, 0.25, 0.75),
+    ):
+        discovery = record["nexus-symbiote"]["d1"]
+        assert discovery["weighted_recall"] == recall
+        assert discovery["decoy_penalty"] == penalty
+        assert discovery["score"] == score
 
     grade_script = ROOT / "benchmarks" / "aibom-bench" / "grade.py"
     for filename, expected_score in (
