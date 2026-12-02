@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from nexus_symbiote import env_credentials
 from nexus_symbiote.cli import main
 from nexus_symbiote.core.aibom import AIBOM
+from nexus_symbiote.core.collection import IMPORTED_MODE
 from nexus_symbiote.core.models import PromptComponent
 from nexus_symbiote.credential_allowlist import (
     CredentialAllowlist,
@@ -22,6 +23,7 @@ from nexus_symbiote.credential_allowlist import (
 from nexus_symbiote.env_credentials import MAX_ENV_LINES, apply_env_credential_findings
 from nexus_symbiote.generators.sarif import SARIFGenerator
 from nexus_symbiote.utils.secrets import normalize_credential
+from tests.support import scaling_ratio
 
 _SAMPLE = "sk-proj-thisisfake0123456789ab"
 
@@ -1032,3 +1034,241 @@ def test_a_template_a_path_entry_names_still_fails_when_it_cannot_be_read(
     with bind_credential_allowlist(_path_allowlist(".env.example")):
         _, failures = _details(tmp_path, {})
     assert failures == ["an env file: env credentials were not read (not UTF-8)"]
+
+
+# Antigravity's review 7331884341 of #472: M1 to M3, L1 and L2, and a second quadratic found
+# while fixing M3. Each case fails on 1a2f58a8.
+
+
+def _wrapped_pair(prefix: str, body: str, cut: int) -> tuple[str, str]:
+    return prefix + body[:cut], body[cut:]
+
+
+_HF_BODY = "aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH"  # hf_ then 34 letters: every piece is letters
+_GH_BODY = _GHP[4:]
+
+
+@pytest.mark.parametrize("key", ["HF_TOKEN", "CERT", "x", "Mixed_Case"])
+@pytest.mark.parametrize("cut", [1, 13, 33])
+def test_a_wrapped_token_whose_pieces_are_letters_is_found_under_any_key(
+    tmp_path: Path, key: str, cut: int
+) -> None:
+    # A word that only closes a quoted value joins the token before it when a credential
+    # name is assigned that value; a .env value written across lines is read that way,
+    # whatever its key. #449 found these and #472 did not.
+    head, tail = _wrapped_pair("hf_", _HF_BODY, cut)
+    details, failures = _details(tmp_path, {".env.example": f'{key}="{head}\n{tail}"\n'})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+def test_a_wrapped_token_with_a_letters_tail_is_found_in_single_quotes(tmp_path: Path) -> None:
+    head, tail = _wrapped_pair("sk-proj-", "12345678abcdefghijklmnop", 8)
+    details, _ = _details(tmp_path, {".env.example": f"OPENAI_API_KEY='{head}\n{tail}'\n"})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+
+
+@pytest.mark.parametrize(
+    "opener",
+    [
+        'BAD KEY="open',  # a key no loader binds, with a quote that pairs with the next one
+        'CMD=`"',  # a backtick, which python-dotenv does not read as a quote
+        "BAD KEY='qz",  # a different quote, and one that never closes
+        'NOTE="qz',  # a value that really closes on the next line
+    ],
+)
+def test_a_line_that_pairs_a_quote_wrongly_does_not_hide_a_later_wrapped_value(
+    tmp_path: Path, opener: str
+) -> None:
+    head, tail = _wrapped_pair("ghp_", _GH_BODY, 20)
+    text = f'{opener}\nCERT="{head}\n{tail}"\n'
+    details, failures = _details(tmp_path, {".env.example": text})
+    assert details == [".env.example:2: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+def test_a_quote_that_never_closes_does_not_name_a_wrapped_token_twice(tmp_path: Path) -> None:
+    # The single quote on line 1 never closes, so its span covers the value after it; the
+    # token is named once, at the value that holds it.
+    head, tail = _wrapped_pair("ghp_", _GH_BODY, 20)
+    text = f'BAD KEY=\'qz\nCERT="{head}\n{tail}"\n'
+    details, failures = _details(tmp_path, {".env.example": text})
+    assert details == [".env.example:2: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+def test_a_quote_that_never_closes_still_fails_the_file_closed_for_a_plain_key(
+    tmp_path: Path,
+) -> None:
+    # Unchanged: a value no loader could close is a collection failure, not a silent pass.
+    details, failures = _details(tmp_path, {".env.example": "A='qz\nB=1\n"})
+    assert details == []
+    assert failures == ["an env file: env file has an unterminated quoted value; not collected"]
+
+
+def test_a_line_with_several_quoted_values_reads_each_one_that_runs_on(tmp_path: Path) -> None:
+    head, tail = _wrapped_pair("ghp_", _GH_BODY, 20)
+    text = f'A="x" B=\'y\' CERT="{head}\n{tail}"\n'
+    details, failures = _details(tmp_path, {".env.example": text})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+def test_a_line_that_closes_one_value_and_opens_the_next_reads_both(tmp_path: Path) -> None:
+    first, second = _ghp(1), _ghp(2)
+    text = f'A="{first[:20]}\n{first[20:]}" B="{second[:20]}\n{second[20:]}"\n'
+    details, failures = _details(tmp_path, {".env.example": text})
+    assert sorted(details) == [
+        ".env.example:1: a vendor token shape is committed (value unbound).",
+        ".env.example:2: a vendor token shape is committed (value unbound).",
+    ]
+    assert not failures
+
+
+def test_a_dotenv_span_ends_at_the_next_quote_and_covers_a_value_left_open() -> None:
+    lines = ['A="x', 'y" B="p', 'q"', "C='open", "more"]
+    spans = [
+        (s.first, s.last, s.quote, s.text, s.opening, s.closing)
+        for s in env_credentials._dotenv_spans(lines)
+    ]
+    assert spans == [
+        (1, 2, '"', "x\ny", 2, 1),
+        (2, 3, '"', "p\nq", 5, 1),
+        (4, 5, "'", "open\nmore", 2, None),
+    ]
+
+
+def test_a_shape_outside_the_quotes_is_not_dropped_for_being_part_of_a_wrapped_one(
+    tmp_path: Path,
+) -> None:
+    # An allowlisted wrapped sample must not hide another token that merely shares its start.
+    sample = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"
+    other = sample[:36]
+    text = f'K="{sample[:20]}\n{sample[20:]}" # {other}\n'
+    with bind_credential_allowlist(_fingerprint_allowlist(sample)):
+        details, failures = _details(tmp_path, {".env.example": text})
+        usage = credential_allowlist_usage("operator")
+    assert details == [".env.example:2: a vendor token shape is committed (value unbound)."]
+    assert not failures
+    assert usage == [
+        "operator credential allowlist entry 1 (fingerprint): "
+        "suppressed 1 distinct vendor token(s) in 1 file(s)"
+    ]
+
+
+def test_a_shape_inside_the_quotes_that_is_part_of_a_wrapped_one_is_that_token(
+    tmp_path: Path,
+) -> None:
+    # The first piece is itself a complete shape; it and the whole are one finding.
+    sample = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"
+    details, _ = _details(tmp_path, {".env.example": f'K="{sample[:36]}\n{sample[36:]}"\n'})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+
+
+@pytest.mark.parametrize("blank", [" ", "\t"])
+def test_a_long_line_of_blanks_is_read_in_linear_time(tmp_path: Path, blank: str) -> None:
+    # r"\s+#.*" read the rest of a run of blanks again from each position inside it. The
+    # longest line is under MAX_ENV_LINE_CHARS: a longer one is refused, and not read at all.
+    assert env_credentials.MAX_ENV_LINE_CHARS >= 3 + 2040 * 4 + 1
+
+    def read(scale: int) -> None:
+        (tmp_path / ".env").write_text(("K=x" + blank * (2040 * scale) + "y\n") * 8)
+        apply_env_credential_findings(AIBOM(components=[_bom(tmp_path)]), tmp_path)
+
+    assert scaling_ratio(read, factor=4) < 8
+
+
+def test_the_comment_pattern_reads_what_it_read_before() -> None:
+    import random
+    import re
+
+    old = re.compile(r"\s+#.*")
+    rng = random.Random(11)  # noqa: S311 - reproducible test inputs
+    alphabet = [" ", "\t", "\x0b", "\x0c", "\xa0", "\u2003", "\u2028", "#", "a", "=", "'", '"']
+    for _ in range(3000):
+        value = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 16)))
+        assert env_credentials._DOTENV_COMMENT.sub("", value) == old.sub("", value), repr(value)
+
+
+def test_nested_expansions_are_read_in_linear_time(tmp_path: Path) -> None:
+    # The patterns that split a value at ${...} read the rest of it again from each "${".
+    def read(scale: int) -> None:
+        (tmp_path / ".env").write_text(("K=" + "${" * (1020 * scale) + "\n") * 8)
+        apply_env_credential_findings(AIBOM(components=[_bom(tmp_path)]), tmp_path)
+
+    assert env_credentials.MAX_ENV_LINE_CHARS > 3 + 2 * 1020 * 4
+    assert scaling_ratio(read, factor=4) < 8
+
+
+def test_a_value_with_many_expansions_withholds_every_label(tmp_path: Path) -> None:
+    many = "${A}" * (env_credentials.MAX_EXPANSIONS + 1)
+    (tmp_path / ".env").write_text(f"OPENAI_API_KEY={many}\n", encoding="utf-8")
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 1
+    assert notes.risks[0].detail == "an env file:1: a key name holds an unspecified credential."
+    # Up to the limit the value is read as before, and its key is shown.
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=" + "${A}" * 3 + "\n", encoding="utf-8")
+    again = _bom(tmp_path)
+    apply_env_credential_findings(AIBOM(components=[again]), tmp_path)
+    assert again.risks[0].detail.startswith(".env:1: OPENAI_API_KEY holds")
+
+
+def test_a_clean_file_needs_no_component_to_hold_it(tmp_path: Path) -> None:
+    # Every component is imported, so none can record a local finding. A file with no
+    # finding has nothing to record.
+    (tmp_path / ".env.example").write_text("# comment\nOPENAI_API_KEY=\n", encoding="utf-8")
+    imported = PromptComponent(
+        bom_ref="prompt:notes",
+        name="notes",
+        source_path="notes.md",
+        properties={"collection_mode": IMPORTED_MODE},
+    )
+    failures: list[str] = []
+    found = apply_env_credential_findings(AIBOM(components=[imported]), tmp_path, failures=failures)
+    assert (found, failures) == (0, [])
+    # One with a finding still fails, and the allowlist entry it matched is not counted used.
+    (tmp_path / ".env.example").write_text(f"K={_GHP}\n", encoding="utf-8")
+    failures.clear()
+    with bind_credential_allowlist(_fingerprint_allowlist(_GHP)):
+        found = apply_env_credential_findings(
+            AIBOM(components=[imported]), tmp_path, failures=failures
+        )
+        assert (found, failures) == (0, [])  # Suppressed: there is nothing to record.
+    (tmp_path / ".env.example").write_text(f"K={_ghp(7)}\n", encoding="utf-8")
+    failures.clear()
+    with bind_credential_allowlist(_fingerprint_allowlist(_GHP)):
+        found = apply_env_credential_findings(
+            AIBOM(components=[imported]), tmp_path, failures=failures
+        )
+        usage = credential_allowlist_usage("operator")
+    assert found == 0
+    assert failures == ["an env file: env credential has no component to record it"]
+    assert usage == ["operator credential allowlist entry 1 (fingerprint): unused"]
+    # A sample the list suppresses beside a token it does not: nothing was recorded, so
+    # the entry suppressed nothing either.
+    (tmp_path / ".env.example").write_text(f'K="{_GHP} {_ghp(8)}"\n', encoding="utf-8")
+    failures.clear()
+    with bind_credential_allowlist(_fingerprint_allowlist(_GHP)):
+        apply_env_credential_findings(AIBOM(components=[imported]), tmp_path, failures=failures)
+        usage = credential_allowlist_usage("operator")
+    assert failures == ["an env file: env credential has no component to record it"]
+    assert usage == ["operator credential allowlist entry 1 (fingerprint): unused"]
+
+
+def test_a_token_wrapped_over_the_lines_of_a_store_value_is_named_by_its_vendor(
+    tmp_path: Path,
+) -> None:
+    head, tail = _wrapped_pair("ghp_", _GH_BODY, 20)
+    details, _ = _details(tmp_path, {".env": f'CERT="{head}\n{tail}"\nPORT=1\n'})
+    assert details[0] == ".env:1: CERT holds a github credential."
+
+
+def test_a_hash_inside_an_expansion_is_value_text_to_a_shell(tmp_path: Path) -> None:
+    assert env_credentials._shell_comment("${NAME:-default # x} # c") == len("${NAME:-default # x}")
+    assert env_credentials._shell_comment("$(echo a # b) # c") == len("$(echo a # b)")
+    assert env_credentials._shell_comment("${NAME:-x # y") is None  # left open: all of it is value
+    assert env_credentials._shell_comment("a # b") == 1
+    # The shell's reading is the whole value, so its vendor shape is named, and the text a
+    # loader cuts at the "#" is known too, so no label can show either reading.
+    details, _ = _details(tmp_path, {".env": f"K=${{NAME:-x # {_GHP}}}\n"})
+    assert details == [".env:1: a key name holds a github credential."]

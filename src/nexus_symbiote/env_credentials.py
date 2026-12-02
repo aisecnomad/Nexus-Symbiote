@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.collection import is_imported
@@ -33,6 +33,9 @@ from nexus_symbiote.utils.terminal import neutralize
 MAX_ENV_BYTES = 1_048_576
 MAX_ENV_LINES = 10_000
 MAX_ENV_LINE_CHARS = 8_192
+# A value with more ``${`` than this is read as a whole only: the patterns that split it read
+# the rest of the value again from each one, which takes quadratic time.
+MAX_EXPANSIONS = 64
 _TEMPLATE_SUFFIXES = frozenset({".example", ".sample", ".template"})
 _NOT_UTF8 = "env credentials were not read (not UTF-8)"
 _TOO_LARGE = f"env file exceeds {MAX_ENV_BYTES} bytes; not collected"
@@ -59,8 +62,10 @@ _EXPORT = re.compile(r"export[ \t]+")
 # is not part of a token that follows it.
 _DOTENV_ESCAPE = re.compile(r"\\[abfnrtv]")
 _INTERPOLATION = re.compile(r"\$\{[^}]*\}")
-# python-dotenv ends an unquoted value at a "#" after any whitespace.
-_DOTENV_COMMENT = re.compile(r"\s+#.*")
+# python-dotenv ends an unquoted value at a "#" after any whitespace. A run of blanks is
+# matched from its start only: from each position inside it the pattern would read the rest
+# of the run again, which takes quadratic time on a long line of spaces.
+_DOTENV_COMMENT = re.compile(r"(?<!\s)\s++#.*")
 # A carriage return that more text follows before the line feed: loaders end the line
 # there and a shell does not. One before a line feed or at the end changes no key.
 _LONE_RETURN = re.compile(r"\r(?![ \t\r]*(?:\n|\Z))")
@@ -69,6 +74,12 @@ _INTERPOLATION_DEFAULT = re.compile(r"\$\{[^}:]*:-([^}]*)\}")
 # whitespace for python-dotenv. Where only the loader sees one, the shell reads the rest as
 # value text.
 _LOADER_ONLY_COMMENT = re.compile(r"[^\S \t]#")
+# A quote after "=": a loader or a shell reads the value that it opens to the next quote.
+_OPENER = re.compile(r"=[ \t]*([\"'])")
+# The source reader joins a word that only closes a quoted value to a token wrapped before
+# it when a credential name is assigned that value. A value written across lines in a
+# ``.env`` file is read the same way, whatever its key, as #449 read it.
+_CREDENTIAL_CONTEXT = "token="
 _PREFIXES = (
     ("github_pat_", "github"),
     ("ghp_", "github"),
@@ -132,6 +143,11 @@ def _candidates(text: str) -> Iterator[str]:
     decoded = _DOTENV_ESCAPE.sub(" ", text)
     if decoded != text:
         yield from _tokens(decoded)
+
+
+def _wrapped_context(quote: str, text: str) -> str:
+    """A quoted value written across lines, with a credential name before it."""
+    return f"{_CREDENTIAL_CONTEXT}{quote}{text}{quote}"
 
 
 def _vendor(value: str) -> str:
@@ -208,9 +224,32 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | No
     return key, value, opened, unclear, loader
 
 
+def _expansion_end(value: str, start: int) -> int | None:
+    """The index after the ``)`` or ``}`` that closes the ``$(`` or ``${`` at ``start``, or
+    None when it is left open."""
+    opening = value[start + 1]
+    closing = ")" if opening == "(" else "}"
+    depth = 1
+    index = start + 2
+    while index < len(value):
+        char = value[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == opening:
+            depth += 1
+        elif char == closing:
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return None
+
+
 def _shell_comment(value: str) -> int | None:
     """Where a shell's comment starts in an unquoted value: a space or tab, then "#", outside
-    quotes. Inside quotes that text is value, as in ``K=prefix" # token"``."""
+    quotes and expansions. Inside them that text is value, as in ``K=prefix" # token"`` and
+    ``K=${NAME:-default # token}``."""
     quote: str | None = None
     index = 0
     while index < len(value):
@@ -224,6 +263,12 @@ def _shell_comment(value: str) -> int | None:
             quote = None if char == quote else quote
         elif char in _QUOTES:
             quote = char
+        elif char == "$" and value.startswith(("${", "$("), index):
+            end = _expansion_end(value, index)
+            if end is None:
+                return None
+            index = end
+            continue
         elif char in " \t" and value.startswith("#", index + 1):
             return index
         index += 1
@@ -354,6 +399,10 @@ class _EnvValues:
         # python-dotenv substitutes ${...}, so a name may hold the text around it or a
         # ${NAME:-default} default without holding the value as written.
         if "${" in value:
+            if value.count("${") > MAX_EXPANSIONS:
+                # Its pieces cannot all be indexed, so no label may be trusted to be clear of them.
+                self.refuse()
+                return
             for piece in [*_INTERPOLATION.split(value), *_INTERPOLATION_DEFAULT.findall(value)]:
                 if piece != value:
                     self.add(piece)
@@ -467,10 +516,6 @@ def apply_env_credential_findings(
             if read is None:
                 continue
             text, lines = read
-            component = _owner(list(aibom.components), rel_path)
-            if component is None:
-                read_failures.append("env credential has no component to record it")
-                continue
             # A shell keeps a lone carriage return inside the line; loaders end it there.
             # dash and bash delete NUL bytes before parsing, so one can hide "${" or "\".
             unclear = _LONE_RETURN.search(text) is not None or "\x00" in text
@@ -479,9 +524,14 @@ def apply_env_credential_findings(
                 findings = _line_findings(
                     rel_path, lines, kind == "template", read_failures, known, unclear=unclear
                 )
-                if findings is not None:
+                # A file with nothing to record needs no component to hold it. One whose
+                # findings have nowhere to go suppressed nothing either.
+                component = _owner(list(aibom.components), rel_path) if findings else None
+                if findings is not None and (not findings or component is not None):
                     collected()
-            if findings:
+            if findings and component is None:
+                read_failures.append("env credential has no component to record it")
+            elif findings:
                 pending.append((component, rel_path, findings))
     # A location or key can contain an assignment from a later file, including an
     # allowlisted assignment. Only project-controlled fields use the scrubber.
@@ -572,6 +622,7 @@ def _line_findings(
         # Some loaders read a backtick value to its closing backtick and some do not
         # treat a backtick as a quote.
         spans_lines = spans_lines or unclear or quote == "`"
+        labelled = None
         if quote is not None and not spans_lines:
             # dotenv reads a quoted value to its closing quote. The lines it spans are
             # value text: read as assignments, their text before "=" became the key.
@@ -606,6 +657,8 @@ def _line_findings(
                 parts.append(lines[index][:end])
                 index += 1
                 value = "\n".join(parts)
+                # A token wrapped over these lines is one the vendor label should name.
+                labelled = _wrapped_context(quote, value)
         known.add(value)
         if loader is not None and loader != value:
             known.add(loader)
@@ -615,7 +668,7 @@ def _line_findings(
         # asked only for an assignment it would report, so the record counts real use.
         if credential_path_suppressed(rel_path):
             continue
-        vendor = _vendor(value)
+        vendor = _vendor(value if labelled is None else labelled)
         article = "an" if vendor[:1] in "aeiou" else "a"
         found.append(_EnvFinding(line_no, key, f"holds {article} {vendor} credential."))
         if len(found) > MAX_LITERALS:
@@ -631,27 +684,48 @@ def _line_findings(
     return found
 
 
+class _Span(NamedTuple):
+    """A quoted value that a loader may read across lines."""
+
+    first: int  # The line of the opening quote, counted from 1.
+    last: int  # The line of the closing quote, or of the end of the file.
+    quote: str
+    text: str  # The lines between the quotes, joined by "\n".
+    opening: int  # The column of the opening quote on ``first``.
+    closing: int | None  # The column of the closing quote on ``last``, or None if left open.
+
+
 def _template_findings(
     rel_path: str, lines: list[str], failures: list[str]
 ) -> list[_EnvFinding] | None:
     """Every vendor shape in a template, whatever a loader or a shell makes of its lines.
 
     A template's findings name no key, so they need no parse: each line is checked as it
-    is written, comments included, and each value python-dotenv reads across lines is also
+    is written, comments included, and each value a loader may read across lines is also
     checked whole, for a token wrapped over them.
     """
     candidates = {number: list(_candidates(line)) for number, line in enumerate(lines, 1)}
-    for first, last, text in _dotenv_spans(lines):
-        seen = {token for number in range(first, last + 1) for token in candidates[number]}
-        wrapped = [token for token in _candidates(text) if token not in seen]
+    # Spans can overlap, as a quote that never closes covers the values after it. The latest
+    # opener is read first, so a token is named at the value that holds it; an earlier span
+    # that reads it again covers that line, finds it among the shapes there, and skips it.
+    for span in reversed(list(_dotenv_spans(lines))):
+        covered = range(span.first, span.last + 1)
+        seen = {token for number in covered for token in candidates[number]}
+        joined = _candidates(_wrapped_context(span.quote, span.text))
+        wrapped = [token for token in dict.fromkeys(joined) if token not in seen]
         if not wrapped:
             continue
-        # A shape on one of these lines that is part of a wrapped token is that token.
-        for number in range(first, last + 1):
+        # A shape inside the quotes that is part of a wrapped token is that token. One
+        # outside them, such as a comment after the closing quote, is another token, even
+        # when its spelling is also a part of the wrapped one.
+        for number in covered:
+            elsewhere = set(_candidates(_outside(lines[number - 1], number, span)))
             candidates[number] = [
-                token for token in candidates[number] if not any(token in w for w in wrapped)
+                token
+                for token in candidates[number]
+                if token in elsewhere or not any(token in w for w in wrapped)
             ]
-        candidates[first].extend(wrapped)
+        candidates[span.first].extend(wrapped)
     found: list[_EnvFinding] = []
     shapes = 0
     for number, tokens in candidates.items():
@@ -671,24 +745,41 @@ def _template_findings(
     return found
 
 
-def _dotenv_spans(lines: list[str]) -> Iterator[tuple[int, int, str]]:
-    """First and last line, and text, of each quoted value python-dotenv reads across lines.
+def _outside(line: str, number: int, span: _Span) -> str:
+    """The text of line ``number`` that the span's quotes do not enclose."""
+    parts = []
+    if number == span.first:
+        parts.append(line[: span.opening])
+    if number == span.last and span.closing is not None:
+        parts.append(line[span.closing + 1 :])
+    return "\n".join(parts)
 
-    Each value is read once, as python-dotenv does, so this stays linear. A value left open
-    runs to the end of the file. The text keeps its quotes: the source reader joins a token
-    split by a line break only inside a quoted value.
+
+def _dotenv_spans(lines: list[str]) -> Iterator[_Span]:
+    """Each quoted value that a loader may read across lines: a quote after ``=`` that its
+    own line does not close, up to the next quote like it, or to the end of the file when
+    none follows.
+
+    Every such quote opens one, whatever the key before it. A line a loader refuses, a
+    backtick or an earlier value then cannot hide a later value from this reading, and a
+    line that closes one value and opens the next gives each its own span. Each span ends
+    at the next quote of its kind, so the spans do not overlap and the reading stays linear.
     """
-    index = 0
-    while index < len(lines):
-        parsed = _assignment(lines[index])
-        index += 1
-        if parsed is None or parsed[2] is None:
-            continue
-        first, quote, parts = index, parsed[2], [parsed[1][1:]]
-        while index < len(lines):
-            end = _quote_end(lines[index], quote)
-            parts.append(lines[index] if end is None else lines[index][:end])
-            index += 1
-            if end is not None:
-                break
-        yield first, index, quote + "\n".join(parts) + quote
+    for number, line in enumerate(lines, 1):
+        for opener in _OPENER.finditer(line):
+            quote, start = opener[1], opener.end()
+            if _quote_end(line, quote, start) is not None:
+                continue
+            parts = [line[start:]]
+            index = number
+            closing = None
+            while index < len(lines):
+                end = _quote_end(lines[index], quote)
+                if end is not None:
+                    parts.append(lines[index][:end])
+                    closing = end
+                    index += 1
+                    break
+                parts.append(lines[index])
+                index += 1
+            yield _Span(number, index, quote, "\n".join(parts), start - 1, closing)
