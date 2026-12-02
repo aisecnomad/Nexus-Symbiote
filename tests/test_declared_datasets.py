@@ -145,7 +145,7 @@ def test_case_variants_of_declarations_fail_without_being_read(tmp_path, name, c
 
 def test_exact_spellings_and_other_directories_need_no_gap(tmp_path):
     write(tmp_path, "datasets/Batch/t.dvc", "outs: [{path: t.jsonl}]")
-    for name in ["pkg/data/datasets.yaml", "pkg/Data/t.DVC", "vendor/Datasets.yaml"]:
+    for name in ["pkg/data/datasets.yaml", "pkg/Data/t.DVC", "data/v1/Datasets.yaml"]:
         write(tmp_path, name, "datasets: [{id: acme/tickets}]\nouts: [{path: t.csv}]\n")
     result = RAGScanner().scan(tmp_path)
     assert [c.name for c in result.components] == ["datasets/Batch/t.jsonl"]

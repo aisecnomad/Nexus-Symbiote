@@ -8,6 +8,7 @@ from click.testing import CliRunner
 
 from nexus_symbiote.cli import main
 from nexus_symbiote.scanners.ide_agents import IDEAgentScanner
+from nexus_symbiote.utils.github_actions import action_reference
 
 WORKFLOW = ".github/workflows/review.yml"
 PIN = "a1" * 20
@@ -157,6 +158,16 @@ def test_other_references_are_not_agents_and_need_no_gap(tmp_path, uses):
         assert WORKFLOW in result.surfaces_scanned
 
 
+def test_action_reference_follows_the_runner_parser():
+    assert action_reference("Anthropics//claude-code-action\\base-action/@v1@x") == (
+        "anthropics/claude-code-action",
+        "base-action",
+        "v1@x",
+    )
+    for uses in ["docker://a/b@v1", "./a/b@v1", ".\\a\\b", "$/a/b", "a@v1/b", "ａ/b@v1"]:
+        assert action_reference(uses) is None
+
+
 def test_approval_check_in_an_agent_repository_is_not_an_agent(tmp_path):
     uses = "anthropics/claude-code-action/agent-approval-check@v1"
     write_workflow(tmp_path, f"on: push\njobs: {{ci: {{steps: [{{uses: {uses}}}]}}}}")
@@ -189,7 +200,7 @@ def test_bounded_literal_agent_refs_are_inventoried(tmp_path, ref):
     assert not result.scan_failures
 
 
-@pytest.mark.parametrize("ref", ["", "test " + "x", "révision", "v" * 256])
+@pytest.mark.parametrize("ref", ["", "test " + "x", "révision", "v" * 256, "v1@x"])
 def test_unsupported_agent_refs_report_a_gap_without_exporting_the_ref(tmp_path, ref):
     write_workflow(tmp_path, f"jobs: {{ci: {{steps: [{{uses: 'openai/codex-action@{ref}'}}]}}}}")
     result = IDEAgentScanner().scan(tmp_path)
