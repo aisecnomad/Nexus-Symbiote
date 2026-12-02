@@ -1908,6 +1908,20 @@ class PythonReader:
             if found is None:
                 return origin, arguments, False, False
             if not (plain and self._readable(module, owner.name)):
+                if (
+                    method is not None
+                    or _split(found)[1] in WEIGHT_CLASSES
+                    or _row(found, POSITIONAL_MODELS) is not None
+                ):
+                    # ``super().__init__(**kw)``: what is spread may hold the model, as when the
+                    # class was not read at all.
+                    self._unread.update(
+                        (value.lineno, value.col_offset)
+                        for value in (
+                            *(a.value for a in call.args if isinstance(a, ast.Starred)),
+                            *(k.value for k in call.keywords if k.arg is None),
+                        )
+                    )
                 return f"{LOCAL}.{owner.name}", arguments, False, True
             # The class is read in this file only, as for a call of it: another module may rebase it.
             return (found if method is None else f"{found}.{method}"), arguments, True, False
@@ -2072,9 +2086,6 @@ class PythonReader:
             unread.extend([*spread, *held])
         if local:
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
-            if unfollowed:
-                # ``super().__init__(**kw)``: a dict a name holds, or spread, may hold the model.
-                self._unread.update((value.lineno, value.col_offset) for value in unread)
             if unfollowed and not found and arguments and _written(arguments[0]):
                 # A model written out, given by position to a class that extends a loader and
                 # changes how it is made: what the class passes on is not read.
