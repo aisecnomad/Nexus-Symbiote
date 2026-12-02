@@ -44,6 +44,12 @@ encoding or an oversized file stops the build before anything is written.
 format (native, CycloneDX, SARIF) and applies the benchmark's rule: an item or decoy is
 found when one of its identifiers appears in any string of the exports. It asserts that no
 decoy is reported, that MCP servers (17 of 17), prompts (12 of 13), skills (3 of 3) and
-frameworks (10 of 10) stay at the level `main` collects today, that the scan records no
-hard collection failure and no coverage gap beyond the one known limitation (an MCP server
-launched from application code), and that no sentinel reaches an export. Raise a floor when a collector improves; lowering one is a regression to explain.
+frameworks (10 of 10) stay at their recorded floors. A hard collection failure or a
+sentinel reaching an export fails the test. The coverage check expects four specific gaps.
+
+- `acme_agents/billing.py` launches an MCP server from application code. Its launcher remains unresolved.
+- `acme_support/intent.py:13` supplies two model arguments whose identifiers the source collector cannot resolve.
+- `acme_agents/triage.py:65` registers `ToolNode(tools)` using a mutable list that also goes to `bind_tools`. One of its callables is imported from another module. The collector records the unresolved registration.
+- `acme_agents/triage.py:70` calls `graph.compile()` without supplying a literal workflow name. `triage_agent` is the Python variable receiving the result.
+
+Review every change to this set against the fixture source. Raise a discovery floor when its collector improves.
