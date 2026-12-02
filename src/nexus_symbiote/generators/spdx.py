@@ -7,6 +7,7 @@ Dataset profile, which requires artifact build time and originator evidence.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Iterable
@@ -29,6 +30,7 @@ from nexus_symbiote.generators._common import (
     coverage_aggregate,
     declared_projection,
     document_properties,
+    loss_report,
     native_components,
     recover_native,
     repository_scan,
@@ -37,7 +39,7 @@ from nexus_symbiote.generators._common import (
     standard_version,
     unordered_projection,
 )
-from nexus_symbiote.generators.base import Generator
+from nexus_symbiote.generators.base import ExportResult, Generator
 from nexus_symbiote.generators.package_identifiers import (
     package_identifier,
     package_identifier_properties,
@@ -117,6 +119,17 @@ _NAMESPACE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s#?<>\"{}|\\^`]+")
 _DEFAULT_DOCUMENT = re.compile(
     r"urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
+
+
+def _document_properties_from_extension(doc: dict[str, Any]) -> list[dict[str, str]]:
+    return [
+        {"name": prop["extension_cdxPropName"], "value": prop.get("extension_cdxPropValue", "")}
+        for extension in doc.get("extension", [])
+        if isinstance(extension, dict)
+        and extension.get("type") == "extension_CdxPropertiesExtension"
+        for prop in extension.get("extension_cdxProperty", [])
+        if isinstance(prop, dict) and "extension_cdxPropName" in prop
+    ]
 
 
 def _extension(properties: list[dict[str, str]]) -> list[dict[str, Any]]:
@@ -233,6 +246,16 @@ class SPDXGenerator(Generator):
         document = self._projection(aibom)
         require_valid(document, "spdx")
         return document
+
+    def generate_with_report(self, bom: AIBOM) -> ExportResult:
+        document = self.generate(bom)
+        header = next(node for node in document["@graph"] if node["type"] == "SpdxDocument")
+        report = next(
+            prop["value"]
+            for prop in _document_properties_from_extension(header)
+            if prop["name"] == "nexus-symbiote:lossReport"
+        )
+        return ExportResult(document, json.loads(report))
 
     def _ids(self, revision: str) -> _DocumentIds:
         if self._namespace is None:
@@ -472,8 +495,15 @@ class SPDXGenerator(Generator):
             projection = PREVIOUS_PROJECTION
         elif v4:
             projection = PROJECTION_V4 if legacy_v4 else PROJECTION_V5
+        report = loss_report(aibom, self.format_name, native)
+        if projection == PROJECTION_V5 and any(
+            c["type"] == "dataset_DatasetPackage" for c in components
+        ):
+            report["normalizations"].append(
+                "Dataset profile withheld because the inventory lacks artifact build time and originator evidence."
+            )
         doc_props = [
-            *document_properties(aibom, self.format_name, native),
+            *document_properties(aibom, self.format_name, native, report=report),
             *(
                 [{"name": _AUTHOR_PROPERTY, "value": self._author}]
                 if v4 and self._author is not None
@@ -732,14 +762,7 @@ class SPDXGenerator(Generator):
         if len(docs) != 1:
             raise ValueError("expected exactly one SPDX document")
         doc = docs[0]
-        properties = [
-            {"name": prop["extension_cdxPropName"], "value": prop.get("extension_cdxPropValue", "")}
-            for extension in doc.get("extension", [])
-            if isinstance(extension, dict)
-            and extension.get("type") == "extension_CdxPropertiesExtension"
-            for prop in extension.get("extension_cdxProperty", [])
-            if isinstance(prop, dict) and "extension_cdxPropName" in prop
-        ]
+        properties = _document_properties_from_extension(doc)
         projection = declared_projection(properties)
         namespace = _document_namespace(doc["spdxId"])
         recovered, native = recover_native(properties)

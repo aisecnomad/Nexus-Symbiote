@@ -328,7 +328,11 @@ def unordered_projection(value: Any, *, _depth: int = 0) -> Any:
 
 
 def document_properties(
-    bom: AIBOM, target: str, native: dict[str, Any] | None = None
+    bom: AIBOM,
+    target: str,
+    native: dict[str, Any] | None = None,
+    *,
+    report: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     document = native_document(bom) if native is None else native
     if _nested_deeper_than(document, MAX_NATIVE_NESTING):
@@ -341,7 +345,7 @@ def document_properties(
         {"name": "nexus-symbiote:documentDigest", "value": content_digest(document)},
         {
             "name": "nexus-symbiote:lossReport",
-            "value": json_text(loss_report(bom, target, document)),
+            "value": json_text(loss_report(bom, target, document) if report is None else report),
         },
     ]
 

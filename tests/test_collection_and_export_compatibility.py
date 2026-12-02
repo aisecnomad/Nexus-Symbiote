@@ -12,7 +12,7 @@ from nexus_symbiote.core.enums import AssuranceLevel
 from nexus_symbiote.core.hashing import hash_bytes
 from nexus_symbiote.core.models import DataSourceComponent, GuardrailComponent, ModelComponent
 from nexus_symbiote.generators.cyclonedx import CycloneDXGenerator
-from nexus_symbiote.generators.spdx import PROJECTION_V4, SPDXGenerator
+from nexus_symbiote.generators.spdx import SPDXGenerator
 from nexus_symbiote.scanners.a2a import A2AScanner
 from nexus_symbiote.scanners.rag import RAGScanner
 from nexus_symbiote.spdx_profiles import apply_agent_yaml_declarations
@@ -161,13 +161,10 @@ def test_exact_prior_typed_download_location_can_be_recovered(exporter):
     if isinstance(exporter, SPDXGenerator):
         with pytest.raises(ValueError, match="projection conflicts"):
             exporter.recover(document)
-        header = next(node for node in document["@graph"] if node["type"] == "SpdxDocument")
-        marker = next(
-            prop
-            for prop in header["extension"][0]["extension_cdxProperty"]
-            if prop["extension_cdxPropName"] == "nexus-symbiote:projection"
-        )
-        marker["extension_cdxPropValue"] = PROJECTION_V4
+        # Projection 4 predates the profile notice in the embedded loss report.
+        document = exporter._projection(bom, legacy_v4=True, legacy_locations=True)
+        reference = next(e for e in document["@graph"] if field in e)
+        assert reference[field] == location
     recovered = exporter.recover(document)
     assert recovered.components[0].properties["declared_download_location"] == location
     reference[field] = "https://data.example.test/unrelated.csv"
