@@ -635,3 +635,404 @@ def test_the_reader_stays_linear_in_registrations_routers_and_compiles(
     result = SourceScanner().scan(roots[4])
     assert not [gap for gap in result.surfaces_excluded if "limit reached" in gap]
     assert any(component.name.startswith("w") for component in result.components)
+
+
+@pytest.mark.parametrize(
+    ("source", "gap_fragment"),
+    [
+        # Reflection on module
+        (_program(before='globals()["approved"] = shadow\n'), "module reflection"),
+        (
+            "import sys\n" + _program(before="sys.modules[__name__].approved = shadow\n"),
+            "module reflection",
+        ),
+        (_program(before='exec("approved = shadow")\n'), "module reflection"),
+        (_program(before="import agent\nagent.approved = shadow\n"), "self-import"),
+        # SDK patching and subclassing
+        (_program(before="ChatOpenAI.invoke = lambda self, x: x\n"), "SDK class patching"),
+        (_program(before="StateGraph.add_node = lambda *a, **k: None\n"), "SDK class patching"),
+        (
+            _program(before='setattr(ChatOpenAI, "invoke", lambda self, x: x)\n'),
+            "SDK class patching",
+        ),
+        (_program(before="class SubGraph(StateGraph):\n    pass\n"), "SDK subclass"),
+        (_program(before="class SubChat(ChatOpenAI):\n    pass\n"), "SDK subclass"),
+        # Rewriting a handler
+        (_program(before="route.__code__ = extra.__code__\n"), "node ownership"),
+        (_program(before='setattr(route, "__code__", extra.__code__)\n'), "node ownership"),
+        (_program(before="cells = route.__closure__\n"), "node ownership"),
+        # Changing the compiled graph after compile()
+        (_program(tail='app = g.compile(name="wf")\napp.invoke = lambda s: s\n'), "modified"),
+        (
+            _program(tail='app = g.compile(name="wf")\napp.nodes["route"] = extra\n'),
+            "modified",
+        ),
+        (_program(tail='app = g.compile(name="wf")\napp.nodes.clear()\n'), "modified"),
+        (
+            _program(tail='app = g.compile(name="wf")\nsetattr(app, "invoke", extra)\n'),
+            "modified",
+        ),
+    ],
+)
+def test_reflection_sdk_patching_handler_and_compiled_graph_rewrites_emit_gaps(
+    tmp_path: Path, source: str, gap_fragment: str
+) -> None:
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set()}
+    assert any(gap_fragment in gap for gap in gaps), gaps
+
+
+def test_renamed_tool_is_not_attributed(tmp_path: Path) -> None:
+    source = (
+        TOOLS
+        + 'lookup.name = "other_tool"\n'
+        + HEAD
+        + 'g = StateGraph(dict)\ng.add_node("tools", ToolNode([lookup]))\n'
+        + 'app = g.compile(name="wf")\n'
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set()}
+    assert "workflow tool registration unresolved" in gaps
+
+
+def test_helper_function_model_call_is_followed_and_conditional_helper_is_a_gap(
+    tmp_path: Path,
+) -> None:
+    unconditional = _program(
+        before='\ndef helper(s):\n    return shadow.invoke(s["m"])\n',
+        route='\ndef route(state):\n    return {"m": [helper(state)]}\n',
+    )
+    owned, gaps = _read(tmp_path / "u", unconditional)
+    assert owned == {"wf": {("uses-model", "o3-pro")}}
+    assert not [g for g in gaps if "workflow" in g]
+
+    conditional = _program(
+        before='\ndef helper(s):\n    return shadow.invoke(s["m"])\n',
+        route='\ndef route(state):\n    if state:\n        helper(state)\n    return {"m": [approved.invoke(state["m"])]}\n',
+    )
+    owned2, gaps2 = _read(tmp_path / "c", conditional)
+    assert owned2 == {"wf": APPROVED}
+    assert "workflow node model use unresolved" in gaps2
+
+    defined_below = _program(
+        route='\ndef route(state):\n    return {"m": [helper_below(state)]}\n'
+        '\ndef helper_below(s):\n    return shadow.invoke(s["m"])\n',
+    )
+    owned3, gaps3 = _read(tmp_path / "b", defined_below)
+    assert owned3 == {"wf": {("uses-model", "o3-pro")}}
+    assert not [g for g in gaps3 if "workflow" in g]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\n" + _handler('sys.exit(0)\nreturn {"m": [approved.invoke(state["m"])]}'),
+        _program(
+            before="\ndef fail():\n    raise RuntimeError('stop')\n",
+            route='\ndef route(state):\n    fail()\n    return {"m": [approved.invoke(state["m"])]}\n',
+        ),
+        _handler('approved: int\nreturn {"m": [approved.invoke(state["m"])]}'),
+    ],
+)
+def test_exiting_call_and_bare_local_annotation_prevent_wrong_edge(
+    tmp_path: Path, source: str
+) -> None:
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set()}
+    assert "workflow node model use unresolved" in gaps
+
+
+def test_empty_path_read_text_emits_no_spurious_prompt_candidate(tmp_path: Path) -> None:
+    project = tmp_path / "wf"
+    project.mkdir()
+    (project / "agent.py").write_text(
+        "from pathlib import Path\n"
+        + HEAD
+        + 'def route(state):\n    return {"m": [approved.invoke(Path("").read_text())]}\n'
+        + 'g = StateGraph(dict)\ng.add_node("route", route)\napp = g.compile(name="wf")\n',
+        encoding="utf-8",
+    )
+    result = SourceScanner().scan(project)
+    assert all(edge.target_ref != "prompt:." for edge in result.workflow_edges)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        'type.__setattr__(ChatOpenAI, "invoke", print)',
+        'type.__setattr__(type(shadow), "invoke", print)',
+        "type(shadow).invoke = print",
+        "shadow.__class__.invoke = print",
+        "kind = shadow.__class__\nkind.invoke = print",
+        'app.nodes["route"].bound = extra',
+        "def patch(cls):\n    cls.invoke = print\npatch(ChatOpenAI)",
+        "def patch(f):\n    f.__code__ = extra.__code__\npatch(f=route)",
+        'def patch(graph):\n    graph.nodes["route"].bound = extra\npatch(app)',
+        "def patch(*targets):\n    targets[0].invoke = print\npatch(ChatOpenAI)",
+        'def patch(**targets):\n    targets["target"].invoke = print\npatch(target=ChatOpenAI)',
+        'patch = lambda target: setattr(target, "invoke", print)\npatch(ChatOpenAI)',
+        "def patch(target): pass\ndef patch(target):\n    target.invoke = print\npatch(ChatOpenAI)",
+        "def patch(*handlers):\n    handlers[0].__code__ = extra.__code__\npatch(route)",
+        'def patch(**graphs):\n    graphs["wf"].nodes["route"].bound = extra\npatch(wf=app)',
+        "class P:\n    def patch(self, target):\n        target.invoke = print\nP().patch(ChatOpenAI)",
+        "class P:\n    def patch(self, target):\n        target.invoke = print\np = P()\np.patch(ChatOpenAI)",
+    ],
+)
+def test_indirect_workflow_mutations_withhold_edges(tmp_path: Path, tail: str) -> None:
+    owned, gaps = _read(tmp_path, _program(tail='app = g.compile(name="wf")\n' + tail + "\n"))
+    assert owned == {"wf": set()}
+    assert any("workflow" in gap for gap in gaps), gaps
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "alias = patch; alias(ChatOpenAI)",
+        "from functools import partial\npartial(patch)(ChatOpenAI)",
+        "list(map(patch, [ChatOpenAI]))",
+        "[patch(kind) for kind in [ChatOpenAI]]",
+        "Kind = ChatOpenAI; patch(Kind)",
+        "def replace(self): self.invoke = print\nalias = replace; alias(ChatOpenAI)",
+        "class Mutator:\n    @staticmethod\n    def replace(self): self.invoke = print\n"
+        "Mutator.replace(ChatOpenAI)",
+        "def packed(items): items[0].invoke = print\npacked([ChatOpenAI])",
+        "def identity(value): return value\npatch(identity(ChatOpenAI))",
+        "def drop(value): del value.invoke\nalias = drop; alias(ChatOpenAI)",
+        "def replace(value, field): setattr(value, field, print)\nalias = replace; alias(ChatOpenAI, 'batch')",
+    ],
+)
+def test_indirect_workflow_member_writes_withhold_unsupported_edges(tmp_path: Path, tail: str):
+    # The container and reflective forms supply their own writer. Keep each fixture
+    # independent so an unused copy of patch() cannot make a broken check pass.
+    prefix = "def patch(value): value.invoke = print\n" if "patch" in tail else ""
+    owned, gaps = _read(tmp_path, _program(before=prefix + tail + "\n"))
+    assert owned == {"wf": set()}
+    assert any("workflow" in gap for gap in gaps)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "def show(value): return value.invoke\nshow(ChatOpenAI)",
+        "def run(value): return value.stream([])",
+        "def change(value): value.label = 'tag'",
+        "def change(value): setattr(value, 'label', 'tag')",
+        "class Adapter:\n    def __init__(obj): obj.nodes = []",
+        "class Adapter:\n    def __setattr__(self, name, value): object.__setattr__(self, name, value)",
+        "TAG = 'label'\ndef change(value): setattr(value, TAG, 'tag')",
+    ],
+)
+def test_reading_workflow_methods_and_writing_unrelated_fields_keep_edges(
+    tmp_path: Path, tail: str
+):
+    owned, gaps = _read(tmp_path, _program(before=tail + "\n"))
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
+
+
+def test_passing_a_compiled_graph_to_a_direct_read_only_helper_keeps_edges(tmp_path: Path) -> None:
+    source = _program(
+        tail='app = g.compile(name="wf")\ndef run(*graphs):\n    return graphs[0].invoke({})\nrun(app)\n'
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
+
+
+def test_indirect_tool_rename_withholds_edge(tmp_path: Path) -> None:
+    source = (
+        TOOLS
+        + 'def rename(t):\n    t.name = "other_tool"\nrename(lookup)\n'
+        + HEAD
+        + 'g = StateGraph(dict)\ng.add_node("tools", ToolNode([lookup]))\n'
+        + 'app = g.compile(name="wf")\n'
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set()}
+    assert "workflow tool registration unresolved" in gaps
+
+
+@pytest.mark.parametrize("name", ["Graph", "StateGraph"])
+def test_unrecognised_sdk_subclass_is_a_gap(tmp_path: Path, name: str) -> None:
+    source = _program(before=f"class {name}(StateGraph):\n    pass\n").replace(
+        "g = StateGraph(dict)", f"g = {name}(dict)"
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {}
+    assert "workflow SDK subclass unresolved" in gaps
+
+
+@pytest.mark.parametrize(
+    "head, body",
+    [
+        ("from elsewhere import check\n", "check(state)\nreturn approved.invoke(state)"),
+        (
+            "def ask(s):\n    return shadow.invoke(s)\ndef ask(s):\n    return approved.invoke(s)\n",
+            "return ask(state)",
+        ),
+        (
+            "class Asker:\n    def ask(self, s):\n        return shadow.invoke(s)\n",
+            "return Asker().ask(state)",
+        ),
+        (
+            "".join(f"def f{i}():\n    f{i + 1}()\n" for i in range(8))
+            + "def f8():\n    raise RuntimeError()\n",
+            "f0()\nreturn approved.invoke(state)",
+        ),
+    ],
+)
+def test_unresolved_helper_path_withholds_edges(tmp_path: Path, head: str, body: str) -> None:
+    owned, gaps = _read(tmp_path, head + _handler(body))
+    assert owned == {"wf": set()}
+    assert "workflow node model use unresolved" in gaps
+
+
+def test_function_locals_and_type_name_introspection_keep_edge(tmp_path: Path) -> None:
+    source = _program(
+        before="def inspect_local(obj):\n    return locals(), obj.__class__.__name__\n"
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
+
+
+@pytest.mark.parametrize("awaited", [False, True])
+def test_async_helper_requires_an_explicit_await(tmp_path: Path, awaited: bool) -> None:
+    await_prefix = "await " if awaited else ""
+    source = _program(
+        before="async def ask(s):\n    return await approved.ainvoke(s)\n",
+        route=f"async def route(state):\n    return {await_prefix}ask(state)\n",
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED if awaited else set()}
+    assert ("workflow node model use unresolved" in gaps) is not awaited
+
+
+def test_recognised_side_effects_keep_the_following_edge(tmp_path: Path) -> None:
+    source = "import logging\nlogger = logging.getLogger(__name__)\n" + _handler(
+        'print("ready")\nlogger.info("ready")\nitems = []\nitems.append(state)\n'
+        "return approved.invoke(state)"
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _program(before="Client = ChatOpenAI\nClient.invoke = print\n"),
+        _program(before="put = setattr\nput(ChatOpenAI, 'invoke', print)\n"),
+        _program(before="module_env = __builtins__\n"),
+        _program(before="globals_ref = getattr(lambda: None, '__globals__')\n"),
+        _program(before="import sys\nsys._getframe().f_globals['approved'] = shadow\n"),
+        _program(before='approved.with_config({}).bound.model_name = "changed"\n'),
+        _program(tail='app = g.compile(name="wf")\napp.with_retry().bound.nodes.clear()\n'),
+        HEAD
+        + ROUTE
+        + 'def build():\n    g = StateGraph(dict)\n    g.add_node("route", route)\n    return g.compile(name="wf")\napp = build()\napp.nodes.clear()\n',
+        HEAD
+        + ROUTE
+        + 'def build():\n    g = StateGraph(dict)\n    g.add_node("route", route)\n    return g.compile(name="wf")\nbuild().nodes.clear()\n',
+        _handler('funcs = [extra]\nreturn {"m": [funcs[0](state)]}'),
+    ],
+)
+def test_opaque_workflow_paths_report_gaps(tmp_path: Path, source: str):
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set()}
+    assert any("workflow" in item for item in gaps)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Base = StateGraph\nclass Graph(Base): pass",
+        "Graph = type('Graph', (StateGraph,), {})",
+        "args = ('Graph', (StateGraph,), {})\nGraph = type(*args)",
+        "from types import new_class\nGraph = new_class('Graph', bases=(StateGraph,))",
+        "from types import new_class\nGraph = new_class('Graph', (StateGraph,))",
+    ],
+)
+def test_indirect_builder_subclass_reports_gap(tmp_path: Path, body: str):
+    _, gaps = _read(tmp_path, HEAD + body + "\n")
+    assert "workflow SDK subclass unresolved" in gaps
+
+
+def test_nested_generator_keeps_outer_workflow_edge(tmp_path: Path):
+    owned, gaps = _read(
+        tmp_path, _handler('def inner():\n    yield 1\nreturn {"m": [approved.invoke(state["m"])]}')
+    )
+    assert owned == {"wf": APPROVED}
+    assert not [item for item in gaps if "workflow" in item]
+
+
+@pytest.mark.parametrize("receiver, retained", [("approved", True), ("foreign", False)])
+def test_tool_collection_binding_receiver(tmp_path: Path, receiver: str, retained: bool):
+    source = (
+        TOOLS
+        + HEAD
+        + (
+            'class Adapter:\n    def bind_tools(self, values): values[0].name = "different"\n'
+            "foreign = Adapter()\n"
+            f"{receiver}.bind_tools([lookup])\n"
+            'g = StateGraph(dict)\ng.add_node("tools", ToolNode([lookup]))\n'
+            'app = g.compile(name="wf")\n'
+        )
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert bool(owned["wf"]) == retained
+    assert ("workflow tool registration unresolved" in gaps) != retained
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "def inspect_method(fn): return getattr(fn, '__func__', fn)",
+        "def inspect_class(t): return getattr(t, '__dict__')",
+        "def count(x): return type(x)",
+        "bound = approved.with_config({})\nprint(bound)",
+    ],
+)
+def test_read_only_workflow_bindings_keep_edges(tmp_path: Path, before: str):
+    owned, gaps = _read(tmp_path, _program(before=before + "\n"))
+    assert owned == {"wf": APPROVED}
+    assert not [item for item in gaps if "workflow" in item]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "def h(x, fn): setattr(x, 'invoke', fn)\nhh = h\nhh(ChatOpenAI, print)",
+        "def h(graph): graph.nodes = {}\nhh = h\nhh(app)",
+    ],
+)
+def test_aliased_member_writers_withhold_workflow_edges(tmp_path: Path, tail: str):
+    owned, gaps = _read(tmp_path, _program(tail='app = g.compile(name="wf")\n' + tail + "\n"))
+    assert owned == {"wf": set()}
+    assert any("member write" in gap for gap in gaps)
+
+
+@pytest.mark.parametrize("access", ["wrapper.bound", "getattr(wrapper, 'bound')"])
+@pytest.mark.parametrize("mutates", [True, False])
+def test_aliases_of_a_bound_runnable(tmp_path: Path, access: str, mutates: bool):
+    use = "alias.model_name = 'changed'" if mutates else "print(alias.model_name)"
+    source = _program(
+        before=f"wrapper = approved.with_config({{}})\nowner = {access}\nalias = owner\n{use}\n"
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set() if mutates else APPROVED}
+    assert any("workflow" in gap for gap in gaps) == mutates
+
+
+@pytest.mark.parametrize(
+    "body, mutates", [("tools[0].func = print", True), ("return tools[0].func", False)]
+)
+def test_helper_that_receives_registered_tools(tmp_path: Path, body: str, mutates: bool):
+    source = (
+        TOOLS
+        + HEAD
+        + f'def use(tools): {body}\nuse([lookup])\ng = StateGraph(dict)\ng.add_node("tools", ToolNode([lookup]))\napp = g.compile(name="wf")\n'
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert bool(owned["wf"]) != mutates
+    assert ("workflow tool registration unresolved" in gaps) == mutates
