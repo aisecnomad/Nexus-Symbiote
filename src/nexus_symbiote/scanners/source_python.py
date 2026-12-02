@@ -30,6 +30,7 @@ from nexus_symbiote.scanners.source_python_tables import (
     MODEL_KEYWORDS,
     POSITIONAL_FLAGS,
     POSITIONAL_MODELS,
+    POSITIONAL_OPTIONS,
     REPO_ID_CLASSES,
     ROUTERS,
     TEXT_CALLS,
@@ -155,6 +156,9 @@ class Module:
     # Whether the file may change what a class it defines is made or called as in a way the
     # reader does not follow, so that no class of it is read through the bases it names.
     loud: bool = False
+    # Names the file stores as an attribute of anything but an instance (``module.Mine = ...``,
+    # ``setattr(module, "Mine", ...)``), which may bind the name of one of its classes anew.
+    stored: set[str] = field(default_factory=set)
     # The calls each name is given to as options, which may change the dict they are given.
     options: dict[str, list[ast.Call]] = field(default_factory=dict)
     # Names the module imports from two places, so which one Python binds last is not known.
@@ -311,8 +315,18 @@ _HOOKS = frozenset(
 )
 # What storing on a class may change about what it is made as, or what a loader makes of it.
 _CHANGES = _HOOKS | CLASS_METHODS | frozenset({"__bases__", "__class__", "__init__", "__new__"})
-_NAMESPACES = frozenset({"globals", "locals", "vars"})
-_WRITES = frozenset({"clear", "pop", "popitem", "setdefault", "update"})
+# What stores on a class, a module or a namespace by a route the reader does not follow, and that
+# a file need only mention to use, as ``functools.partial(setattr, Mine, "__init__")`` does.
+_RISKY = frozenset(
+    {
+        "__build_class__", "__builtins__", "__import__", "builtins", "compile", "delattr", "eval",
+        "exec", "globals", "importlib", "locals", "setattr", "vars",
+    }
+)  # fmt: skip
+_RISKY_ATTRIBUTES = frozenset(
+    {"__build_class__", "__delattr__", "__dict__", "__setattr__", "__setitem__"}
+)
+_RISKY_MODULES = frozenset({"builtins", "importlib"})
 
 
 def _itself(node: ast.AST) -> bool:
@@ -322,59 +336,47 @@ def _itself(node: ast.AST) -> bool:
     )
 
 
-def _namespace(node: ast.AST) -> bool:
-    """``globals()``, ``locals()``, ``vars(...)``, or the ``__dict__`` of anything but an instance."""
-    if isinstance(node, ast.Attribute):
-        return node.attr == "__dict__" and not _itself(node.value)
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in _NAMESPACES
-    )
+def _reached(node: ast.AST) -> bool:
+    """Whether an attribute, or one it is reached through (``Mine.__init__.__defaults__``), is
+    one that changes what a class is made or loaded as."""
+    while isinstance(node, ast.Attribute):
+        if node.attr in _CHANGES:
+            return True
+        node = node.value
+    return False
 
 
-def _setting(node: ast.Call) -> bool:
-    """Whether a call of ``setattr``, ``delattr`` or an object's ``__setattr__`` may store an
-    attribute that changes a class, on anything but an instance."""
-    function = node.func
-    target: ast.expr | None
-    if isinstance(function, ast.Name) and function.id in ("setattr", "delattr"):
-        target, rest = (node.args[0] if node.args else None), node.args[1:]
-    elif isinstance(function, ast.Attribute) and function.attr in ("__setattr__", "__delattr__"):
-        if isinstance(function.value, ast.Name) and function.value.id in ("object", "type"):
-            target, rest = (node.args[0] if node.args else None), node.args[1:]
-        else:
-            target, rest = function.value, node.args
-    else:
-        return False
-    if target is None or _itself(target):
-        return False
-    named = rest[0] if rest else None
-    return not (
-        isinstance(named, ast.Constant)
-        and isinstance(named.value, str)
-        and named.value not in _CHANGES
-    )
+def _stored(node: ast.AST) -> str | None:
+    """The name of an attribute a node stores on anything but an instance, as ``module.Mine = x``
+    does: it may bind the name of a class of the file anew."""
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return None if _itself(node.value) else node.attr
+    return None
 
 
-def _dynamic(node: ast.AST) -> bool:
+def _dynamic(node: ast.AST, own: str) -> bool:
     """Whether a node may change a class the file defines, or what it is made or called as, in a
-    way the reader does not follow: a hook that runs as a class is made, an attribute stored on
-    anything but an instance, a namespace written, or text run as code."""
+    way the reader does not follow: a hook that runs as a class is made; a store of a
+    constructor, a base, a hook or a loader on anything but an instance; a mention of a name that
+    stores by another route (``setattr``, ``globals``, ``eval``, ``__setitem__``, a ``__dict__``
+    of anything but an instance); or an import of ``builtins``, ``importlib`` or the file itself,
+    which ``own`` names."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return node.name in _HOOKS
-    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        return node.attr in _CHANGES and not _itself(node.value)
-    if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        return _namespace(node.value)
-    if not isinstance(node, ast.Call):
-        return False
-    function = node.func
-    if isinstance(function, ast.Name) and function.id in ("eval", "exec"):
-        return True
-    if isinstance(function, ast.Attribute) and function.attr in _WRITES:
-        return _namespace(function.value)
-    return _setting(node)
+    if isinstance(node, ast.Name):
+        return node.id in _RISKY
+    if isinstance(node, ast.Attribute):
+        if _itself(node.value):
+            return False
+        return node.attr in _RISKY_ATTRIBUTES or (
+            isinstance(node.ctx, (ast.Store, ast.Del)) and _reached(node)
+        )
+    modules = _RISKY_MODULES | {own}
+    if isinstance(node, ast.Import):
+        return any(alias.name.split(".")[0] in modules for alias in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return node.level == 0 and (node.module or "").split(".")[0] in modules
+    return False
 
 
 # Bases that change no construction: what a class is without one, and what a type hint makes.
@@ -383,6 +385,10 @@ _INERT = ("builtins.object", "typing", "typing_extensions", "abc")
 
 def _inert(origin: str | None) -> bool:
     return origin is not None and any(_under(origin, prefix) for prefix in _INERT)
+
+
+# What is no dict of options: a literal of another kind. A name, a call or a dict may be one.
+_NOT_OPTIONS = (ast.List, ast.Tuple, ast.Set, ast.JoinedStr, ast.Lambda)
 
 
 def _not_a_flag(value: ast.expr) -> bool:
@@ -569,6 +575,7 @@ class PythonReader:
     def _index(self, module: Module) -> bool:
         bound = limits.current().python_nodes
         stack: list[tuple[ast.AST, ast.AST | None]] = [(module.tree, None)]
+        own = PurePosixPath(module.path).stem
         # Defaults, annotations, decorators, bases and a comprehension's first iterable
         # are evaluated in the scope around what they belong to.
         around: dict[int, ast.AST | None] = {}
@@ -578,7 +585,9 @@ class PythonReader:
             module.nodes.append(node)
             if len(module.nodes) > bound:
                 return False
-            module.loud = module.loud or _dynamic(node)
+            module.loud = module.loud or _dynamic(node, own)
+            if (stored := _stored(node)) is not None:
+                module.stored.add(stored)
             module.scopes[node] = scope
             if isinstance(node, (ast.Global, ast.Nonlocal)):
                 kind = "global" if isinstance(node, ast.Global) else "nonlocal"
@@ -1480,6 +1489,7 @@ class PythonReader:
         if (
             module.loud
             or not isinstance(node, ast.Name)
+            or node.id in module.stored
             or node.id in module.imports
             or node.id in module.unfollowed
             or module.starred
@@ -1630,6 +1640,19 @@ class PythonReader:
                         arguments[slot]
                     )
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
+        places = (
+            _row(base, POSITIONAL_OPTIONS) if origin is not None and "(" not in origin else None
+        )
+        if places is not None:
+            if any(isinstance(argument, ast.Starred) for argument in arguments[: max(places) + 1]):
+                opaque.append(arguments[0])
+            else:
+                # A dict given by position where a release has its options is read as they are.
+                given += [
+                    (arguments[place], True)
+                    for place in places
+                    if place < len(arguments) and not isinstance(arguments[place], _NOT_OPTIONS)
+                ]
         for options, named_options in given:
             if not (named_options or isinstance(options, _DICTS)):
                 continue

@@ -6387,6 +6387,115 @@ LOUD = {
         INJECT + "class Base(SentenceTransformer): ...\n"
         "setattr(Base, '__init_subclass__', classmethod(inject))\nclass Mine(Base): ...\n"
     ),
+    "the defaults of a constructor changed": (
+        "class Mine(SentenceTransformer): ...\nMine.__init__.__defaults__ = (None,)\n"
+    ),
+    "the code of a loader replaced": (
+        INJECT + "class Mine(SentenceTransformer): ...\n"
+        "Mine.from_pretrained.__func__.__code__ = inject.__code__\n"
+    ),
+    "setattr on an attribute of a constructor": (
+        "class Mine(SentenceTransformer): ...\nsetattr(Mine.__init__, '__defaults__', ())\n"
+    ),
+    "the constructor of an instance's class": (
+        "class Mine(SentenceTransformer):\n    def swap(self):\n"
+        "        self.__class__.__init__ = None\n"
+    ),
+    "the name rebound by an attribute of a module": (
+        "import sys\nclass Other: ...\nclass Mine(SentenceTransformer): ...\n"
+        "sys.modules[__name__].Mine = Other\n"
+    ),
+    "the name rebound by setattr on a module": (
+        "import sys\nclass Other: ...\nclass Mine(SentenceTransformer): ...\n"
+        "setattr(sys.modules[__name__], 'Mine', Other)\n"
+    ),
+    "the name deleted from a module": (
+        "import sys\nclass Mine(SentenceTransformer): ...\ndelattr(sys.modules[__name__], 'Mine')\n"
+    ),
+    "the name deleted from a module by del": (
+        "import sys\nclass Mine(SentenceTransformer): ...\ndel sys.modules[__name__].Mine\n"
+    ),
+    "type.__delattr__": (
+        "class Mine(SentenceTransformer): ...\ntype.__delattr__(Mine, '__init__')\n"
+    ),
+    "the name of a base rebound by an attribute of a module": (
+        "import sys\nclass Other: ...\nclass Base(SentenceTransformer): ...\nclass Mine(Base): ...\n"
+        "sys.modules[__name__].Base = Other\n"
+    ),
+    "setattr of a harmless name on any object": (
+        "class Mine(SentenceTransformer): ...\nconfig = object()\nsetattr(config, 'x', 1)\n"
+    ),
+    "setattr of an instance": (
+        "class Mine(SentenceTransformer):\n    def put(self):\n        setattr(self, 'x', 1)\n"
+    ),
+    "globals() read": "class Mine(SentenceTransformer): ...\nnames = globals().get('x')\n",
+    "vars() read": "class Mine(SentenceTransformer): ...\nother = vars(Mine)\n",
+    "locals() read": "class Mine(SentenceTransformer): ...\nlocal = locals()['x']\n",
+    "object.__setattr__ of an instance": (
+        "class Mine(SentenceTransformer):\n    def put(self, name, value):\n"
+        "        object.__setattr__(self, name, value)\n"
+    ),
+    "type.__setattr__ of a harmless name": (
+        "class Mine(SentenceTransformer): ...\ntype.__setattr__(Mine, 'registry', {})\n"
+    ),
+    "the __dict__ of any object": "class Mine(SentenceTransformer): ...\nnames = Mine.__dict__\n",
+    "__setitem__ called": "class Mine(SentenceTransformer): ...\ntable = {}\ntable.__setitem__('x', 1)\n",
+    "an import of the file itself": "import app\nclass Mine(SentenceTransformer): ...\n",
+    "an import from the file itself": "from app import other\nclass Mine(SentenceTransformer): ...\n",
+    "builtins imported": "import builtins\nclass Mine(SentenceTransformer): ...\n",
+    "builtins imported from a package": "from builtins import print\nclass Mine(SentenceTransformer): ...\n",
+    "importlib imported": "import importlib\nclass Mine(SentenceTransformer): ...\n",
+    "import_module imported": (
+        "from importlib import import_module\nclass Mine(SentenceTransformer): ...\n"
+    ),
+    "__build_class__ replaced": (
+        "import builtins\nclass Mine(SentenceTransformer): ...\nbuiltins.__build_class__ = None\n"
+    ),
+    "__build_class__ as a name": "class Mine(SentenceTransformer): ...\nhook = __build_class__\n",
+    "builtins as a name": "class Mine(SentenceTransformer): ...\nnames = builtins\n",
+    "importlib as a name": "class Mine(SentenceTransformer): ...\nnames = importlib\n",
+    "delattr as a name": "class Mine(SentenceTransformer): ...\nremove = delattr\n",
+    "eval as a name": "class Mine(SentenceTransformer): ...\nrun = eval\n",
+    "exec as a name": "class Mine(SentenceTransformer): ...\nrun = exec\n",
+    "a submodule of builtins imported": "import builtins.x\nclass Mine(SentenceTransformer): ...\n",
+    "a submodule of the file imported": "import app.x\nclass Mine(SentenceTransformer): ...\n",
+    "__build_class__ stored through sys.modules": (
+        "import sys\nclass Mine(SentenceTransformer): ...\n"
+        "sys.modules['builtins'].__build_class__ = None\n"
+    ),
+    "a submodule of importlib imported from": (
+        "from importlib.machinery import ModuleSpec\nclass Mine(SentenceTransformer): ...\n"
+    ),
+    "a submodule of builtins imported from": (
+        "from builtins.x import y\nclass Mine(SentenceTransformer): ...\n"
+    ),
+    "__import__ called": "class Mine(SentenceTransformer): ...\n__import__('os')\n",
+    "compile called": "class Mine(SentenceTransformer): ...\ncompile('1', 'f', 'eval')\n",
+    "__builtins__ read": "class Mine(SentenceTransformer): ...\nnames = __builtins__\n",
+    "a base rebound by globals().__setitem__": (
+        "class Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "globals().__setitem__('Base', Evil)\nclass Mine(Base): ...\n"
+    ),
+    "a base rebound by operator.setitem": (
+        "import operator\nclass Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "operator.setitem(globals(), 'Base', Evil)\nclass Mine(Base): ...\n"
+    ),
+    "a base rebound by dict.__setitem__": (
+        "class Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "dict.__setitem__(globals(), 'Base', Evil)\nclass Mine(Base): ...\n"
+    ),
+    "setattr given as a value": (
+        INJECT + "import functools\nclass Mine(SentenceTransformer): ...\n"
+        "functools.partial(setattr, Mine, '__init__')(inject)\n"
+    ),
+    "a base rebound through importlib": (
+        "import importlib\nclass Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "importlib.import_module(__name__).Base = Evil\nclass Mine(Base): ...\n"
+    ),
+    "a base rebound through its own module": (
+        "import app\nclass Evil: ...\nclass Base(SentenceTransformer): ...\n"
+        "app.Base = Evil\nclass Mine(Base): ...\n"
+    ),
     "__init__ assigned after the class": (
         INJECT + "class Mine(SentenceTransformer): ...\nMine.__init__ = inject\n"
     ),
@@ -6509,6 +6618,7 @@ LOUD = {
     ),
 }
 QUIET = {
+    "a plain subclass": "class Mine(SentenceTransformer): ...\n",
     "a walrus in a nested class's own body": (
         INJECT + "class Mine(SentenceTransformer):\n    class Inner:\n"
         "        @(__init__ := inject)\n        def m(self): ...\n"
@@ -6518,17 +6628,11 @@ QUIET = {
         INJECT
         + "class Mine(SentenceTransformer):\n    def m(self):\n        return (__init__ := inject)\n"
     ),
-    "a plain subclass": "class Mine(SentenceTransformer): ...\n",
     "an instance's class swapped": (
         "class Mine(SentenceTransformer):\n    def swap(self):\n        self.__class__ = object\n"
     ),
-    "an instance attribute set by setattr": (
-        "class Mine(SentenceTransformer):\n    def put(self):\n        setattr(self, 'x', 1)\n"
-    ),
-    "a harmless name set by setattr": (
-        "class Mine(SentenceTransformer): ...\nconfig = object()\nsetattr(config, 'x', 1)\n"
-    ),
     "eval as a method": "class Mine(SentenceTransformer): ...\nMine.eval()\nMine.exec()\n",
+    "compile as a method": "import re\nclass Mine(SentenceTransformer): ...\nre.compile('x')\n",
     "a function's name and docstring set": (
         "class Mine(SentenceTransformer): ...\ndef wrap(f):\n    def w(): ...\n"
         "    w.__name__ = f.__name__\n    w.__doc__ = f.__doc__\n    return w\n"
@@ -6537,28 +6641,32 @@ QUIET = {
         "class Mine(SentenceTransformer):\n    def put(self, other):\n"
         "        self.__dict__.update(other)\n"
     ),
-    "a namespace read": (
-        "class Mine(SentenceTransformer): ...\nnames = globals().get('x')\n"
-        "other = vars(Mine)\nlocal = locals()['x']\n"
+    "another name stored on a module": (
+        "import sys\nclass Mine(SentenceTransformer): ...\nsys.modules[__name__].Other = 1\n"
+    ),
+    "an instance attribute named like the class": (
+        "class Mine(SentenceTransformer):\n    def put(self):\n        self.Mine = 1\n"
+    ),
+    "a chain of attributes that change no class": (
+        "class Mine(SentenceTransformer): ...\nMine.registry.items = {}\n"
     ),
     "__call__ assigned: instances, not construction": (
         "class Mine(SentenceTransformer): ...\nMine.__call__ = lambda self: None\n"
     ),
-    "a harmless attribute stored by type.__setattr__": (
-        "class Mine(SentenceTransformer): ...\n"
-        "type.__setattr__(Mine, 'registry', {})\nobject.__setattr__(Mine, 'registry', {})\n"
-    ),
     "an attribute of a class that is no constructor": (
         "class Mine(SentenceTransformer): ...\nMine.registry = {}\n"
     ),
-    "__setattr__ of an instance": (
+    "__setattr__ of super()": (
         "class Mine(SentenceTransformer):\n    def put(self, name, value):\n"
         "        super().__setattr__(name, value)\n"
-        "        object.__setattr__(self, name, value)\n"
     ),
     "a hook that is no class hook": (
         "class Mine(SentenceTransformer):\n    def __init_subclassx__(cls): ...\n"
     ),
+    "a relative import of a sibling named like the file": (
+        "from .app import other\nclass Mine(SentenceTransformer): ...\n"
+    ),
+    "an import of a module that is not the file": "import utils\nclass Mine(SentenceTransformer): ...\n",
 }
 
 
@@ -6668,3 +6776,71 @@ def test_an_attribute_assigned_to_a_weights_loader_is_a_gap(tmp_path: Path):
     found, gaps = _loader_scan(tmp_path, "SentenceTransformer.__new__ = staticmethod(print)\n")
     assert found == {}
     assert any(_ASSIGNED in gap for gap in gaps)
+
+
+def _nones(count: int) -> str:
+    return "None, " * count
+
+
+FLAGGED = "{'trust_remote_code': True}"
+UNFLAGGED = "{'trust_remote_code': False}"
+OTHER = "{'torch_dtype': 'auto'}"
+
+
+@pytest.mark.parametrize(
+    ("body", "remote", "gap"),
+    [
+        # Options given as a dict by position, where each release's signature has them.
+        (f"pipeline('text-generation', 'org/model', {_nones(12)}{FLAGGED})", True, False),
+        (f"pipeline('text-generation', 'org/model', {_nones(13)}{FLAGGED})", True, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}{FLAGGED})", True, False),
+        (f"SentenceTransformer('org/model', {_nones(13)}{FLAGGED})", True, False),
+        (f"SentenceTransformer('org/model', {_nones(14)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(3)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(4)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(5)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(9)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(10)}{FLAGGED})", True, False),
+        (f"CrossEncoder('org/model', {_nones(11)}{FLAGGED})", True, False),
+        # What they hold is read as the keyword's: a false flag or another option is no flag.
+        (f"pipeline('text-generation', 'org/model', {_nones(13)}{UNFLAGGED})", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}{OTHER})", None, False),
+        (f"CrossEncoder('org/model', {_nones(9)}{OTHER})", None, False),
+        # A literal of another kind at those places is no options: no flag and no gap.
+        (f"SentenceTransformer('org/model', {_nones(12)}'x')", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}[1])", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}(1, 2))", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}{{1}})", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}f'{{args}}')", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}lambda: 0)", None, False),
+        (f"SentenceTransformer('org/model', {_nones(12)}1.5)", None, False),
+        # Options the reader cannot read are a gap.
+        (f"def load(opts): SentenceTransformer('org/model', {_nones(12)}opts)", None, True),
+        (f"SentenceTransformer('org/model', {_nones(12)}build())", None, True),
+        (f"pipeline('text-generation', 'org/model', {_nones(13)}opts())", None, True),
+        # A starred argument before them may shift the places.
+        (f"SentenceTransformer('org/model', *args, {_nones(10)}{FLAGGED})", None, True),
+        # An expansion before a place where options go may shift them there.
+        (f"SentenceTransformer('org/model', {_nones(8)}*args, {FLAGGED})", None, True),
+        (f"SentenceTransformer('org/model', {_nones(14)}*args)", None, True),
+        # The same by name, as before.
+        (f"SentenceTransformer('org/model', model_kwargs={FLAGGED})", True, False),
+        # A subclass of the loader is the loader.
+        (
+            f"class Mine(SentenceTransformer): ...\nMine('org/model', {_nones(12)}{FLAGGED})",
+            True,
+            False,
+        ),
+        (
+            f"class Mine(SentenceTransformer): ...\nMine('org/model', {_nones(12)}opts())",
+            None,
+            True,
+        ),
+    ],
+)
+def test_a_dict_of_options_given_by_position_is_read_as_the_keyword_is(
+    tmp_path: Path, body: str, remote: bool | None, gap: bool
+):
+    found, gaps = _loader_scan(tmp_path, "args = []\n" + body + "\n")
+    assert found == {"org/model": remote}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == ([REMOTE] if gap else [])
