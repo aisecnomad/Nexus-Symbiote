@@ -45,7 +45,7 @@ from nexus_symbiote.scanners.source_binding import (
     whatwg_form,
 )
 from nexus_symbiote.utils.confined import ConfinedCollection, fold_name
-from nexus_symbiote.utils.secrets import glued_token, holds_token_shape, redact_text, redact_url
+from nexus_symbiote.utils.secrets import glued_token, redact_text, redact_url
 from nexus_symbiote.utils.terminal import neutralize
 
 RAG_CONFIG_PATTERNS = {
@@ -147,7 +147,7 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9_@][A-Za-z0-9_./+ ()-]{0,255}")
 # A plain path names a file or directory, so it holds a "/" or a "."; a bare run of
 # letters and digits may be a credential.
 _PLAIN_PATH = re.compile(r"[A-Za-z0-9_~-]{0,4095}[/.][A-Za-z0-9_.~/-]{0,4095}")
-_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}):")
+_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
 _TOKEN_SHAPE = re.compile(
     r"(?<![\w-])(?:eyJ[\w-]{8,}\.[\w-]{8,}"
     r"|(?:gh[oprsu]_|github_pat_|glpat-|xox[abeoprs]-|sk-|[rs]k_live_|AKIA|ASIA|AIza)"
@@ -529,13 +529,14 @@ class RAGScanner(Scanner):
                     result.scan_failures.append(f"{relative}: {where} is not a local output path")
                     continue
                 value, unbound = _exported_uri((PurePosixPath(relative).parent / output).as_posix())
+                if value != _REDACTED and len(value) > _MAX_NAME:
+                    value, unbound = _REDACTED, True
             elif is_url:
                 value = origin(raw)
                 unbound = beyond_origin(raw, ORIGIN_PATHS)
                 if value != _REDACTED and (
                     len(value) > _MAX_NAME
                     or _has_bare_secret_segment(urlsplit(raw).netloc.rpartition("@")[2])
-                    or holds_token_shape(value, require_sk_boundary=True)
                     or redact_text(value) != value
                 ):
                     value, unbound = _REDACTED, True

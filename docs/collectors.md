@@ -140,19 +140,21 @@ provider does not serve local weights (`ollama`) is `hosted`, which `trace-diff`
 `unobserved` when no trace names it; `trace-diff` reads a provider's other spellings,
 such as LiteLLM's `bedrock`, as OpenTelemetry's.
 Any `trust_remote_code` but a false literal, given to a call or in a dict of its options,
-such as `model_kwargs`, records that the model may run its own code. The flag is read by
+such as `model_kwargs` or the Sentence Transformers 6 `processor_kwargs`, records that the
+model may run its own code. The flag is read by
 position too, where the SDK's signature gives it one, at each place a release has had it:
-`SentenceTransformer` 7th (sentence-transformers 2.7) or 8th (3 to 5), `CrossEncoder` 7th or,
-in 3.1 to 3.4, 9th, `vllm.LLM` 4th (0.4.0) or 5th, and transformers' `pipeline` 14th (up to
-4.45) or 15th (from 4.46); later releases of the first three take it by keyword only. A call
+`SentenceTransformer` 7th (sentence-transformers 2.7) or 8th (3 to 5), `SparseEncoder` 8th (5.0 to
+5.3), `CrossEncoder` 7th or, in 3.1 to 3.4, 9th, `vllm.LLM` 4th (0.4.0) or 5th, and transformers'
+`pipeline` 14th (up to 4.45) or 15th (from 4.46); later releases of these take it by keyword
+only, as sentence-transformers 6 does for all its encoders, `MultiVectorEncoder` too. A call
 does not say which release it is for, so a false literal or an empty container at one of those
 positions is no flag, `True` and any value that is no literal are read as the flag, and any
 other literal (a text, a number or a container that is not empty, which the flag may be in one
 release and another parameter is in another) is a coverage gap: a model is loaded with options
 the collector cannot read. A dict given by position where a release has the options (`model_kwargs`, `tokenizer_kwargs`
-and `config_kwargs` at the 14th to 16th place of a `SentenceTransformer`, the like of a
-`CrossEncoder` at the 5th to 7th and the 11th to 13th, `model_kwargs` at the 15th or 16th of a
-`pipeline`) is read as the keyword is, and one the reader cannot read (a name, a call) is the same
+and `config_kwargs` at the 14th to 16th place of a `SentenceTransformer`, the 13th to 15th of a
+`SparseEncoder`, the like of a `CrossEncoder` at the 5th to 7th and the 11th to 13th,
+`model_kwargs` at the 15th or 16th of a `pipeline`) is read as the keyword is, and one the reader cannot read (a name, a call) is the same
 coverage gap. A pipeline's model is its second positional argument.
 A project class that extends a weights loader, four classes deep at most, is read as that
 loader when no class on the way has a metaclass, a decorator, an `__init__` or `__new__` of its
@@ -187,11 +189,24 @@ What the reader knows is there and cannot read is a coverage gap:
   holds more syntax nodes than `python-nodes`;
 - a file that imports an SDK by a name a module of the project also has;
 - a model argument bound in another module of the project;
-- an SDK class or module given to `getattr` or `setattr` by the name of a loader, a model
-  call or a class, or by a name that is no constant; an attribute that loads a model
-  (`from_pretrained`, a model call, `__new__`) assigned to a weights loader
-  (`AutoModel.from_pretrained = ...`); and a weights loader bound with `functools.partial`,
-  whose later call may set `trust_remote_code`;
+- a reflective read or change to an SDK class or module using `getattr`, `setattr`, `delattr`,
+  `type.__setattr__`, `object.__setattr__`, `operator.attrgetter` or `operator.methodcaller`.
+  The reader reports access to a loader, a model call, a class, or an attribute with a dynamic
+  name. It also checks lookups through `vars(Class)` or `Class.__dict__`, including `.get(name)`
+  and values saved for later. A starred argument pack with an unknown receiver can produce
+  a gap in ordinary application code. Changing a method of a weights loader counts for any
+  attribute name, including `__defaults__`.
+- an attribute that loads a model (`from_pretrained`, a model call, `__new__`) of a weights
+  loader, or an attribute of one of them, assigned, deleted or bound by a `for`, `with` or
+  comprehension target (`AutoModel.from_pretrained = ...`,
+  `SentenceTransformer.__init__.__defaults__ = ...`); a weights loader bound with
+  `functools.partial`, whose later call may set `trust_remote_code`, also when the partial sets
+  the flag and names no model; a loader method of an SDK given to a call that runs it later,
+  as `Thread(target=AutoModel.from_pretrained, ...)`, `map`, a pool or an executor do (a class
+  too, when it is given to one of those, but not to `isinstance`, `print` or `typing.cast`); and
+  a loader method called on an object the reader cannot resolve, such as a helper's result, an
+  item of a container or an attribute of `self`, with a model written out or
+  `trust_remote_code=True` (a name, or a flag a variable holds, is not read as either);
 - what a model argument can hold besides the text read, unless it is an object an SDK
   makes rather than text or a path one returns: a parameter, whatever its default; an
   attribute, an item or a call other than those above; text joined to something unread,

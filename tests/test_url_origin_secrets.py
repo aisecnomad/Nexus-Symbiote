@@ -14,7 +14,7 @@ from nexus_symbiote.scanners.base import sanitized_origin
 from nexus_symbiote.scanners.mcp_launch import origin as launch_origin
 from nexus_symbiote.scanners.rag import RAGScanner
 from nexus_symbiote.scanners.source_binding import origin as binding_origin
-from nexus_symbiote.utils.secrets import redact_url
+from nexus_symbiote.utils.secrets import REDACTED, redact_oauth_scope, redact_url
 
 AWS = "AKIAIOSFODNN7EXAMPLE"
 HEX = "0123456789abcdef0123456789abcdef"
@@ -41,8 +41,12 @@ TOKEN_SCHEMES = [
     "xsk-proj-abcdefghijklmnopqrstuv://h.example.com",
     "xeyJhbGciOiJ.eyJzdWIiOiIx://catalog.example/a",
     "disk-1234567890-1234567890-12://h.example.com",
+    "Ab9cDe8fGh7iJk+Lm6nOp5qRs4tUv://h.example.com",
+    "AbCdEfGh-IjKlMnOp.QrSt://h.example.com",
 ]
 TOKEN_HOSTS = [
+    "https://AKIA\u00adIOSFODNN7EXAMPLE.example.com/x",
+    "https://AKIA\u200bIOSFODNN7EXAMPLE.example.com/x",
     "https://xeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.example.com/a",
     "https://prod-sk-12345678901234567890.example.com/a",
     "https://xsk-12345678-901234567890.example.com/a",
@@ -59,6 +63,9 @@ KEPT = {
     "s3://bucket/key.parquet": "s3://bucket",
     "hf://datasets/org/name": "hf://datasets",
     "postgresql+psycopg2://db.example.com:5432/app": "postgresql+psycopg2://db.example.com:5432",
+    "cockroachdb+asyncpg://db.example.com/app": "cockroachdb+asyncpg://db.example.com",
+    "MS-SETTINGS-NOTIFICATIONS://h.example.com/x": "ms-settings-notifications://h.example.com",
+    "Web+Mastodon://h.example.com/x": "web+mastodon://h.example.com",
     "mongodb+srv://cluster0.example.net/db": "mongodb+srv://cluster0.example.net",
     "HTTPS://Example.COM/x": "https://example.com",
     "https://xn--bcher-kva.example/x": "https://xn--bcher-kva.example",
@@ -186,3 +193,66 @@ def test_a_word_ending_in_sk_before_a_hex_id_is_kept_in_rag_fields(tmp_path: Pat
     assert by_ref[f"rag:risk-{HEX}"]["source_uris"] == [f"data/task-{HEX}.parquet"]
     assert by_ref["rag:docs"]["source_uris"] == [f"data/disk-{HEX}/a.csv"]
     assert by_ref["dataset:data/datasets.yaml#datasets[0].id"]["name"] == f"org/task-{HEX}"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://whisk-service-prod-v2-01-cluster.example.com/a",
+        "s3://whisk-service-prod-v2-01-cluster/key",
+    ],
+)
+def test_a_dataset_url_on_a_plain_host_keeps_its_origin(tmp_path: Path, raw: str) -> None:
+    _write(tmp_path, "data/datasets.yaml", f"datasets:\n  - id: {raw}\n")
+    components = RAGScanner().scan(tmp_path).components
+    assert [component.name for component in components] == [raw.rsplit("/", 1)[0]]
+
+
+def test_a_dataset_url_whose_scheme_reads_as_an_assignment_is_withheld(tmp_path: Path) -> None:
+    _write(tmp_path, "data/datasets.yaml", "datasets:\n  - id: password://h.example.com/a\n")
+    components = RAGScanner().scan(tmp_path).components
+    assert [component.name for component in components] == ["[redacted]"]
+
+
+def test_a_long_token_scheme_is_one_redacted_dataset_component(tmp_path: Path) -> None:
+    raw = "sk-or-v1-" + "a" * 64 + "://catalog.example/a"
+    _write(tmp_path, "data/datasets.yaml", f"datasets:\n  - id: {raw}\n")
+    result = RAGScanner().scan(tmp_path)
+    assert [component.name for component in result.components] == ["[redacted]"]
+
+
+def test_an_oversized_dvc_output_name_is_redacted(tmp_path: Path) -> None:
+    raw = "a" * 300 + ".csv"
+    _write(tmp_path, "data/table.dvc", f"outs:\n  - path: {raw}\n")
+    result = RAGScanner().scan(tmp_path)
+    assert [component.name for component in result.components] == ["[redacted]"]
+    assert result.scan_failures
+
+
+def test_cyclonedx_rejects_opaque_malformed_and_secret_endpoints() -> None:
+    rejected = [
+        "//xsk-12-34-56-78-90-12-34-56.example.com:443/v1",
+        "jdbc:postgresql://user:SecretPass123@db.example.com:5432/app",
+        "https:user:SecretPass123@db.example.com:5432/app",
+        "SecretSchemeAb9cSecretSchemeAb9c:/v1",
+        "https://admin:SecretPass123456/v1",
+        "https://Zq3Lm9Vx2Rt7Ky4Wp8Hs6Nd1Gf5Jc0Bb.example.com/mcp",
+    ]
+    assert all(CycloneDXGenerator._service_endpoint(value) is None for value in rejected)
+    assert CycloneDXGenerator._service_endpoint("//api.example.com:443/v1") == (
+        "//api.example.com:443/v1"
+    )
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "https://" + "".join(chr(ord(c) + 0xFEE0) for c in AWS) + ".example.com/read",
+        "a1b2c3d4e5f60718293a4b5c6d7e8f90://catalog.example/read",
+        "SecretSchemeAb9cSecretSchemeAb9c://catalog.example/read",
+        ("a" * 64) + "://catalog.example/read",
+        "AKIAIOSFODNN7\tEXAMPLE://catalog.example/read",
+    ],
+)
+def test_oauth_scope_with_a_secret_origin_is_redacted(scope: str) -> None:
+    assert redact_oauth_scope(scope) == REDACTED

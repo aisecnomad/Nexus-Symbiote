@@ -269,6 +269,15 @@ _URL_TABS = str.maketrans("", "", "\t\r\n")
 _KEY_DIGITS = re.compile(r"\d{8}")
 
 
+# A scheme split into chunks by its separators is read whole for a mixed-case run.
+_SCHEME_SEPARATORS = str.maketrans("", "", "+.-")
+
+
+def _mixed_case_run(text: str) -> bool:
+    """Whether ``text`` is 16 or more characters that mix upper and lower case."""
+    return len(text) >= 16 and text != text.lower() and text != text.upper()
+
+
 def glued_token(text: str) -> bool:
     """Whether ``text`` holds a credential format, even glued to a word before it.
 
@@ -310,9 +319,10 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
     urlsplit lowercases the scheme, which would hide a token's shape (an AWS key ID is
     upper case), so the scheme is read as typed: a short scheme word with no token shape
     and no run that ``_secret_path`` reads as a credential (16 letters and digits mixed,
-    or 20 letters in mixed case). The host must have no percent-escape or IPv6 zone ID, and
-    hold no token shape, even one glued to a word before it, in its NFKC form, which also
-    reads a token spelled in fullwidth letters.
+    or 20 letters in mixed case), nor 16 characters in mixed case once its separators are
+    removed. The host must have no percent-escape or IPv6 zone ID, and hold no token shape,
+    even one glued to a word before it, once ``normalize_credential`` has read fullwidth
+    letters as ASCII and dropped format characters such as a soft hyphen.
     """
     if parts.scheme:
         typed = value.lstrip(_URL_LEADING).translate(_URL_TABS)[: len(parts.scheme)]
@@ -322,10 +332,11 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
             or glued_token(typed)
             or holds_token_shape(typed)
             or _secret_path(typed)
+            or _mixed_case_run(typed.translate(_SCHEME_SEPARATORS))
         ):
             return True
     host = parts.netloc.rpartition("@")[2]
-    return "%" in host or glued_token(unicodedata.normalize("NFKC", host))
+    return "%" in host or glued_token(normalize_credential(host))
 
 
 def redact_url(value: str) -> str:
@@ -1269,7 +1280,7 @@ def redact_oauth_scope(value: str) -> str:
 def _redact_oauth_spelling(value: str) -> str:
     # Backslashes are outside the OAuth scope grammar. Browsers may treat them as
     # URL separators where urlsplit considers them part of the host.
-    if "\\" in value:
+    if "\\" in value or any(ord(char) < 32 or ord(char) == 127 for char in value):
         return REDACTED
     shown = _shown_scope(value)
     # A token glued to a letter or digit, user information in a URL without a scheme, or a
@@ -1277,6 +1288,7 @@ def _redact_oauth_spelling(value: str) -> str:
     # scope they reduced in part.
     if (
         holds_token_shape(shown, require_sk_boundary=True)
+        or glued_token(normalize_credential(shown))
         or _SCHEMELESS_USERINFO.search(shown)
         or any("://" not in word and _webhook_route(word) for word in shown.split())
     ):
@@ -1342,11 +1354,15 @@ def _shown_scope(value: str) -> str:
         parsed = urlsplit(value)
     except ValueError:
         return redacted
+    if parsed.scheme and parsed.netloc and origin_hides_secret(value, parsed):
+        return REDACTED
     # Scope URIs name the permission in their path, which redact_text would omit.
     locator = parsed.netloc + parsed.path
     if (
         parsed.scheme
         and parsed.netloc
+        and parsed.hostname
+        and "\\" not in parsed.netloc
         and not any(char in "@?#" or char.isspace() for char in value)
         and redact_text(locator) == locator
         and not _secret_path(parsed.path)

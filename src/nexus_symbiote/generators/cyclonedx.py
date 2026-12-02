@@ -269,7 +269,14 @@ class CycloneDXGenerator(Generator):
 
     @staticmethod
     def _service_endpoint(url: str) -> str | None:
-        from nexus_symbiote.utils.secrets import holds_token_shape, origin_hides_secret
+        from nexus_symbiote.utils.secrets import (
+            _secret_path,
+            glued_token,
+            holds_token_shape,
+            normalize_credential,
+            origin_hides_secret,
+            redact_text,
+        )
 
         if not _is_iri_reference(url):
             return None
@@ -278,11 +285,32 @@ class CycloneDXGenerator(Generator):
         except ValueError:
             return None
         if not parts.netloc:
-            return None if holds_token_shape(url, require_sk_boundary=True) else url
+            if parts.scheme and parts.scheme != "urn":
+                return None
+            return None if redact_text(url) != url or _secret_path(url) else url
         hostport = parts.netloc.rpartition("@")[2]
-        if not hostport or origin_hides_secret(url, parts):
+        try:
+            valid_authority = bool(parts.hostname) and (parts.port is None or parts.port >= 0)
+        except ValueError:
+            valid_authority = False
+        hidden = not parts.scheme and holds_token_shape(hostport, require_sk_boundary=True)
+        if (
+            not valid_authority
+            or "\\" in parts.netloc
+            or hidden
+            or _secret_path(normalize_credential(hostport))
+            or origin_hides_secret(url, parts)
+        ):
             return None
-        path = "" if holds_token_shape(parts.path, require_sk_boundary=True) else parts.path
+        path = parts.path
+        if (
+            "%" in path
+            or holds_token_shape(path, require_sk_boundary=True)
+            or glued_token(normalize_credential(path))
+            or _secret_path(path)
+            or redact_text(path) != path
+        ):
+            path = ""
         cleaned = urlunsplit((parts.scheme, hostport, path, "", ""))
         return cleaned if _is_iri_reference(cleaned) else None
 
