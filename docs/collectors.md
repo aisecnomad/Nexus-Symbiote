@@ -146,7 +146,7 @@ position too, where the SDK's signature gives it one, at each place a release ha
 `SentenceTransformer` 7th (sentence-transformers 2.7) or 8th (3 to 5), `SparseEncoder` 8th (5.0 to
 5.3), `CrossEncoder` 7th or, in 3.1 to 3.4, 9th, `vllm.LLM` 4th (0.4.0) or 5th, and transformers'
 `pipeline` 14th (up to 4.45) or 15th (from 4.46); later releases of these take it by keyword
-only, as sentence-transformers 6 does for all its encoders, `MultiVectorEncoder` too. A call
+only (sentence-transformers from 5.4, and `MultiVectorEncoder`, which first appears in 6.0). A call
 does not say which release it is for, so a false literal or an empty container at one of those
 positions is no flag, `True` and any value that is no literal are read as the flag, and any
 other literal (a text, a number or a container that is not empty, which the flag may be in one
@@ -164,10 +164,16 @@ class has the body evaluate: a default, a decorator, an annotation, a base) or, 
 (not a name the file also imports, and not in a file with a star import), an SDK class,
 `object` or one of `typing`, `typing_extensions` or `abc`; one that does, or has a base the
 reader cannot see into (another module's class, a name the file also imports, a call's result,
-a starred base), is not read as the loader, nor is an alias of a project class, a class of
-another module or one made with `type()`. The call is recorded as the bases give it, and a coverage gap says that the class is read through
-its bases in its file only: another module of the project, or the data of a program, may change
-it, which the collector does not follow. No class of a file is read that way when the file may
+a starred base), is not read as the loader. So is the class an alias names (`M2 = Mine`), a name
+bound more than once when each binding makes the same loader and adds nothing, a class made with
+`type(name, bases, namespace)` whose namespace is a dict of text keys that name no constructor,
+method or hook, and `cls` in a class method of such a class; `super().__init__(...)` and
+`super().from_pretrained(...)` in a class that extends a loader, and `Loader.__init__(self, ...)` or
+`Base.__init__(self, ...)` of a class of the project that extends one, are calls of the loader
+itself, as is a call of `type(name, bases, namespace)` where it is written. A class of another module is not followed. The call is recorded as
+the bases give it, and a coverage gap says that the class is read through its bases in its file
+only: another module of the project, or the data of a program, may change it, which the collector
+does not follow. No class of a file is read that way when the file may
 change a class in a way the reader does not follow: it defines `__init_subclass__`,
 `__set_name__`, `__class_getitem__`, `__mro_entries__` or `__prepare__`; it stores `__init__`,
 `__new__`, `__bases__`, `__class__`, a hook or a loader's name (`from_pretrained`) on anything but
@@ -176,8 +182,10 @@ change a class in a way the reader does not follow: it defines `__init_subclass_
 `__build_class__`, `builtins` or `importlib`, or the `__setattr__`, `__delattr__`, `__setitem__`
 or `__dict__` of anything but `self`; or it imports `builtins`, `importlib` or itself. A class
 is not read either when the file stores an attribute of its name, or of its base's, on anything
-but `self` (`module.Mine = x`). A call of a class that is not read is what it was before the
-reading: a model given to it by keyword is a gap, one given by position is not read. Without it,
+but `self` (`module.Mine = x`). A class that extends a weights loader and is not read, for one
+of those reasons or because it has a constructor, a loader method, a metaclass or a decorator of
+its own, is no record, and a model written out and given to it is a coverage gap, by keyword or by
+position; a class that extends no loader is no call of one. Without it,
 the model collector reads a `./` or `../` path, a weight file and a weight loader's directory of
 recorded weights.
 
@@ -201,12 +209,14 @@ What the reader knows is there and cannot read is a coverage gap:
   comprehension target (`AutoModel.from_pretrained = ...`,
   `SentenceTransformer.__init__.__defaults__ = ...`); a weights loader bound with
   `functools.partial`, whose later call may set `trust_remote_code`, also when the partial sets
-  the flag and names no model; a loader method of an SDK given to a call that runs it later,
-  as `Thread(target=AutoModel.from_pretrained, ...)`, `map`, a pool or an executor do (a class
-  too, when it is given to one of those, but not to `isinstance`, `print` or `typing.cast`); and
-  a loader method called on an object the reader cannot resolve, such as a helper's result, an
-  item of a container or an attribute of `self`, with a model written out or
-  `trust_remote_code=True` (a name, or a flag a variable holds, is not read as either);
+  the flag and names no model; a loader method of an SDK, or of a class of the project that
+  extends one, given to a call that runs it later, as `Thread(target=AutoModel.from_pretrained,
+  ...)`, `map`, a pool or an executor do (a class too, when it is given to one of those, but not
+  to `isinstance`, `print` or `typing.cast`); and a loader method called on an object the reader
+  cannot resolve, such as a helper's result, an item of a container or an attribute of `self`,
+  with a model written out or `trust_remote_code=True`, or such an object called with
+  `trust_remote_code=True` (`loaders["m"]("org/model", trust_remote_code=True)`); a name, or a
+  flag a variable holds, is not read as either;
 - what a model argument can hold besides the text read, unless it is an object an SDK
   makes rather than text or a path one returns: a parameter, whatever its default; an
   attribute, an item or a call other than those above; text joined to something unread,
