@@ -277,7 +277,7 @@ class CycloneDXGenerator(Generator):
             parts = urlsplit(url)
         except ValueError:
             return None
-        if not parts.scheme or not parts.netloc:
+        if not parts.netloc:
             return None if holds_token_shape(url, require_sk_boundary=True) else url
         hostport = parts.netloc.rpartition("@")[2]
         if not hostport or origin_hides_secret(url, parts):
