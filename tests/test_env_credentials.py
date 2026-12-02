@@ -336,15 +336,32 @@ def test_visible_or_quoted_value_before_hash_keeps_its_key_label(tmp_path: Path)
     # run before a non-ASCII text each read as a value, so their names stay.
     (tmp_path / ".env").write_text(
         'REAL=value\u200b#text\nQUOTED="\u200b#text"\nPLAIN==#text\nNONASCII==#\u00e9\nBARE=\u200b\n'
+        "SPACED= x#note\n"
     )
     notes = _bom(tmp_path)
-    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 5
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 6
     assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
         ".env:1: REAL",
         ".env:2: QUOTED",
         ".env:3: PLAIN",
         ".env:4: NONASCII",
         ".env:5: BARE",
+        ".env:6: SPACED",
+    ]
+
+
+@pytest.mark.parametrize(
+    "padding",
+    ["\u00a0\u200b", "\u200b\u00a0", "\x0c\u200b", "\u200b\x0c", "\u2003\u2060", "\t\ufeff"],
+)
+def test_a_space_of_any_kind_and_a_format_character_before_a_hash_withhold_the_label(
+    tmp_path: Path, padding: str
+) -> None:
+    (tmp_path / ".env").write_text(f"FRAG={padding}#note\n", encoding="utf-8")
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 1
+    assert [risk.detail for risk in notes.risks] == [
+        ".env:1: a key name holds an unspecified credential."
     ]
 
 
