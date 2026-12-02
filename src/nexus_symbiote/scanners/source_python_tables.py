@@ -86,7 +86,7 @@ WEIGHT_CLASSES = frozenset(
         "CrossEncoder", "HuggingFaceBgeEmbeddings", "HuggingFaceEmbedding", "HuggingFaceEmbeddings",
         "HuggingFaceLLM", "HuggingFaceLocalChatGenerator", "HuggingFaceLocalGenerator",
         "HuggingFacePipeline", "MLXModel", "SentenceTransformer", "SentenceTransformerEmbeddings",
-        "TransformersModel", "VLLM", "VLLMModel",
+        "SparseEncoder", "TransformersModel", "VLLM", "VLLMModel",
     }
 )  # fmt: skip
 # Keyword arguments that hold a model identifier in a call into an SDK.
@@ -114,7 +114,8 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
     ("pydantic_ai", "MistralModel"): 0, ("pydantic_ai", "OpenAIChatModel"): 0,
     ("pydantic_ai", "OpenAIModel"): 0, ("pydantic_ai", "OpenAIResponsesModel"): 0,
     ("sentence_transformers", "CrossEncoder"): 0,
-    ("sentence_transformers", "SentenceTransformer"): 0, ("transformers", "from_pretrained"): 0,
+    ("sentence_transformers", "SentenceTransformer"): 0,
+    ("sentence_transformers", "SparseEncoder"): 0, ("transformers", "from_pretrained"): 0,
     ("vertexai", "GenerativeModel"): 0, ("vertexai", "TextEmbeddingModel.from_pretrained"): 0,
     ("replicate", "run"): 0, ("diffusers", "from_pretrained"): 0, ("vllm", "LLM"): 0,
     ("smolagents", "LiteLLMModel"): 0,
@@ -129,21 +130,28 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
 POSITIONAL_FLAGS: dict[tuple[str, str], tuple[int, ...]] = {
     ("sentence_transformers", "CrossEncoder"): (6, 8),
     ("sentence_transformers", "SentenceTransformer"): (6, 7),
+    ("sentence_transformers", "SparseEncoder"): (6,),
     ("transformers", "pipeline"): (13, 14),
     ("vllm", "LLM"): (3, 4),
 }
 # Calls whose options may be given by position as a dict, which may hold ``trust_remote_code``,
 # to each index the SDK's signature has had one at (read from each release's signature):
 # sentence-transformers 3 to 5 put ``model_kwargs``, ``tokenizer_kwargs`` and ``config_kwargs``
-# at 13 to 15 for SentenceTransformer, CrossEncoder has ``tokenizer_args`` and ``automodel_args``
+# at 13 to 15 for SentenceTransformer, SparseEncoder (5.x) at 13 to 15 (indices 12 to 14),
+# CrossEncoder has ``tokenizer_args`` and ``automodel_args``
 # at 4 and 5 (2.7, 3.0), ``automodel_args``, ``tokenizer_args`` and ``config_args`` at 4 to 6
 # (3.1 to 3.4) and the three ``*_kwargs`` at 10 to 12 (4 and 5); transformers' ``pipeline`` has
 # ``model_kwargs`` at 14 (up to 4.45) and 15 (from 4.46).
 POSITIONAL_OPTIONS: dict[tuple[str, str], tuple[int, ...]] = {
     ("sentence_transformers", "CrossEncoder"): (4, 5, 6, 10, 11, 12),
     ("sentence_transformers", "SentenceTransformer"): (13, 14, 15),
+    ("sentence_transformers", "SparseEncoder"): (12, 13, 14),
     ("transformers", "pipeline"): (14, 15),
 }
+# Lower-case SDK entry points (such as ``transformers.pipeline``) whose reflective lookup counts.
+REFLECTED_FUNCTIONS = frozenset(
+    symbol for _, symbol in POSITIONAL_MODELS if "." not in symbol and symbol[:1].islower()
+)
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.
 TEXT_CALLS = frozenset({
     *dir(str), "KnownModelName", "cached_file", "decode", "get", "get_from_dict_or_env",

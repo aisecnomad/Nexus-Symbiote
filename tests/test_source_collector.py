@@ -6109,7 +6109,8 @@ def test_a_class_defined_twice_is_not_read_as_either_definition(tmp_path: Path):
         ),
     )
     assert found == {}
-    assert gaps == []
+    # Per #496 item 3: a redefined class whose bindings differ records a coverage gap.
+    assert any("callee the project defines" in gap for gap in gaps), gaps
 
 
 def test_a_base_subscripted_twice_is_read_through_both_subscripts(tmp_path: Path):
@@ -6887,3 +6888,198 @@ def test_a_dict_of_options_given_by_position_is_read_as_the_keyword_is(
     found, gaps = _loader_scan(tmp_path, "args = []\n" + body + "\n")
     assert found == {"org/model": remote}
     assert [gap.split(": ", 2)[-1] for gap in gaps] == ([REMOTE] if gap else [])
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        # Row 23: SparseEncoder (sentence-transformers 5.x) by keyword, position, options, subclass.
+        (
+            "from sentence_transformers import SparseEncoder\nSparseEncoder('org/model', trust_remote_code=True)\n",
+            {"org/model": True},
+        ),
+        (
+            f"from sentence_transformers import SparseEncoder\nSparseEncoder('org/model', {_nones(5)}True)\n",
+            {"org/model": True},
+        ),
+        (
+            f"from sentence_transformers import SparseEncoder\nSparseEncoder('org/model', {_nones(11)}{FLAGGED})\n",
+            {"org/model": True},
+        ),
+        (
+            "from sentence_transformers import SparseEncoder\nclass Sub(SparseEncoder): pass\nSub('org/model', trust_remote_code=True)\n",
+            {"org/model": True},
+        ),
+        # Row 1: alias of a project class.
+        (
+            "class Mine(SentenceTransformer): pass\nM2 = Mine\nM2('org/model', trust_remote_code=True)\n",
+            {"org/model": True},
+        ),
+        # Row 4: dynamic type() subclass.
+        (
+            "M = type('M', (SentenceTransformer,), {})\nM('org/model', trust_remote_code=True)\n",
+            {"org/model": True},
+        ),
+        # Row 5: @classmethod cls(...) call.
+        (
+            "class M(SentenceTransformer):\n"
+            "    @classmethod\n"
+            "    def load(cls):\n"
+            "        return cls('org/model', trust_remote_code=True)\n"
+            "M.load()\n",
+            {"org/model": True},
+        ),
+        # Row 8: threading.Thread(target=..., args=..., kwargs=...).
+        (
+            "from threading import Thread\n"
+            "Thread(target=AutoModel.from_pretrained, args=('org/model',), kwargs={'trust_remote_code': True}).start()\n",
+            {"org/model": True},
+        ),
+        # Row 9: map(partial(...), [...]).
+        (
+            "list(map(partial(AutoModel.from_pretrained, trust_remote_code=True), ['org/model']))\n",
+            {"org/model": True},
+        ),
+        # Row 10: helper function returning SDK class.
+        (
+            "def get_cls():\n    return AutoModel\n"
+            "get_cls().from_pretrained('org/model', trust_remote_code=True)\n",
+            {"org/model": True},
+        ),
+        # Row 11: SDK class looked up in a local dict.
+        (
+            "reg = {'m': AutoModel}\n"
+            "reg['m'].from_pretrained('org/model', trust_remote_code=True)\n",
+            {"org/model": True},
+        ),
+    ],
+)
+def test_issue_496_loader_and_indirect_call_shapes(
+    tmp_path: Path, body: str, expected: dict[str, bool | None]
+):
+    found, _ = _loader_scan(tmp_path, body)
+    assert found == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "gap_fragment"),
+    [
+        # Comment 1: getattr(transformers, 'pipeline') lower-case SDK entry point.
+        (
+            "import transformers\ngetattr(transformers, 'pipeline')('text-generation', 'org/m', trust_remote_code=True)\n",
+            "getattr or setattr",
+        ),
+        # Row 17: starred getattr.
+        (
+            "getattr(*(AutoModel, 'from_pretrained'))('org/model', trust_remote_code=True)\n",
+            "getattr or setattr",
+        ),
+        # Row 18: operator.attrgetter / methodcaller.
+        (
+            "import operator\noperator.attrgetter('from_pretrained')(AutoModel)('org/model', trust_remote_code=True)\n",
+            "getattr or setattr",
+        ),
+        (
+            "import operator\noperator.methodcaller('from_pretrained', 'org/model', trust_remote_code=True)(AutoModel)\n",
+            "getattr or setattr",
+        ),
+        # Row 19: for / with target assigning SDK loader.
+        (
+            "for AutoModel.from_pretrained in [partial(AutoModel.from_pretrained, trust_remote_code=True)]: pass\n",
+            _ASSIGNED,
+        ),
+        ("for SentenceTransformer.__init__ in [lambda s, m: None]: pass\n", _ASSIGNED),
+        ("with open('f') as AutoModel.from_pretrained: pass\n", _ASSIGNED),
+        # Row 20: type.__setattr__.
+        ("type.__setattr__(AutoModel, 'from_pretrained', print)\n", "getattr or setattr"),
+        # Row 21: __defaults__ mutation on SDK constructor.
+        ("SentenceTransformer.__init__.__defaults__ = (None, True)\n", _ASSIGNED),
+        # Row 3: redefined project class extending a weights loader.
+        (
+            "if __name__:\n    class Mine(SentenceTransformer): pass\nelse:\n    class Mine(object): pass\nMine('org/model', trust_remote_code=True)\n",
+            "callee the project defines",
+        ),
+    ],
+)
+def test_issue_496_reflective_and_loader_mutation_gaps(
+    tmp_path: Path, body: str, gap_fragment: str
+):
+    _, gaps = _loader_scan(tmp_path, body)
+    assert any(gap_fragment in gap for gap in gaps), gaps
+
+
+def test_issue_496_cross_module_subclass_and_cross_module_patching(tmp_path: Path):
+    # Row 2: class defined in base.py and imported/called in app.py.
+    res = scan(
+        tmp_path / "cross_import",
+        {
+            "base.py": "from sentence_transformers import SentenceTransformer\nclass Base(SentenceTransformer): pass\n",
+            "app.py": "from base import Base\nBase('org/model', trust_remote_code=True)\n",
+        },
+    )
+    assert {name: comp.trust_remote_code for name, comp in models(res).items()} == {
+        "org/model": True
+    }
+
+    # Row 22: class defined in app.py and patched in patcher.py.
+    res2 = scan(
+        tmp_path / "cross_patch",
+        {
+            "app.py": "from sentence_transformers import SentenceTransformer\nclass Mine(SentenceTransformer): pass\n",
+            "patcher.py": "import app\napp.Mine.__init__ = lambda self, n: None\n",
+        },
+    )
+    assert any(_ASSIGNED in gap for gap in res2.surfaces_excluded), res2.surfaces_excluded
+
+
+def test_issue_496_sdk_mixin_before_weights_loader_is_not_read_as_plain(tmp_path: Path):
+    # Row 14: an SDK mixin that is not a weights loader precedes AutoModel in the MRO.
+    found, _ = _loader_scan(
+        tmp_path,
+        "from huggingface_hub import PyTorchModelHubMixin\n"
+        "class M(PyTorchModelHubMixin, AutoModel): pass\n"
+        "M.from_pretrained('org/model')\n",
+    )
+    assert found == {}
+
+
+def test_issue_496_mutation_pinning_controls(tmp_path: Path):
+    # (a) async def method body is not the class's own bindings.
+    found, gaps = _loader_scan(
+        tmp_path / "a",
+        "class Mine(SentenceTransformer):\n"
+        "    async def build(self):\n"
+        "        def __init__(): ...\n"
+        "        return __init__\n"
+        "Mine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+    # (b) through-bases gap counts multiple model arguments accurately.
+    res_b = scan(
+        tmp_path / "b",
+        {
+            "app.py": LOADERS
+            + "class Mine(SentenceTransformer): pass\n"
+            + "Mine('org/m1', model_name='org/m2')\n"
+        },
+    )
+    assert any("2 model arguments are" in g for g in res_b.surfaces_excluded), (
+        res_b.surfaces_excluded
+    )
+
+    # (c) _sdk_options cache is cleared between files.
+    res_c = scan(
+        tmp_path / "c",
+        {
+            "a.py": "from openai import OpenAI\nopts = {'model': 'gpt-4o'}\nOpenAI().chat.completions.create(model_kwargs=opts)\n",
+            "b.py": "from transformers import AutoModel\nopts = {'trust_remote_code': True}\nhelper(model_kwargs=opts)\nAutoModel.from_pretrained('org/model', **opts)\n",
+        },
+    )
+    assert any("cannot read" in g for g in res_c.surfaces_excluded), res_c.surfaces_excluded
+
+    # (d) getattr() and setattr() with zero arguments do not raise IndexError.
+    found_d, gaps_d = _loader_scan(tmp_path / "d", "getattr()\nsetattr()\n")
+    assert found_d == {}
+    assert gaps_d == []

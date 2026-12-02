@@ -94,6 +94,7 @@ class SourceScanner(Scanner):
         read apart from the collection, whose failures are not kept; ``docs`` name the gaps."""
         budget = SourceBudget("source declarations", result)
         syntax = limits.current().syntax_bytes
+        non_sdk: list[tuple[str, str]] = []
         with ConfinedCollection(
             root, [], exclude_paths=self._exclude_paths, max_total_bytes=source_collection_bytes()
         ) as heuristic:
@@ -146,6 +147,8 @@ class SourceScanner(Scanner):
                     )
                     continue
                 if not _names_sdk(text):
+                    if len(raw) <= syntax:
+                        non_sdk.append((location, text))
                     continue
                 if len(raw) > syntax:
                     result.surfaces_excluded.append(
@@ -154,3 +157,8 @@ class SourceScanner(Scanner):
                     )
                     continue
                 python.add(location, text)
+        stems = python.exported_module_stems()
+        if stems and non_sdk:
+            for location, text in non_sdk:
+                if any(stem in text for stem in stems):
+                    python.add_dependent(location, text)
