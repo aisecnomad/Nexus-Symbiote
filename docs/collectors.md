@@ -189,6 +189,11 @@ position; a class that extends no loader is no call of one. Without it,
 the model collector reads a `./` or `../` path, a weight file and a weight loader's directory of
 recorded weights.
 
+A class method's first parameter retains its class when annotated or referenced from a closure.
+Another decorator or a mutation in the defining file makes the call uncertain. An explicit
+`super` call naming a different class also leaves the target uncertain. A model name held in a
+local constant, or an opaque keyword pack given to an overridden loader, produces a coverage gap.
+
 What the reader knows is there and cannot read is a coverage gap:
 
 - a file it cannot open, read or decode, one larger than `file-bytes`, and a link to a

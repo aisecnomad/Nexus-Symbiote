@@ -6691,6 +6691,81 @@ def test_a_name_that_is_not_the_class_of_a_class_method_is_not_read_as_the_class
     assert gaps == []
 
 
+@pytest.mark.parametrize(
+    ("binding", "body"),
+    [
+        ("classmethod", "return cls('org/model', trust_remote_code=True)"),
+        ("classmethod", "return (lambda: cls('org/model', trust_remote_code=True))()"),
+        (
+            "alias",
+            "def make(): return cls('org/model', trust_remote_code=True)\n        return make()",
+        ),
+    ],
+)
+def test_a_bound_class_receiver_keeps_its_identity_across_annotations_and_closures(
+    tmp_path: Path, binding: str, body: str
+):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        f"alias = classmethod\nclass Model(SentenceTransformer):\n    @{binding}\n"
+        f"    def make(cls: type):\n        {body}\n",
+    )
+    assert found == {"org/model": True}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "class Model(SentenceTransformer):\n    @wrap\n    @classmethod\n"
+        "    def make(cls: type): return cls('org/model')\n",
+        "class Model(SentenceTransformer):\n    @classmethod\n"
+        "    def make(cls: type): return cls('org/model')\nModel.__init__ = build\n",
+        "class Other(SentenceTransformer): ...\nclass Helper(SentenceTransformer):\n"
+        "    @staticmethod\n    def run(instance): super(Other, instance).__init__('org/model')\n",
+        "MODEL = 'org/model'\nclass Model(SentenceTransformer):\n"
+        "    def __init__(self, n): ...\nModel(MODEL)\n",
+    ],
+)
+def test_a_loader_with_an_unread_implementation_has_no_model_record(tmp_path: Path, program: str):
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {}
+    assert any(GIVEN in gap for gap in gaps)
+
+
+@pytest.mark.parametrize(
+    ("argument", "expect_gap"),
+    [("**options", True), ("**{}", False), ("**{'batch_size': 8}", False)],
+)
+def test_an_overridden_loader_reports_an_opaque_keyword_pack(
+    tmp_path: Path, argument: str, expect_gap: bool
+):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        "class Model(AutoModel):\n    @classmethod\n"
+        "    def from_pretrained(cls, **opts): ...\n"
+        f"options = read_options()\nModel.from_pretrained({argument})\n",
+    )
+    assert found == {}
+    assert bool(gaps) is expect_gap
+    assert all(UNREAD in gap for gap in gaps)
+
+
+def test_a_nested_parameter_shadows_the_bound_class_receiver(tmp_path: Path):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        "class Model(SentenceTransformer):\n    @classmethod\n"
+        "    def make(cls: type): return (lambda cls: cls('label'))(str)\n",
+    )
+    assert found == {} and gaps == []
+
+
+def test_many_calls_of_a_name_bound_to_ordinary_factory_results_stay_within_budget(tmp_path: Path):
+    program = "fn = make()\n" * 800 + "fn()\n" * 800
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {} and gaps == []
+
+
 def test_a_class_method_of_a_class_that_changes_how_its_loader_is_built_is_a_gap(tmp_path: Path):
     program = (
         "class M(SentenceTransformer):\n    def __init__(self, n): ...\n    @classmethod\n"
