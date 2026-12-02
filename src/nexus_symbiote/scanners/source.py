@@ -7,7 +7,9 @@ coverage gap; ``docs/collectors.md`` says which files are read and what is a gap
 
 from __future__ import annotations
 
+import re
 import unicodedata
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 from nexus_symbiote import limits
@@ -25,7 +27,7 @@ from nexus_symbiote.scanners.mcp_sources import (
 )
 from nexus_symbiote.scanners.model import model_format
 from nexus_symbiote.scanners.source_python import PythonReader
-from nexus_symbiote.scanners.source_python_tables import SDK_IMPORT, SDK_WORD
+from nexus_symbiote.scanners.source_python_tables import IMPORTED, SDK_IMPORT, SDK_WORD
 from nexus_symbiote.scanners.source_references import Declarations
 from nexus_symbiote.utils.confined import ConfinedCollection
 
@@ -61,6 +63,13 @@ def _names_sdk(text: str) -> bool:
     )
 
 
+def _import_names(text: str) -> Iterator[str]:
+    """Candidate import names; the parser resolves the module and binding before use."""
+    for statement in IMPORTED.finditer(text):
+        for word in re.finditer(r"(?:\w|[^\x00-\x7f])+", statement[1]):
+            yield unicodedata.normalize("NFKC", word[0])
+
+
 class SourceScanner(Scanner):
     """Declarations in application source: the model identifiers code gives an SDK."""
 
@@ -94,7 +103,9 @@ class SourceScanner(Scanner):
         read apart from the collection, whose failures are not kept; ``docs`` name the gaps."""
         budget = SourceBudget("source declarations", result)
         syntax = limits.current().syntax_bytes
-        non_sdk: list[tuple[str, str]] = []
+        # Keep only the decoded snapshots admitted by the shared source budget. Resolving
+        # imports against the same bytes avoids reopening a checkout that may have changed.
+        candidates: list[tuple[str, str, bool, bool]] = []
         with ConfinedCollection(
             root, [], exclude_paths=self._exclude_paths, max_total_bytes=source_collection_bytes()
         ) as heuristic:
@@ -146,19 +157,52 @@ class SourceScanner(Scanner):
                         "declares; declarations in it were not read"
                     )
                     continue
-                if not _names_sdk(text):
-                    if len(raw) <= syntax:
-                        non_sdk.append((location, text))
+                sdk = _names_sdk(text)
+                if not sdk and "import" not in text:
                     continue
-                if len(raw) > syntax:
-                    result.surfaces_excluded.append(
-                        f"{location}: source file is larger than the syntax-bytes limit; "
-                        "declarations in it were not read"
-                    )
-                    continue
-                python.add(location, text)
-        stems = python.exported_module_stems()
-        if stems and non_sdk:
-            for location, text in non_sdk:
-                if any(stem in text for stem in stems):
-                    python.add_dependent(location, text)
+                fits = len(raw) <= syntax
+                candidates.append((location, text, sdk, fits))
+
+        # Most inventories contain no imported loader subclasses. Index only modules
+        # another admitted source might import. A name can occur in many packages;
+        # the actual lookup always uses the importer directory and the full module path.
+        providers = {
+            location: (
+                PurePosixPath(location).parent.name
+                if location.endswith("/__init__.py")
+                else PurePosixPath(location).stem
+            )
+            for location, text, sdk, fits in candidates
+            if sdk and fits and "class" in text
+        }
+        stems = set(providers.values())
+        imported_by: dict[str, str] = {}
+        if stems and len(candidates) > 1:
+            for location, text, _, _ in candidates:
+                for name in _import_names(text):
+                    if name in stems:
+                        first = imported_by.setdefault(name, location)
+                        if first != location:
+                            imported_by[name] = ""
+                # Relative imports can name a package's exports without spelling its name.
+                if "from" in text:
+                    for parent in PurePosixPath(location).parents:
+                        if parent.name in stems and location != str(parent / "__init__.py"):
+                            imported_by[parent.name] = ""
+            for location, text, _, _ in candidates:
+                stem = providers.get(location)
+                if stem is not None and imported_by.get(stem, location) != location:
+                    python.index_classes(location, text)
+
+        for location, text, sdk, fits in candidates:
+            if not sdk and (
+                not python.export_names or python.export_names.isdisjoint(_import_names(text))
+            ):
+                continue
+            if not fits:
+                result.surfaces_excluded.append(
+                    f"{location}: source file is larger than the syntax-bytes limit; "
+                    "declarations in it were not read"
+                )
+                continue
+            python.add(location, text)
