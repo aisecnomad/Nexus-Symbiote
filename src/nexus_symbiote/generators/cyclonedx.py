@@ -8,6 +8,7 @@ namespaces. docs/standard-exports.md describes the mapping and the property name
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -103,6 +104,20 @@ CREDENTIAL_CRYPTO_PROPERTIES: dict[str, Any] = {
 # Package registries hold libraries; image registries hold containers. Any other
 # registry keeps the neutral "library" type.
 REGISTRY_COMPONENT_TYPES = {"docker-hub": "container", "docker": "container", "oci": "container"}
+_BARE_SECRET_SEGMENT = re.compile(r"[A-Za-z0-9_~-]{24,}")
+
+
+def _has_bare_secret_segment(text: str) -> bool:
+    """Whether an authority holds a long mixed-case alphanumeric secret-like run."""
+    for match in _BARE_SECRET_SEGMENT.finditer(text):
+        segment = match.group()
+        if (
+            any(char.isdigit() for char in segment)
+            and any(char.islower() for char in segment)
+            and any(char.isupper() for char in segment)
+        ):
+            return True
+    return False
 
 
 def component_type(comp: AnyComponent) -> str:
@@ -285,7 +300,11 @@ class CycloneDXGenerator(Generator):
         except ValueError:
             return None
         if not parts.netloc:
-            if parts.scheme and parts.scheme != "urn":
+            opaque = url.partition(":")[2]
+            allowed_opaque = parts.scheme in {"urn", "tel"} or (
+                parts.scheme == "mailto" and ":" not in opaque.partition("@")[0]
+            )
+            if not allowed_opaque:
                 return None
             return None if redact_text(url) != url or _secret_path(url) else url
         hostport = parts.netloc.rpartition("@")[2]
@@ -298,7 +317,7 @@ class CycloneDXGenerator(Generator):
             not valid_authority
             or "\\" in parts.netloc
             or hidden
-            or _secret_path(normalize_credential(hostport))
+            or _has_bare_secret_segment(normalize_credential(hostport))
             or origin_hides_secret(url, parts)
         ):
             return None

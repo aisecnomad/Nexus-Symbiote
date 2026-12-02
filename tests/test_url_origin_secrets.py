@@ -234,6 +234,7 @@ def test_cyclonedx_rejects_opaque_malformed_and_secret_endpoints() -> None:
         "//xsk-12-34-56-78-90-12-34-56.example.com:443/v1",
         "jdbc:postgresql://user:SecretPass123@db.example.com:5432/app",
         "https:user:SecretPass123@db.example.com:5432/app",
+        "mailto:alice:hunter2@example.com",
         "SecretSchemeAb9cSecretSchemeAb9c:/v1",
         "https://admin:SecretPass123456/v1",
         "https://Zq3Lm9Vx2Rt7Ky4Wp8Hs6Nd1Gf5Jc0Bb.example.com/mcp",
@@ -242,6 +243,21 @@ def test_cyclonedx_rejects_opaque_malformed_and_secret_endpoints() -> None:
     assert CycloneDXGenerator._service_endpoint("//api.example.com:443/v1") == (
         "//api.example.com:443/v1"
     )
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://d1234abcd5678ef90.cloudfront.net/x",
+        "https://myaccount1234567.blob.core.windows.net/c",
+        "https://abcd1234efgh5678.execute-api.us-east-1.amazonaws.com/prod",
+        "https://ab12cd34ef56gh78.lambda-url.us-east-1.on.aws/",
+        "mailto:team@example.com",
+        "tel:+15551234567",
+    ],
+)
+def test_cyclonedx_keeps_plain_cloud_and_opaque_endpoints(endpoint: str) -> None:
+    assert CycloneDXGenerator._service_endpoint(endpoint) == endpoint
 
 
 @pytest.mark.parametrize(
