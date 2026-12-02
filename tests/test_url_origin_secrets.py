@@ -1,0 +1,274 @@
+"""A credential typed where a URL's scheme goes, or hidden in its host, is never exported (#504)."""
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+from click.testing import CliRunner
+
+from nexus_symbiote.cli import main
+from nexus_symbiote.generators.cyclonedx import CycloneDXGenerator
+from nexus_symbiote.scanners.base import sanitized_origin
+from nexus_symbiote.scanners.mcp_launch import origin as launch_origin
+from nexus_symbiote.scanners.rag import RAGScanner
+from nexus_symbiote.scanners.source_binding import origin as binding_origin
+from nexus_symbiote.utils.secrets import REDACTED, redact_oauth_scope, redact_url
+
+AWS = "AKIAIOSFODNN7EXAMPLE"
+HEX = "0123456789abcdef0123456789abcdef"
+HELPERS: dict[str, Callable[[str], str | None]] = {
+    "redact_url": redact_url,
+    "sanitized_origin": sanitized_origin,
+    "source_binding.origin": binding_origin,
+    "mcp_launch.origin": launch_origin,
+}
+WITHHELD = {"[redacted-url]", "[redacted]", None}
+
+TOKEN_SCHEMES = [
+    f"{AWS}://datasets.example.com/train",
+    "glpat-AbCdEfGhIjKlMnOpQrSt://h.example.com",
+    "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz012345://h.example.com",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl://h.example.com",
+    f"s3+{AWS}://bucket.example.com/x",
+    f"x{AWS}://bucket.example.com/x",
+    "Zq3Lm9Vx2Rt7Ky4W://h.example.com",
+    "f3a9c27e1b8d4f6a0c5e9b2d7f1a3c8e4b6d0f2a://h.example.com",
+    "abcdefghijklmnopqrstuvwxyzabcdefgh://h.example.com",
+    "AK\tIAIOSFODNN7EXAMPLE://h.example.com",
+    "sk-abcdefghij-klmnopqrst://h.example.com",
+    "xsk-proj-abcdefghijklmnopqrstuv://h.example.com",
+    "xeyJhbGciOiJ.eyJzdWIiOiIx://catalog.example/a",
+    "disk-1234567890-1234567890-12://h.example.com",
+    "Ab9cDe8fGh7iJk+Lm6nOp5qRs4tUv://h.example.com",
+    "AbCdEfGh-IjKlMnOp.QrSt://h.example.com",
+]
+TOKEN_HOSTS = [
+    "https://AKIA\u00adIOSFODNN7EXAMPLE.example.com/x",
+    "https://AKIA\u200bIOSFODNN7EXAMPLE.example.com/x",
+    "https://xeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.example.com/a",
+    "https://prod-sk-12345678901234567890.example.com/a",
+    "https://xsk-12345678-901234567890.example.com/a",
+    "https://svc-sk-Ab12Cd34Ef56Gh78Ij90.example.com/a",
+    "https://xsk-proj-abcdefghijklmnopqrstuv.example.com/a",
+    f"https://x{AWS}.example.com/x",
+    "https://AKIA%49OSFODNN7EXAMPLE.example.com/x",
+    f"https://[fe80::1%25{AWS}]/x",
+    "https://" + "".join(chr(ord(c) + 0xFEE0) for c in AWS) + ".example.com/x",
+    f"https://xtask-{HEX}.example.com/x",
+    "https://risk-ant-api03-AbCdEfGhIjKlMnOpQrSt.example.com/x",
+]
+KEPT = {
+    "s3://bucket/key.parquet": "s3://bucket",
+    "hf://datasets/org/name": "hf://datasets",
+    "postgresql+psycopg2://db.example.com:5432/app": "postgresql+psycopg2://db.example.com:5432",
+    "cockroachdb+asyncpg://db.example.com/app": "cockroachdb+asyncpg://db.example.com",
+    "MS-SETTINGS-NOTIFICATIONS://h.example.com/x": "ms-settings-notifications://h.example.com",
+    "Web+Mastodon://h.example.com/x": "web+mastodon://h.example.com",
+    "mongodb+srv://cluster0.example.net/db": "mongodb+srv://cluster0.example.net",
+    "HTTPS://Example.COM/x": "https://example.com",
+    "https://xn--bcher-kva.example/x": "https://xn--bcher-kva.example",
+    "https://d1234abcd5678ef.cloudfront.net/x": "https://d1234abcd5678ef.cloudfront.net",
+    "https://batch-sk-20241201.example.com/x": "https://batch-sk-20241201.example.com",
+    "https://whisk-service-prod-v2-01-cluster.example.com/x": (
+        "https://whisk-service-prod-v2-01-cluster.example.com"
+    ),
+    "chromeextensionprotocol://h.example.com/x": "chromeextensionprotocol://h.example.com",
+    "s3+1234567890123456://h.example.com/x": "s3+1234567890123456://h.example.com",
+    "https://[::1]:8443/x": "https://[::1]:8443",
+    f"https://task-{HEX}.svc.example/x": f"https://task-{HEX}.svc.example",
+    f"https://my-disk-{HEX}.example.com/x": f"https://my-disk-{HEX}.example.com",
+    f"https://Kiosk-{HEX}.example.com/x": f"https://kiosk-{HEX}.example.com",
+    "ht\ttps://Example.com/x": "https://example.com",
+}
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+@pytest.mark.parametrize("url", TOKEN_SCHEMES + TOKEN_HOSTS)
+def test_a_token_in_the_scheme_or_host_withholds_the_origin(helper: str, url: str) -> None:
+    assert HELPERS[helper](url) in WITHHELD
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+@pytest.mark.parametrize(("url", "shown"), KEPT.items())
+def test_a_scheme_word_and_a_plain_host_keep_the_origin(helper: str, url: str, shown: str) -> None:
+    assert HELPERS[helper](url) == shown
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+def test_the_scheme_is_read_where_urlsplit_reads_it(helper: str) -> None:
+    url = " \x01https://Example.com/x"
+    # Python 3.11.4 and later strip leading C0 controls and spaces before the scheme.
+    expected = "https://example.com" if urlsplit(url).scheme else HELPERS[helper](url)
+    assert HELPERS[helper](url) == expected
+
+
+@pytest.mark.parametrize("helper", [redact_url, sanitized_origin])
+def test_an_internationalized_host_keeps_the_origin(helper: Callable[[str], str]) -> None:
+    assert helper("https://München.example/x") == "https://münchen.example"
+
+
+def test_a_schemeless_authority_with_a_hidden_token_is_withheld() -> None:
+    assert binding_origin(f"//x{AWS}.example.com:443") == "[redacted]"
+    assert binding_origin("//api.example.com:443") == "//api.example.com:443"
+
+
+def _write(root: Path, name: str, text: str) -> None:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_scan_exports_no_token_typed_as_a_scheme(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    _write(project, "data/datasets.yaml", f"datasets:\n  - id: {AWS}://datasets.example.com/a\n")
+    servers = {"s": {"type": "http", "url": f"{AWS}://mcp.example.com/mcp"}}
+    _write(project, ".mcp.json", json.dumps({"mcpServers": servers}))
+    out = tmp_path / "out.json"
+    CliRunner().invoke(main, ["scan", "--report-only", str(project), "-o", str(out)])
+    text = out.read_text(encoding="utf-8")
+    assert "datasets.example.com" not in text
+    assert AWS.lower() not in text.lower()
+
+
+def _rag_names(root: Path) -> str:
+    result = RAGScanner().scan(root)
+    return json.dumps([component.model_dump(mode="json") for component in result.components])
+
+
+@pytest.mark.parametrize(
+    "locator",
+    [
+        f"data/x{AWS}/a.csv",
+        "data/1ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789.parquet",
+        "https://Zq3Lm9Vx2Rt7Ky4Wp8Hs6Nd1Gf5Jc0Bb.example.com/x",
+    ],
+)
+def test_a_rag_locator_with_a_hidden_token_is_withheld(tmp_path: Path, locator: str) -> None:
+    sources = [{"name": "docs", "store_type": "chroma", "source_uris": [locator]}]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    text = _rag_names(tmp_path)
+    assert locator.split("//")[-1][5:25] not in text
+    assert '"source_uris": ["[redacted' in text
+
+
+def test_a_dataset_id_or_dvc_output_with_a_glued_token_is_withheld(tmp_path: Path) -> None:
+    _write(tmp_path, "data/datasets.yaml", f"datasets:\n  - id: org/x{AWS}\n")
+    _write(tmp_path, "data/table.dvc", f"outs:\n  - path: x{AWS}/events.csv\n")
+    text = _rag_names(tmp_path)
+    assert AWS not in text
+    assert text.count('"name": "[redacted]"') == 2
+
+
+def test_a_rag_source_name_with_a_glued_token_is_withheld_by_index(tmp_path: Path) -> None:
+    shape = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+    sources = [{"name": f"x{shape}"}, {"name": f"docs {shape}"}, {"name": "docs_v2"}]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    components = RAGScanner().scan(tmp_path).components
+    by_ref = {component.bom_ref: component.name for component in components}
+    assert by_ref["rag:rag_config.json#0"] == "[redacted]"
+    assert shape not in json.dumps(by_ref)
+    assert "docs_v2" in by_ref.values()
+    assert any(name.startswith("docs ") for name in by_ref.values())
+
+
+@pytest.mark.parametrize("url", [f"{AWS}://api.example.com/v1", f"https://x{AWS}.example.com/v1"])
+def test_cyclonedx_drops_a_service_endpoint_whose_origin_hides_a_token(url: str) -> None:
+    assert CycloneDXGenerator._service_endpoint(url) is None
+    assert CycloneDXGenerator._service_endpoint("https://api.example.com/v1") == (
+        "https://api.example.com/v1"
+    )
+
+
+def test_a_word_ending_in_sk_before_a_hex_id_is_kept_in_rag_fields(tmp_path: Path) -> None:
+    sources = [
+        {"name": f"risk-{HEX}", "source_uris": [f"data/task-{HEX}.parquet"]},
+        {"name": "docs", "source_uris": [f"data/disk-{HEX}/a.csv"]},
+    ]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    _write(tmp_path, "data/datasets.yaml", f"datasets:\n  - id: org/task-{HEX}\n")
+    components = RAGScanner().scan(tmp_path).components
+    by_ref = {c.bom_ref: c.model_dump(mode="json") for c in components}
+    assert by_ref[f"rag:risk-{HEX}"]["source_uris"] == [f"data/task-{HEX}.parquet"]
+    assert by_ref["rag:docs"]["source_uris"] == [f"data/disk-{HEX}/a.csv"]
+    assert by_ref["dataset:data/datasets.yaml#datasets[0].id"]["name"] == f"org/task-{HEX}"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://whisk-service-prod-v2-01-cluster.example.com/a",
+        "s3://whisk-service-prod-v2-01-cluster/key",
+    ],
+)
+def test_a_dataset_url_on_a_plain_host_keeps_its_origin(tmp_path: Path, raw: str) -> None:
+    _write(tmp_path, "data/datasets.yaml", f"datasets:\n  - id: {raw}\n")
+    components = RAGScanner().scan(tmp_path).components
+    assert [component.name for component in components] == [raw.rsplit("/", 1)[0]]
+
+
+def test_a_dataset_url_whose_scheme_reads_as_an_assignment_is_withheld(tmp_path: Path) -> None:
+    _write(tmp_path, "data/datasets.yaml", "datasets:\n  - id: password://h.example.com/a\n")
+    components = RAGScanner().scan(tmp_path).components
+    assert [component.name for component in components] == ["[redacted]"]
+
+
+def test_a_long_token_scheme_is_one_redacted_dataset_component(tmp_path: Path) -> None:
+    raw = "sk-or-v1-" + "a" * 64 + "://catalog.example/a"
+    _write(tmp_path, "data/datasets.yaml", f"datasets:\n  - id: {raw}\n")
+    result = RAGScanner().scan(tmp_path)
+    assert [component.name for component in result.components] == ["[redacted]"]
+
+
+def test_an_oversized_dvc_output_name_is_redacted(tmp_path: Path) -> None:
+    raw = "a" * 300 + ".csv"
+    _write(tmp_path, "data/table.dvc", f"outs:\n  - path: {raw}\n")
+    result = RAGScanner().scan(tmp_path)
+    assert [component.name for component in result.components] == ["[redacted]"]
+    assert result.scan_failures
+
+
+def test_cyclonedx_rejects_opaque_malformed_and_secret_endpoints() -> None:
+    rejected = [
+        "//xsk-12-34-56-78-90-12-34-56.example.com:443/v1",
+        "jdbc:postgresql://user:SecretPass123@db.example.com:5432/app",
+        "https:user:SecretPass123@db.example.com:5432/app",
+        "mailto:alice:hunter2@example.com",
+        "SecretSchemeAb9cSecretSchemeAb9c:/v1",
+        "https://admin:SecretPass123456/v1",
+        "https://Zq3Lm9Vx2Rt7Ky4Wp8Hs6Nd1Gf5Jc0Bb.example.com/mcp",
+    ]
+    assert all(CycloneDXGenerator._service_endpoint(value) is None for value in rejected)
+    assert CycloneDXGenerator._service_endpoint("//api.example.com:443/v1") == (
+        "//api.example.com:443/v1"
+    )
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://d1234abcd5678ef90.cloudfront.net/x",
+        "https://myaccount1234567.blob.core.windows.net/c",
+        "https://abcd1234efgh5678.execute-api.us-east-1.amazonaws.com/prod",
+        "https://ab12cd34ef56gh78.lambda-url.us-east-1.on.aws/",
+        "mailto:team@example.com",
+        "tel:+15551234567",
+    ],
+)
+def test_cyclonedx_keeps_plain_cloud_and_opaque_endpoints(endpoint: str) -> None:
+    assert CycloneDXGenerator._service_endpoint(endpoint) == endpoint
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "https://" + "".join(chr(ord(c) + 0xFEE0) for c in AWS) + ".example.com/read",
+        "a1b2c3d4e5f60718293a4b5c6d7e8f90://catalog.example/read",
+        "SecretSchemeAb9cSecretSchemeAb9c://catalog.example/read",
+        ("a" * 64) + "://catalog.example/read",
+        "AKIAIOSFODNN7\tEXAMPLE://catalog.example/read",
+    ],
+)
+def test_oauth_scope_with_a_secret_origin_is_redacted(scope: str) -> None:
+    assert redact_oauth_scope(scope) == REDACTED

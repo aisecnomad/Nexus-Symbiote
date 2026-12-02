@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import io
 import re
-import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from itertools import chain
@@ -30,7 +29,7 @@ from nexus_symbiote.scanners.base import KnownValues, declared_server_name
 from nexus_symbiote.scanners.mcp_credentials import CredentialScrubber
 from nexus_symbiote.utils.confined import ConfinedCollection, LimitExceededError
 from nexus_symbiote.utils.secrets import TOKEN_SHAPE, normalize_credential, redact_text
-from nexus_symbiote.utils.terminal import neutralize
+from nexus_symbiote.utils.terminal import UNSAFE_TEXT, neutralize
 
 MAX_ENV_BYTES = 1_048_576
 MAX_ENV_LINES = 10_000
@@ -180,24 +179,29 @@ def _name_like(key: str) -> bool:
     )
 
 
+def _renders_blank(char: str) -> bool:
+    """Whether a character shows as nothing: a control, a format or other default-ignorable
+    code point (the Hangul fillers too), or the blank Braille pattern."""
+    return char == "\u2800" or UNSAFE_TEXT.fullmatch(char) is not None
+
+
 def _padding_before_comment(value: str) -> bool:
-    # Loaders disagree about whitespace before "#". Either reading can make a
-    # wrapped credential fragment look like a key name, so withhold that label.
+    # Loaders disagree about whitespace before "#", and a value that holds only "=", white
+    # space and characters that show as nothing looks empty to a person while a loader reads
+    # it as text. Either reading can make a wrapped credential fragment look like a key name,
+    # so withhold that label, whether a "#" follows or not.
     if value[:1].isspace() and value.lstrip().startswith("#"):
         return True
-    if value.isascii():
-        return False
-    prefix, marker, _ = value.partition("#")
-    if not marker:
-        return False
-    has_format = False
-    for char in prefix:
+    blank = False
+    for char in value:
+        if char == "#":
+            break
         if char == "=" or char.isspace():
             continue
-        if unicodedata.category(char) != "Cf":
+        if not _renders_blank(char):
             return False
-        has_format = True
-    return has_format
+        blank = True
+    return blank
 
 
 def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | None:

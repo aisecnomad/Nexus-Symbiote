@@ -8,7 +8,10 @@ import pytest
 from nexus_symbiote.core.collection import merge_collected
 from nexus_symbiote.core.enums import AssuranceLevel
 from nexus_symbiote.core.models import DataSourceComponent
+from nexus_symbiote.scanners.base import sanitized_origin
 from nexus_symbiote.scanners.rag import RAGScanner
+from nexus_symbiote.scanners.source_binding import origin
+from nexus_symbiote.utils.secrets import redact_url
 
 
 def write(root: Path, name: str, content: str) -> None:
@@ -83,6 +86,7 @@ def test_credential_shaped_dataset_origin_is_withheld(tmp_path):
         ("data/datasets.yaml", "datasets: [{name: missing}]"),
         ("data/datasets.yaml", "datasets:\n- id: ${INPUT}\n"),
         ("data/datasets.yaml", "datasets: [{id: load_dataset(INPUT)}]"),
+        ("data/datasets.yaml", "datasets: [{id: \"load_dataset('https://example.com')\"}]"),
         ("data/table.dvc", "outs: [{path: ../elsewhere.csv}]"),
         ("data/table.dvc", "outs: [{path: /elsewhere.csv}]"),
         ("data/table.dvc", "outs: [{path: a.csv}]\nwdir: ../elsewhere"),
@@ -174,3 +178,50 @@ def test_directory_symlink_to_declarations_is_a_gap(tmp_path):
         "data: directory symlink is not followed",
         "dataset declaration: directory symlink is not followed",
     ]
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "sk-or-v1-" + "a" * 64,
+        "glpat-" + "a" * 24,
+        "xoxb-" + "a" * 20,
+        "sk-ant-" + "a" * 24,
+    ],
+)
+def test_token_shaped_url_scheme_is_withheld_across_url_sanitizers(tmp_path, token):
+    raw = f"{token}://catalog.example"
+    assert redact_url(raw) == "[redacted-url]"
+    assert sanitized_origin(raw) == "[redacted]"
+    assert origin(raw) == "[redacted]"
+
+    write(tmp_path, "data/datasets.yaml", json.dumps({"datasets": [{"id": raw}]}))
+    result = RAGScanner().scan(tmp_path)
+    rendered = repr(result)
+    assert token not in rendered
+    assert result.scan_failures
+    for component in result.components:
+        assert component.name == "[redacted]"
+        assert component.source_uri == "[redacted]"
+
+
+def test_glued_host_token_and_oversized_url_origin_are_withheld(tmp_path):
+    gh = "ghp_" + "A" * 36
+    glued = f"https://1{gh}.example.com/events"
+    schemeless = f"//1{gh}.example.com/events"
+    oversized = "https://" + "a" * 260 + ".example.com/events"
+    assert redact_url(glued) == "[redacted-url]"
+    assert sanitized_origin(glued) == "[redacted]"
+    assert origin(glued) == "[redacted]"
+    assert origin(schemeless) == "[redacted]"
+
+    write(
+        tmp_path,
+        "data/datasets.yaml",
+        json.dumps({"datasets": [{"id": glued}, {"id": oversized}]}),
+    )
+    result = RAGScanner().scan(tmp_path)
+    assert len(result.components) == 2
+    assert all(c.name == "[redacted]" and c.source_uri == "[redacted]" for c in result.components)
+    assert len(result.scan_failures) == 2
+    assert gh not in repr(result)

@@ -8258,3 +8258,47 @@ def test_the_names_that_are_given_only_to_sdk_calls_are_worked_out_again_in_each
         ["a.py:3", REMOTE],
         ["b.py:4", REMOTE],
     ]
+
+
+R1_MIX = (
+    "class Mix:\n"
+    "    def __init__(self, **kw):\n"
+    "        super().__init__(**kw, trust_remote_code=True)\n"
+)
+
+
+@pytest.mark.parametrize("name", ["_W", "W", "_w", "w"])
+def test_a_constructor_of_a_class_that_extends_an_unread_loader_gaps_whatever_its_name(
+    tmp_path: Path, name: str
+):
+    # ``super().__init__`` of a class whose base is not read is a call the project defines
+    # and does not follow, whether or not the class is named in CapWords.
+    app = (
+        "from sentence_transformers import SentenceTransformer\n"
+        "from mixmod import Mix\n"
+        "class Base(Mix, SentenceTransformer): ...\n"
+        f"class {name}(Base):\n"
+        "    def __init__(self):\n"
+        '        super().__init__(model_name_or_path="org/model")\n'
+    )
+    result = scan(tmp_path, {"mixmod.py": R1_MIX, "app.py": app})
+    assert models(result) == {}
+    assert list(result.surfaces_excluded) == [given("app.py", 6)]
+
+
+@pytest.mark.parametrize("alias", ["m2", "_Mine", "_m"])
+def test_an_alias_of_a_class_that_overrides_from_pretrained_gaps_whatever_its_name(
+    tmp_path: Path, alias: str
+):
+    app = (
+        "from transformers import AutoModel\n"
+        "class Mine(AutoModel):\n"
+        "    @classmethod\n"
+        "    def from_pretrained(cls, **kw): ...\n"
+        f"{alias} = Mine\n"
+        f'{alias}.from_pretrained(pretrained_model_name_or_path="org/model", '
+        "trust_remote_code=True)\n"
+    )
+    result = scan(tmp_path, {"app.py": app})
+    assert models(result) == {}
+    assert list(result.surfaces_excluded) == [given("app.py", 6)]
