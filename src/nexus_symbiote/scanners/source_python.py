@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import builtins
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TypeVar
@@ -28,6 +28,7 @@ from nexus_symbiote.scanners.source_python_tables import (
     IMPORTED,
     MODEL_CALLS,
     MODEL_KEYWORDS,
+    POSITIONAL_FLAGS,
     POSITIONAL_MODELS,
     REPO_ID_CLASSES,
     ROUTERS,
@@ -76,6 +77,10 @@ _TRANSFORMS: dict[str, Callable[[str], str]] = {
 }  # fmt: skip
 _BUILTINS = frozenset(dir(builtins))
 _ANYTHING = frozenset({"builtins.object", "typing.Any", "typing_extensions.Any"})
+MAX_INHERITANCE = 4
+_REFLECTORS = frozenset({"builtins.getattr", "builtins.setattr"})
+# The attributes of a weights loader that a call loads a model through: assigning one changes it.
+_LOADING = CLASS_METHODS | MODEL_CALLS | frozenset({"__new__"})
 _ACCESSORS = frozenset({"builtins.getattr", "typing.cast", "typing_extensions.cast"})
 # What Python's containers, copy, next, min and max give, or a stub's class names, may be anything.
 _TAKES = (".choice", ".copy", ".deepcopy", ".get", ".max", ".min", ".next", ".pop", ".popitem",
@@ -108,6 +113,17 @@ _OPTIONS = (
     "a model is loaded with options the collector cannot read; whether it may run its own "
     "code is not known"
 )
+_REFLECTED = (
+    "an SDK name is reached with getattr or setattr, so the call it makes is not read; "
+    "not inventoried"
+)
+_REPLACED = (
+    "an attribute of an SDK loader is assigned, so a call through it is not read; not inventoried"
+)
+_DEFERRED = (
+    "a model loader is bound with functools.partial, whose later call may set options the "
+    "collector cannot read; whether it may run its own code is not known"
+)
 
 
 @dataclass(eq=False)
@@ -134,6 +150,8 @@ class Module:
     touched: set[str] = field(default_factory=set)
     spread: set[int] = field(default_factory=set)
     starred: bool = False
+    # Names an import binds by a path too long to follow: not in ``imports``, still not the file's own.
+    unfollowed: set[str] = field(default_factory=set)
     # The calls each name is given to as options, which may change the dict they are given.
     options: dict[str, list[ast.Call]] = field(default_factory=dict)
     # Names the module imports from two places, so which one Python binds last is not known.
@@ -254,6 +272,55 @@ def _loads_weights(origin: str) -> bool:
     return loads and "(" not in origin
 
 
+def _own(owner: ast.ClassDef) -> Iterator[ast.AST]:
+    """The nodes a class body runs as the class is made, those of a nested ``if``, ``try`` or
+    loop too, but not what a method, a lambda, a comprehension or a nested class holds."""
+    stack: list[ast.AST] = list(owner.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, _SCOPES):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _binds(node: ast.AST) -> str | None:
+    """The name a node of a class body binds by name, if it binds one."""
+    if isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return getattr(node, "name", None)
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        return node.id
+    if isinstance(node, ast.alias):
+        return node.asname or node.name.split(".")[0]
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
+
+
+def _adds(owner: ast.ClassDef, method: str | None) -> bool:
+    """Whether a class defines its own constructor, or the method called on it."""
+    names = {"__init__", "__new__"} if method is None else {method}
+    return any(_binds(node) in names for node in _own(owner))
+
+
+# Bases that change no construction: what a class is without one, and what a type hint makes.
+_INERT = ("builtins.object", "typing", "typing_extensions", "abc")
+
+
+def _inert(origin: str | None) -> bool:
+    return origin is not None and any(_under(origin, prefix) for prefix in _INERT)
+
+
+_NOT_FLAGS = (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.JoinedStr, ast.Lambda)
+
+
+def _not_a_flag(value: ast.expr) -> bool:
+    """Whether an argument at a flag's position is plainly no flag, such as a string a
+    release's signature has there: a literal that is no bool, or a container."""
+    if isinstance(value, ast.Constant):
+        return not isinstance(value.value, bool)
+    return isinstance(value, _NOT_FLAGS)
+
+
 def _private(name: str) -> bool:
     """Whether Python mangles ``name`` in a class: ``__name``, but not ``__name__``."""
     return name.startswith("__") and not name.endswith("__")
@@ -360,6 +427,7 @@ class PythonReader:
         self._scoped: dict[_Scoped, list[_Value] | None] = {}
         self._lookups: dict[_Scoped, tuple[_Scoped, list[_Value]] | None] = {}
         self._reads: dict[int, tuple[str, ast.expr | None] | None] = {}
+        self._lineages: dict[tuple[int, str | None, int], tuple[str | None, bool]] = {}
         self._spelled: dict[int, _Spelling] = {}
         # Whether every call a name is given to as options is an SDK's, by name.
         self._sdk_options: dict[str, bool] = {}
@@ -389,7 +457,7 @@ class PythonReader:
         if self._cut or self._steps <= 0:
             self._found.gap(path, 1, _CUT)
         tables = (self._origins, self._named, self._scoped, self._lookups, self._reads)
-        for table in (*tables, self._spelled, self._sdk_options):
+        for table in (*tables, self._lineages, self._spelled, self._sdk_options):
             table.clear()
 
     @staticmethod
@@ -550,6 +618,7 @@ class PythonReader:
         if len(dotted) > MAX_ORIGIN:
             # Bound to nothing the reader follows, and not left as a name of the file.
             dotted, self._cut = "", True
+            module.unfollowed.add(bound)
         scope = module.scopes.get(alias)
         if scope is not None:
             module.imported[alias] = dotted
@@ -1243,7 +1312,10 @@ class PythonReader:
     def _analyse(self, module: Module) -> None:
         for node in module.nodes:
             if isinstance(node, ast.Call):
+                self._reflected(module, node)
                 self._models(module, node)
+            elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                self._replaced(module, node)
         self._summarise(module, self._unread, _UNREAD)
         self._summarise(module, self._given, _GIVEN)
 
@@ -1269,14 +1341,113 @@ class PythonReader:
         directory = module.path.rpartition("/")[0]
         return dotted is not None and self._project_file(dotted, directory) is not None
 
+    def _reflected(self, module: Module, call: ast.Call) -> None:
+        """A gap where ``getattr`` or ``setattr`` takes an SDK class or module, which it may
+        give back or change: the call that follows is not one the reader sees."""
+        if not call.args or self.origin(module, call.func) not in _REFLECTORS:
+            return
+        named = call.args[1] if len(call.args) > 1 else None
+        if isinstance(named, ast.Constant):
+            # A name that is no class, loader or call of an SDK's, such as ``get_num_gpus``.
+            attribute = str(named.value)
+            if not (
+                attribute in CLASS_METHODS or attribute in MODEL_CALLS or attribute[:1].isupper()
+            ):
+                return
+        target = self.origin(module, call.args[0])
+        if target is not None and "(" not in target and not target.startswith(LOCAL):
+            if _sdk(target):
+                self._found.gap(module.path, call.lineno, _REFLECTED)
+
+    def _replaced(self, module: Module, node: ast.Assign | ast.AugAssign | ast.AnnAssign) -> None:
+        """A gap where a weights loader's attribute is assigned, as ``AutoModel.from_pretrained
+        = partial(...)`` does: its later calls take what the assignment gave them."""
+        targets: list[ast.expr] = (
+            list(node.targets) if isinstance(node, ast.Assign) else [node.target]
+        )
+        while targets:
+            target = targets.pop()
+            if isinstance(target, (ast.Tuple, ast.List)):
+                targets.extend(target.elts)
+            elif isinstance(target, ast.Attribute) and target.attr in _LOADING:
+                owner = self.origin(module, target.value)
+                if owner is not None and not owner.startswith(LOCAL) and _sdk(owner):
+                    if _loads_weights(owner):
+                        self._found.gap(module.path, node.lineno, _REPLACED)
+                        return
+
+    def _inherited(
+        self, module: Module, function: ast.expr, method: str | None = None
+    ) -> str | None:
+        """The weights loader a project's class takes its constructor from, or the ``method``
+        called on it, when no class on the way changes either."""
+        found, plain = self._lineage(module, function, method, 0)
+        return found if plain else None
+
+    def _lineage(
+        self, module: Module, node: ast.expr, method: str | None, depth: int
+    ) -> tuple[str | None, bool]:
+        """The weights loader a class extends, and whether every class on the way,
+        ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, decorator, constructor or
+        ``method`` of its own. A class the reader cannot see into may add one: it is not plain."""
+        if (
+            not isinstance(node, ast.Name)
+            or node.id in module.imports
+            or node.id in module.unfollowed
+            or module.starred
+        ):
+            # A name the file also imports may be the import when it runs, as a fallback or a
+            # branch for type checking makes it, and a star import may bind any name.
+            return None, False
+        resolved = self._resolve(module, node.id, node)
+        owner = resolved[1][0].node if resolved is not None and len(resolved[1]) == 1 else None
+        if not isinstance(owner, ast.ClassDef) or depth >= MAX_INHERITANCE:
+            return None, False
+        # A class is worked out once for each depth it is reached at, so a wide hierarchy costs
+        # no more than its size, and one that extends itself ends at the bound on its depth.
+        key = (id(owner), method, depth)
+        if key not in self._lineages:
+            self._lineages[key] = self._extends(module, owner, method, depth)
+        return self._lineages[key]
+
+    def _extends(
+        self, module: Module, owner: ast.ClassDef, method: str | None, depth: int
+    ) -> tuple[str | None, bool]:
+        plain = not (owner.keywords or owner.decorator_list or _adds(owner, method))
+        found = None
+        for base in owner.bases:
+            while isinstance(base, ast.Subscript):
+                base = base.value
+            origin = self.origin(module, base)
+            if _inert(origin):
+                continue
+            if origin is not None and not origin.startswith(LOCAL) and _sdk(origin):
+                if found is None and _loads_weights(origin):
+                    found = origin
+                continue
+            inherited, inherited_plain = self._lineage(module, base, method, depth + 1)
+            found = found or inherited
+            plain = plain and inherited_plain
+        return found, plain
+
     def _models(self, module: Module, call: ast.Call) -> None:
         """Record the literal model identifiers a call into an SDK, or an unknown callee, gives."""
         function, arguments = call.func, list(call.args)
         origin = self.origin(module, function)
+        deferred = False
         if origin in FORWARDERS and arguments:
             # ``partial(create, model=...)`` gives ``create`` what it is given.
+            deferred = origin == "functools.partial"
             function, arguments = arguments[0], arguments[1:]
             origin = self.origin(module, function)
+        if origin is not None and origin.startswith(LOCAL) and "(" not in origin:
+            # A project's class that adds no constructor is the SDK class it extends.
+            if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
+                # ``Mine.from_pretrained``, of a class that extends an SDK's loader.
+                owner = self._inherited(module, function.value, function.attr)
+                origin = origin if owner is None else f"{owner}.{function.attr}"
+            else:
+                origin = self._inherited(module, function) or origin
         local = self._project_callee(module, function, origin)
         if (_library(origin) or _python(origin)) and (
             _hops(function) <= 1 or _class_member((origin or "").split("()", 1)[0])
@@ -1348,6 +1519,16 @@ class PythonReader:
         ) or not (isinstance(chosen, ast.Constant) and isinstance(only, str | None))
         routes = "" if origin is None or provided else _row(base, ROUTERS) or ""
         flags, opaque = [keywords.get("trust_remote_code")], [*spread, *held]
+        slots = _row(base, POSITIONAL_FLAGS) if origin is not None and "(" not in origin else None
+        if slots is not None and "trust_remote_code" not in keywords:
+            if any(isinstance(argument, ast.Starred) for argument in arguments[: max(slots) + 1]):
+                opaque.append(arguments[0])
+            else:
+                flags += [
+                    arguments[slot]
+                    for slot in slots
+                    if slot < len(arguments) and not _not_a_flag(arguments[slot])
+                ]
         given = [(value, key in _KWARGS) for key, value in keywords.items()]
         for options, named_options in given:
             if not (named_options or isinstance(options, _DICTS)):
@@ -1372,6 +1553,8 @@ class PythonReader:
         loads = not remote and origin is not None and _loads_weights(origin)
         if opaque and found and loads:
             self._found.gap(module.path, call.lineno, _OPTIONS)
+        elif deferred and loads:
+            self._found.gap(module.path, call.lineno, _DEFERRED)
         for value, embeds in found:
             self._model_references(
                 module,

@@ -119,7 +119,17 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
     ("replicate", "run"): 0, ("diffusers", "from_pretrained"): 0, ("vllm", "LLM"): 0,
     ("smolagents", "LiteLLMModel"): 0,
     ("peft", "PeftModel.from_pretrained"): 1, ("peft", "from_pretrained"): 0,
+    ("transformers", "pipeline"): 1,
 }  # fmt: skip
+# Calls whose ``trust_remote_code`` may be given by position, to each index the SDK's signature has
+# had it at: sentence-transformers 2.7 puts it 7th for SentenceTransformer, 3 to 5 8th, and
+# CrossEncoder 7th, except 3.1 to 3.4 where it is 9th; vllm 0.4.0 puts it 4th for LLM, later ones 5th.
+# Newer releases take it by keyword only.
+POSITIONAL_FLAGS: dict[tuple[str, str], tuple[int, ...]] = {
+    ("sentence_transformers", "CrossEncoder"): (6, 8),
+    ("sentence_transformers", "SentenceTransformer"): (6, 7),
+    ("vllm", "LLM"): (3, 4),
+}
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.
 TEXT_CALLS = frozenset({
     *dir(str), "KnownModelName", "cached_file", "decode", "get", "get_from_dict_or_env",
