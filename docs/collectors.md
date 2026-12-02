@@ -189,6 +189,11 @@ position; a class that extends no loader is no call of one. Without it,
 the model collector reads a `./` or `../` path, a weight file and a weight loader's directory of
 recorded weights.
 
+A chain of simple assignments preserves a loader class's identity. A call through a nested
+project class, a loader selected from a local container, or a class built with indirect
+`type()` bases produces a coverage gap when the source identifies a possible loader.
+Passing the class method's receiver to a runner such as `map` also produces a gap.
+
 A class method's first parameter retains its class when annotated or referenced from a closure.
 Another decorator or a mutation in the defining file makes the call uncertain. An explicit
 `super` call naming a different class also leaves the target uncertain. A model name held in a

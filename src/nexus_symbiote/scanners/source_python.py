@@ -1619,6 +1619,16 @@ class PythonReader:
         )
         for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
             origin = self.origin(module, argument)
+            receiver = (
+                argument.value
+                if isinstance(argument, ast.Attribute) and argument.attr in CLASS_METHODS
+                else argument
+            )
+            if isinstance(receiver, ast.Name) and (running or receiver is not argument):
+                parameter = self._class_parameter(module, receiver)
+                if parameter is not None and self._receiver_lineage(module, parameter, None)[0]:
+                    self._found.gap(module.path, call.lineno, _PASSED)
+                    return
             if origin is None:
                 continue
             if origin.startswith(LOCAL) or origin.startswith(_TYPED):
@@ -1743,7 +1753,25 @@ class PythonReader:
             if isinstance(bound, ast.ClassDef):
                 result = self._extends(module, bound, method, depth)
             elif isinstance(bound, ast.Name):
-                result = self._lineage(module, bound, method, depth + 1)
+                # A simple alias does not add a class to the inheritance hierarchy.
+                target: ast.AST = bound
+                seen: set[ast.AST] = set()
+                readable = True
+                while isinstance(target, ast.Name) and self._steps > 0:
+                    if target in seen:
+                        break
+                    seen.add(target)
+                    self._steps -= 1
+                    readable &= self._readable(module, target.id)
+                    resolved = self._resolve(module, target.id, target)
+                    if resolved is None or len(resolved[1]) != 1:
+                        break
+                    target = resolved[1][0].node
+                if isinstance(target, ast.Name):
+                    result = self._lineage(module, target, method, depth + 1)
+                else:
+                    loader, plain = self._made(module, target, method, depth)
+                    result = loader, plain and readable
             elif (
                 isinstance(bound, ast.Call)
                 and self.origin(module, bound.func) == "builtins.type"
@@ -1762,9 +1790,31 @@ class PythonReader:
         the namespace is a dict of text keys that name no constructor, method or hook, and it is
         given no keyword, which reaches the ``__init_subclass__`` of a base."""
         _, bases, namespace = call.args
-        if not isinstance(bases, (ast.Tuple, ast.List)):
-            return None, False
-        found, plain = self._bases(module, bases.elts, method, depth)
+        entries: list[ast.expr] = []
+        pending = [bases]
+        seen: set[ast.AST] = set()
+        direct = isinstance(bases, (ast.Tuple, ast.List))
+        while pending and self._steps > 0:
+            pack = pending.pop()
+            self._steps -= 1
+            if pack in seen:
+                continue
+            seen.add(pack)
+            if isinstance(pack, (ast.Tuple, ast.List)):
+                for entry in pack.elts:
+                    self._steps -= 1
+                    if isinstance(entry, ast.Starred):
+                        direct = False
+                        pending.append(entry.value)
+                    else:
+                        entries.append(entry)
+            elif isinstance(pack, ast.Name):
+                binding = self._resolve(module, pack.id, pack)
+                if binding is not None:
+                    self._steps -= len(binding[1])
+                    pending.extend(v.node for v in binding[1] if isinstance(v.node, ast.expr))
+        found, plain = self._bases(module, entries, method, depth)
+        plain = plain and direct
         if (
             call.keywords
             or not isinstance(namespace, ast.Dict)
@@ -1814,6 +1864,67 @@ class PythonReader:
             plain = plain and inherited_plain
         return found, plain
 
+    def _selected_loader(self, module: Module, node: ast.expr, method: str | None) -> bool:
+        """A call selected from a local class namespace or a container can run a loader.
+        Such a selection may be overwritten; report a gap without trusting its arguments."""
+        if not isinstance(node, (ast.Attribute, ast.Subscript)) or not module.imports_weights:
+            return False
+        if isinstance(node, ast.Attribute) and node.attr not in module.classy:
+            return False
+        values: list[ast.AST] = [node.value]
+        seen: set[ast.AST] = set()
+        while values and self._steps > 0:
+            value = values.pop()
+            self._steps -= 1
+            if value in seen:
+                continue
+            seen.add(value)
+            if isinstance(value, ast.Name):
+                binding = self._resolve(module, value.id, value)
+                if binding is not None:
+                    self._steps -= len(binding[1])
+                    values.extend(v.node for v in binding[1])
+            elif isinstance(node, ast.Attribute) and isinstance(value, ast.ClassDef):
+                nested = module.bindings.get(value, {}).get(node.attr, ())
+                for member in nested:
+                    self._steps -= 1
+                    if (
+                        isinstance(member, ast.ClassDef)
+                        and self._made(module, member, method, 0)[0]
+                    ):
+                        return True
+            elif isinstance(node, ast.Subscript) and isinstance(
+                value, (ast.Tuple, ast.List, ast.Dict)
+            ):
+                items = value.values if isinstance(value, ast.Dict) else value.elts
+                if isinstance(node.slice, ast.Constant):
+                    key = node.slice.value
+                    self._steps -= len(items)
+                    if self._steps <= 0:
+                        return False
+                    if isinstance(value, ast.Dict):
+                        items = [
+                            item
+                            for k, item in zip(value.keys, items, strict=True)
+                            if not isinstance(k, ast.Constant) or k.value == key
+                        ]
+                    elif type(key) is int:
+                        if not any(isinstance(item, ast.Starred) for item in items):
+                            items = [items[key]] if -len(items) <= key < len(items) else []
+                for item in items:
+                    self._steps -= 1
+                    if not isinstance(item, ast.Name):
+                        continue
+                    receiver = self._class_parameter(module, item)
+                    if receiver is not None and self._receiver_lineage(module, receiver, method)[0]:
+                        return True
+                    if (
+                        self._names_a_class(module, item)
+                        and self._lineage(module, item, method, 0)[0]
+                    ):
+                        return True
+        return False
+
     def _loader_of(
         self,
         module: Module,
@@ -1827,6 +1938,12 @@ class PythonReader:
         ``Loader.__init__(self, ...)`` in it: the origin to read it by, the arguments it gives the
         loader, whether the class is read through its bases, and whether it extends a loader and
         changes how it is made, so that what it passes on is not read."""
+        selection = function
+        selected_method = None
+        if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
+            selection, selected_method = function.value, function.attr
+        if self._selected_loader(module, selection, selected_method):
+            return f"{LOCAL}.SelectedClass", arguments, False, True
         method: str | None = None
         project = origin is not None and origin.startswith(LOCAL) and "(" not in origin
         if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
