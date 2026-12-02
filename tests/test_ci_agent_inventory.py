@@ -32,9 +32,9 @@ jobs:
       with: {{prompt: private-input-value}}
     - uses: anthropics/claude-code-action@v1
     - uses: anthropics/claude-code-base-action@v1
+    - uses: Anthropics//claude-code-action\\base-action@v1
     - uses: google-github-actions/run-gemini-cli@main
     - uses: unrelated/codex-action@v1
-    - uses: openai/codex-action/sub-action@v1
     - uses: ./openai/codex-action
     - run: echo openai/codex-action@v1
   reusable:
@@ -46,14 +46,17 @@ jobs:
     run = CliRunner().invoke(main, ["scan", str(root), "--report-only", "-o", str(output)])
     assert run.exit_code == 0, run.output
     raw = output.read_text()
-    records = [c for c in json.loads(raw)["components"] if c["bom_ref"].startswith("ci-agent:")]
+    bom = json.loads(raw)
+    records = [c for c in bom["components"] if c["bom_ref"].startswith("ci-agent:")]
     assert {c["name"] for c in records} == {
         "anthropics/claude-code-action",
+        "anthropics/claude-code-action/base-action",
         "anthropics/claude-code-base-action",
         "google-github-actions/run-gemini-cli",
         "openai/codex-action",
     }
-    assert len(records) == 4
+    assert len(records) == 5
+    assert not [f for f in bom["metadata"]["completeness"]["scan_failures"] if "workflows" in f]
     assert all(c["source_path"] == WORKFLOW and c["assurance_level"] == "declared" for c in records)
     assert all(c["deployment_status"] == "declared" for c in records)
     codex = next(c for c in records if c["name"] == "openai/codex-action")
@@ -66,9 +69,10 @@ jobs:
 @pytest.mark.parametrize(
     "workflow",
     [
-        "on: push\n'on': push\njobs: {}",
+        "on: push\n'on': push\njobs: {a: {steps: [{uses: openai/codex-action@v1}]}}",
         "on: push\njobs: {a: {steps: &steps [{uses: openai/codex-action@v1}]}}",
-        "on: push\njobs: [",
+        "on: push\njobs: [openai/codex-action@v1",
+        "on: push\njobs: {a: {env: {true: 1}, steps: [{uses: openai/codex-action@v1}]}}",
         "on: push\njobs: [" + "{}, " * 7000 + "]",
     ],
 )
@@ -77,6 +81,104 @@ def test_unsupported_or_oversize_workflow_records_a_gap(tmp_path, workflow):
     result = IDEAgentScanner().scan(tmp_path)
     assert not result.components
     assert any(WORKFLOW in failure for failure in result.scan_failures)
+
+
+@pytest.mark.parametrize(
+    ("uses", "name"),
+    [
+        ("anthropics//claude-code-action@v1", "anthropics/claude-code-action"),
+        ("anthropics\\claude-code-action@v1", "anthropics/claude-code-action"),
+        ("/anthropics/claude-code-action@v1", "anthropics/claude-code-action"),
+        ("Anthropics/claude-code-action/@v1", "anthropics/claude-code-action"),
+        ("openai//codex-action@v1", "openai/codex-action"),
+        ("OpenAI/Codex-Action@v1", "openai/codex-action"),
+        ("google-github-actions\\run-gemini-cli@v0", "google-github-actions/run-gemini-cli"),
+        (
+            "anthropics/claude-code-action/base-action@v1",
+            "anthropics/claude-code-action/base-action",
+        ),
+        (
+            f"ANTHROPICS\\claude-code-action//base-action/@{PIN}",
+            "anthropics/claude-code-action/base-action",
+        ),
+    ],
+)
+def test_action_spellings_github_resolves_are_inventoried_or_fail_when_anchored(
+    tmp_path, uses, name
+):
+    write_workflow(tmp_path, f"on: push\njobs: {{ci: {{steps: [{{uses: '{uses}'}}]}}}}")
+    result = IDEAgentScanner().scan(tmp_path)
+    assert [c.name for c in result.components] == [name]
+    assert not result.scan_failures and not result.surfaces_excluded
+    write_workflow(tmp_path, f"x: &a 1\njobs: {{ci: {{steps: [{{uses: '{uses}'}}]}}}}")
+    result = IDEAgentScanner().scan(tmp_path)
+    assert not result.components
+    assert result.scan_failures == [f"{WORKFLOW}: YAML mapping parse failed or unsupported"]
+
+
+@pytest.mark.parametrize(
+    "uses",
+    [
+        "openai/codex-action/sub-action@v1",
+        "anthropics/claude-code-action/Base-Action@v1",
+        "anthropics/claude-code-action/./base-action@v1",
+        "anthropics/claude-code-base-action/base-action@v1",
+        "google-github-actions/run-gemini-cli/x@v0",
+        f"openai\\codex-action\\sub-action@{PIN}",
+    ],
+)
+def test_other_paths_in_agent_repositories_record_a_gap(tmp_path, uses):
+    write_workflow(tmp_path, f"on: push\njobs: {{ci: {{steps: [{{uses: '{uses}'}}]}}}}")
+    result = IDEAgentScanner().scan(tmp_path)
+    assert not result.components
+    assert result.scan_failures == [
+        f"{WORKFLOW}: allowlisted CI agent action repository has an unsupported path"
+    ]
+
+
+@pytest.mark.parametrize(
+    "uses",
+    [
+        "./anthropics/claude-code-action",
+        ".\\anthropics\\claude-code-action",
+        "$/anthropics/claude-code-action",
+        "docker://anthropics/claude-code-action@v1",
+        "anthropics@v1/claude-code-action",
+        "anthropics/claude-code-actions@v1",
+        "anthropics/claude-code-action-fork@v1",
+        "ａnthropics/claude-code-action@v1",
+    ],
+)
+def test_other_references_are_not_agents_and_need_no_gap(tmp_path, uses):
+    for prefix in ["", "x: &a 1\n"]:
+        write_workflow(tmp_path, f"{prefix}jobs: {{ci: {{steps: [{{uses: '{uses}'}}]}}}}")
+        result = IDEAgentScanner().scan(tmp_path)
+        assert not result.components and not result.scan_failures
+        assert WORKFLOW in result.surfaces_scanned
+
+
+def test_approval_check_in_an_agent_repository_is_not_an_agent(tmp_path):
+    uses = "anthropics/claude-code-action/agent-approval-check@v1"
+    write_workflow(tmp_path, f"on: push\njobs: {{ci: {{steps: [{{uses: {uses}}}]}}}}")
+    result = IDEAgentScanner().scan(tmp_path)
+    assert not result.components and not result.scan_failures
+    assert WORKFLOW in result.surfaces_scanned
+
+
+def test_workflow_without_an_agent_repository_is_not_parsed(tmp_path):
+    workflow = "on: push\njobs: {j: {env: {true: 1}, steps: [{uses: a/b@v1, with: {1: x}}]}}"
+    write_workflow(tmp_path, workflow)
+    result = IDEAgentScanner().scan(tmp_path)
+    assert not result.components and not result.scan_failures
+    assert WORKFLOW in result.surfaces_scanned
+
+
+def test_workflow_that_is_not_utf8_records_a_gap(tmp_path):
+    path = write_workflow(tmp_path, "")
+    path.write_bytes(b"jobs: {ci: {steps: [{uses: openai/codex-action@v1}]}}\n\xff")
+    result = IDEAgentScanner().scan(tmp_path)
+    assert not result.components
+    assert result.scan_failures == [f"{WORKFLOW}: invalid UTF-8"]
 
 
 @pytest.mark.parametrize("ref", ["v1.2.3+build5", "v" * 255])

@@ -61,7 +61,7 @@ from nexus_symbiote.settings_precedence import (
     scan_subagent_and_rule_frontmatter,
 )
 from nexus_symbiote.utils.confined import ConfinedCollection, fold_name
-from nexus_symbiote.utils.github_actions import workflow_steps
+from nexus_symbiote.utils.github_actions import action_reference, workflow_steps
 from nexus_symbiote.utils.jsonc import strip_jsonc
 from nexus_symbiote.utils.markdown import front_matter_candidates
 from nexus_symbiote.utils.secrets import REDACTED, redact_keyed_text, redact_text
@@ -72,11 +72,15 @@ _WORKFLOW_DIRECTORY = Path(".github/workflows")
 _CI_AGENT_ACTIONS = frozenset(
     {
         "anthropics/claude-code-action",
+        "anthropics/claude-code-action/base-action",
         "anthropics/claude-code-base-action",
         "google-github-actions/run-gemini-cli",
         "openai/codex-action",
     }
 )
+# Other published actions in those repositories that run no agent.
+_NON_AGENT_ACTIONS = frozenset({"anthropics/claude-code-action/agent-approval-check"})
+_CI_AGENT_REPOSITORIES = frozenset("/".join(name.split("/")[:2]) for name in _CI_AGENT_ACTIONS)
 _LITERAL_ACTION_REF = re.compile(r"[A-Za-z0-9._/+-]{1,255}")
 _COMMIT_PIN = re.compile(r"[0-9a-fA-F]{40}")
 
@@ -3720,29 +3724,27 @@ class IDEAgentScanner(Scanner):
         except UnicodeDecodeError:
             result.scan_failures.append(f"{source}: invalid UTF-8")
             return
-        doc = self._parse_yaml_mapping(path, text, result, workflow_actions=_CI_AGENT_ACTIONS)
+        doc = self._parse_yaml_mapping(path, text, result, workflow_actions=_CI_AGENT_REPOSITORIES)
         if doc is None:
             return
         uses_by_action: dict[str, dict[str, dict[str, str]]] = {}
-        unsupported_ref = False
+        unsupported: set[str] = set()
         for job, index, step in workflow_steps(doc):
             uses = step.get("uses")
-            if not isinstance(uses, str):
+            reference = action_reference(uses) if isinstance(uses, str) else None
+            if reference is None or reference[0] not in _CI_AGENT_REPOSITORIES:
                 continue
-            slug, _, ref = uses.partition("@")
-            if not slug.isascii():
+            repository, directory, ref = reference
+            slug = f"{repository}/{directory}" if directory else repository
+            if slug in _NON_AGENT_ACTIONS:
                 continue
-            slug = slug.lower()
             if slug not in _CI_AGENT_ACTIONS:
-                continue
-            if not _LITERAL_ACTION_REF.fullmatch(ref):
-                unsupported_ref = True
-                continue
-            uses_by_action.setdefault(slug, {}).setdefault(job, {})[str(index)] = ref
-        if unsupported_ref:
-            result.scan_failures.append(
-                f"{source}: allowlisted CI agent action has an unsupported ref"
-            )
+                unsupported.add("allowlisted CI agent action repository has an unsupported path")
+            elif not _LITERAL_ACTION_REF.fullmatch(ref):
+                unsupported.add("allowlisted CI agent action has an unsupported ref")
+            else:
+                uses_by_action.setdefault(slug, {}).setdefault(job, {})[str(index)] = ref
+        result.scan_failures.extend(f"{source}: {reason}" for reason in sorted(unsupported))
         result.surfaces_scanned.append(source)
         for slug, positions in sorted(uses_by_action.items()):
             refs = [ref for steps in positions.values() for ref in steps.values()]

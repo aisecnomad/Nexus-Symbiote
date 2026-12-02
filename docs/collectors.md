@@ -262,9 +262,14 @@ as `command` or `nohup`, an assignment-shaped word can name the program.
 `env` consumes its own assignment operands.
 
 The default scan records direct GitHub Actions job steps that declare
-`anthropics/claude-code-action`, `anthropics/claude-code-base-action`,
+`anthropics/claude-code-action` (or its `base-action`), `anthropics/claude-code-base-action`,
 `openai/codex-action`, or `google-github-actions/run-gemini-cli` with a literal
 repository ref of up to 255 ASCII letters, digits, or `._/+-` characters.
+A `uses` value is split as GitHub splits it: names before the `@` are separated by `/`
+or `\`, empty names are dropped and the repository matches in any case, so
+`Anthropics//claude-code-action/@v1` is recorded as `anthropics/claude-code-action`.
+Any other directory in these repositories, such as `base-action` in another case, records
+an incomplete scan; `agent-approval-check` runs no agent and is not recorded.
 An allowlisted action outside that ref syntax records an incomplete scan without
 reporting the ref value. Each agent record names its workflow and action, counts matching
 steps and counts refs spelled as 40 hexadecimal characters. The collector does
@@ -273,9 +278,9 @@ establish runtime execution or granted permissions. Step inputs, environment
 values and ref strings are omitted. With `NEXUS_SYMBIOTE_SOURCE_BINDING_KEY`,
 a keyed digest binds each action's refs to its job and step positions. Without
 it, same-shape ref changes cannot be identified and `diff` flags the unbound
-comparison. The YAML reader enforces file and token limits. An anchored or
-aliased workflow with a possible agent-action scalar records a coverage failure.
-An anchored workflow using only unrelated actions can be skipped safely.
+comparison. The YAML reader enforces file and token limits on every workflow but
+parses only one with a YAML scalar that names one of these repositories in such a
+spelling; there, an anchor, alias, tag or unparseable YAML records a coverage failure.
 Use `audit-control-plane` for additional workflow risk analysis.
 
 For Claude Code, `ide_agents` records the permission mode (`bypassPermissions` is a high finding, `acceptEdits` medium), blanket grants in its allow list, how many allow, ask and deny rules and hook handlers it declares, and findings for hook commands (in settings, in `hooks/hooks.json` and the `./` hook files that `.claude-plugin/plugin.json` names in `hooks`, read inside the plugin root, and in the YAML front matter of `.claude/agents/*.md` subagents and `.claude/skills/*/SKILL.md` skills, each bound by a digest like a settings file), the `statusLine` and `fileSuggestion` commands, the credential helpers `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh` and `otelHeadersHelper` (each command rated as a hook command is), `env` variables that redirect the API endpoint or load code (by name only), MCP auto-approval, plugins and additional directories. It does not record the rules, commands or `env` values themselves. For Codex it records the approval and sandbox settings, for Cursor its hook commands, and for Cursor, Windsurf, Cline and Codex an `agent.permissionMode` key in their JSON settings. The MCP servers that Codex and Gemini CLI settings declare are inventoried by the `mcp` collector.
