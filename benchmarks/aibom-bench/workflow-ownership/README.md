@@ -47,12 +47,19 @@ The pilot has no minimum detection score.
 python benchmarks/aibom-bench/workflow-ownership/upstream_pilot.py --nexus nexus-symbiote
 ```
 
+`--save-inventories DIR` also writes each scanned native inventory to
+`DIR/<module>-agent.json`. `--inventories DIR` scores saved inventories instead of
+scanning, so a receipt can be checked without the scanner that produced it.
+
 The convenience sample covers two public templates from one organization.
-The labels below refer to the pinned upstream declarations. Receipt version 2
-includes each label set and the SHA-256 of its compact, key-sorted JSON encoding.
-A changed name, declaration line or helper label changes this digest. Earlier
-receipts did not bind labels. The sample has no independent human adjudication.
-Re-use as a regression fixture consumes its value as a future holdout.
+The labels below refer to the pinned upstream declarations. Receipt version 3
+includes each case's label specification and the SHA-256 of its compact,
+key-sorted JSON encoding. The specification gives each component label's type,
+name, declaration file, lines and polarity, and each edge label's endpoints and
+polarity. The score reads labels only from it, so changing any label changes the
+digest. Version 2 receipts bound only names and lines; earlier receipts bound no
+labels. The sample has no independent human adjudication. Re-use as a regression
+fixture consumes its value as a future holdout.
 
 | Pinned application | Positive component and ownership labels | Explicit negative |
 | --- | --- | --- |
@@ -68,15 +75,45 @@ An edge needs unique endpoints and a typed `invokes`, `configured-with` or owner
 `tool_refs` link. Repository-wide associations do not qualify. Unlabelled
 components and edges are outside the denominator. The pilot reports per-label
 outcomes and both confusion matrices, retaining unknown positive and negative
-counts. If source collection is partial or a surface was excluded, every
-unobserved label remains unknown. Duplicate plausible endpoints also make the
-edge unknown.
+counts. Every unobserved label remains unknown if source collection is partial,
+any collector is incomplete, a surface was excluded, a collection failed or an
+exclusion could reach a staged file. A plain directory-name exclusion, such as the
+default `**/node_modules`, reaches a file only through a path component of that
+name, compared without case. The staged slices have none, and any other pattern
+counts as reaching them. The receipt lists the reaching exclusions under
+`fixture_exclusions`. Duplicate plausible endpoints also make the edge unknown.
 
-Against scanner commit `3a73328b16830e9f68ea9a6e059812c5a75ba314`, two
-successive runs returned identical receipts. Neither run observed any of the
-four positive components or the two positive edges. Each application reported
-partial source collection for a dynamically configured model in `utils.py`.
-The four positive and two negative component labels and the two positive and
-two negative edge labels consequently remained unknown. The scored denominator
-was zero for both dimensions. The receipts expose each coverage reason and bind
-each source slice and scanned inventory by digest.
+The [receipt](receipts/3a73328b/receipt.json) scores scanner commit
+`3a73328b16830e9f68ea9a6e059812c5a75ba314`. Two successive runs returned
+byte-identical receipts and inventories. Re-scoring the saved inventories in
+[`receipts/3a73328b`](receipts/3a73328b) with `--inventories` returns the same
+receipt, which `tests/test_upstream_workflow_pilot.py` checks. Neither run observed
+any of the four positive components or the two positive edges. No label was
+scored: the four positive and two negative component labels and the two positive
+and two negative edge labels are all unknown. The only coverage reason is partial
+source collection: each application reports a model argument in `utils.py` that
+the collector cannot read (`src/react_agent/utils.py:27`,
+`src/memory_agent/utils.py:14`). No exclusion reaches the fixture. The receipt
+therefore shows no miss and no passed negative control at `3a73328b`, only that
+this scanner observed none of the positive labels while its source coverage was
+partial.
+
+Version 2 receipts also treated the nine default exclusion globs that every native
+inventory lists as lost coverage. They could not score a miss or a passed negative
+control, however complete the collection. At `3a73328b` the
+outcomes are the same under both rules because source collection was partial.
+
+To reproduce the receipt, give `--nexus` an executable that runs the `3a73328b`
+scanner. The scan runs with only `PATH`, `HOME`, `TZ`, `NO_COLOR` and
+`NEXUS_SYMBIOTE_MODE` set, so the executable must set `PYTHONPATH` itself:
+
+```sh
+scanner=$(mktemp -d)
+git worktree add "$scanner/tree" 3a73328b16830e9f68ea9a6e059812c5a75ba314
+printf '#!/bin/sh\nPYTHONPATH=%s exec %s -m nexus_symbiote "$@"\n' \
+  "$scanner/tree/src" "$(command -v python)" > "$scanner/nexus"
+chmod +x "$scanner/nexus"
+python benchmarks/aibom-bench/workflow-ownership/upstream_pilot.py \
+  --nexus "$scanner/nexus" --save-inventories "$scanner/inventories" > "$scanner/receipt.json"
+cmp "$scanner/receipt.json" benchmarks/aibom-bench/workflow-ownership/receipts/3a73328b/receipt.json
+```

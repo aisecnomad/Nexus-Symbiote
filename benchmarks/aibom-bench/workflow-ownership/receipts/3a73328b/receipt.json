@@ -1,0 +1,188 @@
+{
+  "cases": [
+    {
+      "components": {
+        "helper_as_tool": "unknown_negative",
+        "registered_tool": "unknown_positive",
+        "workflow": "unknown_positive"
+      },
+      "fixture_exclusions": [],
+      "inventory_content_digest": "sha256:2a9290b2ea5e242c25300c577c733379ff8922df9149df9818c0152c83801690",
+      "labels": {
+        "components": {
+          "helper_as_tool": {
+            "component_type": "tool",
+            "lines": [
+              8
+            ],
+            "name": "get_message_text",
+            "path": "src/react_agent/utils.py",
+            "positive": false
+          },
+          "registered_tool": {
+            "component_type": "tool",
+            "lines": [
+              17
+            ],
+            "name": "search",
+            "path": "src/react_agent/tools.py",
+            "positive": true
+          },
+          "workflow": {
+            "component_type": "agent",
+            "lines": [
+              116
+            ],
+            "name": "ReAct Agent",
+            "path": "src/react_agent/graph.py",
+            "positive": true
+          }
+        },
+        "workflow_tool_edges": {
+          "helper_as_tool": {
+            "positive": false,
+            "source": "workflow",
+            "target": "helper_as_tool"
+          },
+          "registered_tool": {
+            "positive": true,
+            "source": "workflow",
+            "target": "registered_tool"
+          }
+        }
+      },
+      "labels_sha256": "2c512a23bb7b89d3632bf4a40cff9ba6a114f7f71ddd39f6e35eb21180cff891",
+      "matching_refs": {
+        "helper_as_tool": [],
+        "registered_tool": [],
+        "workflow": []
+      },
+      "scan_failures": [],
+      "source": {
+        "repository": "langchain-ai/react-agent",
+        "revision": "1aed783f714f37ede61c78101438775e2203a191",
+        "sha256": {
+          "langgraph.json": "5430a722c0d9eb9bf676306ba1305d5b7d7996d68d89384772ec1850f30bc911",
+          "src/react_agent/__init__.py": "06a101ecbc06b81513e5f739a27300ad8f8201b8259fc6edb07cb94d8856867e",
+          "src/react_agent/context.py": "607a8be5ce546df62079604669f7d21682ee63d9d1b48c3a6e21c61f8fb8bc22",
+          "src/react_agent/graph.py": "170b09af8180ed64d6a935ac945e4e617d0c12a4f2d64b33c27f5c2765ebc00b",
+          "src/react_agent/prompts.py": "754639c739d45b0453a80bc434b05b86136ae063b66e89db8bb4a43656bef6ac",
+          "src/react_agent/state.py": "8adc19409de9f6fed39627583dbfbfd68873068b5b0909c6ab9ad2f8429a3219",
+          "src/react_agent/tools.py": "f3466d95c2548a9a3a0b1e0233a79a7d14b87da72e8691ee90570bb9f1000192",
+          "src/react_agent/utils.py": "7e684556c4a744ce4879c4efb3dfd84fdf6c58bdc29490ff290bdfeb1ce04b11"
+        }
+      },
+      "source_status": "partial",
+      "surfaces_excluded": [
+        "src/react_agent/utils.py:27: a model argument is bound to a value the collector cannot read as a model; not inventoried"
+      ],
+      "tool_version": "0.2.0",
+      "workflow_tool_edges": {
+        "helper_as_tool": "unknown_negative",
+        "registered_tool": "unknown_positive"
+      }
+    },
+    {
+      "components": {
+        "helper_as_tool": "unknown_negative",
+        "registered_tool": "unknown_positive",
+        "workflow": "unknown_positive"
+      },
+      "fixture_exclusions": [],
+      "inventory_content_digest": "sha256:1c95487e53ec351b646e777dc080716016728e20faa2e5183ca46446a6ccb17f",
+      "labels": {
+        "components": {
+          "helper_as_tool": {
+            "component_type": "tool",
+            "lines": [
+              7
+            ],
+            "name": "load_chat_model",
+            "path": "src/memory_agent/utils.py",
+            "positive": false
+          },
+          "registered_tool": {
+            "component_type": "tool",
+            "lines": [
+              10
+            ],
+            "name": "upsert_memory",
+            "path": "src/memory_agent/tools.py",
+            "positive": true
+          },
+          "workflow": {
+            "component_type": "agent",
+            "lines": [
+              113,
+              114
+            ],
+            "name": "MemoryAgent",
+            "path": "src/memory_agent/graph.py",
+            "positive": true
+          }
+        },
+        "workflow_tool_edges": {
+          "helper_as_tool": {
+            "positive": false,
+            "source": "workflow",
+            "target": "helper_as_tool"
+          },
+          "registered_tool": {
+            "positive": true,
+            "source": "workflow",
+            "target": "registered_tool"
+          }
+        }
+      },
+      "labels_sha256": "8d044136f3b00d8dc8c1cabb1b8372a7a6dbff7e9bd0df36b9fb335103372ad7",
+      "matching_refs": {
+        "helper_as_tool": [],
+        "registered_tool": [],
+        "workflow": []
+      },
+      "scan_failures": [],
+      "source": {
+        "repository": "langchain-ai/memory-agent",
+        "revision": "d825fc518761b53f62faf7605d205df22a380b24",
+        "sha256": {
+          "langgraph.json": "6e48ad7654977c1ddf21559ded296cb77fb6d1428eab1e419535e39c999c768e",
+          "src/memory_agent/__init__.py": "1527b3674b6244ef78a288c94c0d9d044a1e4f79c5a3f0b52261a19bdaaa8074",
+          "src/memory_agent/context.py": "7a67fe56f49908edee83cc865fe513567ddfc9b139fc5e4442746bc95b56d333",
+          "src/memory_agent/graph.py": "844de38aa1295f6b3dcd5883cff426951f85d6c150163bdd22b3c1ec45f61e9f",
+          "src/memory_agent/prompts.py": "b1556177b06bb56ed5687516e15608c4a87fe9ece8ec23e8afaf5b35d4900216",
+          "src/memory_agent/state.py": "1a2f07b4e0b2c386a9dd2ba486025c2694b4c6e4bccf6022f8658065f95394bb",
+          "src/memory_agent/tools.py": "9aa2757f3c11387ae69d50e9e3dcba4a26cfaab9566760a995483ea663378d8d",
+          "src/memory_agent/utils.py": "acdc4ed3df541e3df1e5926f0cc41cc9a9235e6e4cfacf9949cd44a02ae637f2"
+        }
+      },
+      "source_status": "partial",
+      "surfaces_excluded": [
+        "src/memory_agent/utils.py:14: a model argument is bound to a value the collector cannot read as a model; not inventoried"
+      ],
+      "tool_version": "0.2.0",
+      "workflow_tool_edges": {
+        "helper_as_tool": "unknown_negative",
+        "registered_tool": "unknown_positive"
+      }
+    }
+  ],
+  "evaluation_version": 3,
+  "totals": {
+    "components": {
+      "fn": 0,
+      "fp": 0,
+      "tn": 0,
+      "tp": 0,
+      "unknown_negative": 2,
+      "unknown_positive": 4
+    },
+    "workflow_tool_edges": {
+      "fn": 0,
+      "fp": 0,
+      "tn": 0,
+      "tp": 0,
+      "unknown_negative": 2,
+      "unknown_positive": 2
+    }
+  }
+}
