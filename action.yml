@@ -126,6 +126,16 @@ inputs:
       against the Sigstore trust root shipped in the Action's hash-locked sigstore package, never
       a runner cache nor a trust root the job environment names. Empty means no signer policy
     default: ""
+  credential-allowlist:
+    description: >-
+      Absolute path to a caller-owned credential allowlist YAML outside GITHUB_WORKSPACE, such as
+      a file the workflow writes under RUNNER_TEMP from a trusted source; never a file from the
+      checked-out code. The same path rules as signature-policy apply. Each entry names one
+      token fingerprint or one path glob with a literal file or directory name, and a reason.
+      The Action passes one private snapshot to collection, validation and the risk gate, which
+      record what every entry suppressed. The checkout's own allowlist file is never read here.
+      Empty means no vendor token finding is suppressed
+    default: ""
   allow-unsigned-discovery:
     description: >-
       'true' accepts ShadowScan discovery evidence whose producer signature was not verified,
@@ -238,6 +248,7 @@ runs:
         SYMBIOTE_SARIF: ${{ inputs.sarif-upload }}
         SYMBIOTE_UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
         SYMBIOTE_SIGNATURE_POLICY: ${{ inputs.signature-policy }}
+        SYMBIOTE_CREDENTIAL_ALLOWLIST: ${{ inputs.credential-allowlist }}
         SYMBIOTE_LIMITS: ${{ inputs.limits }}
         SYMBIOTE_ALLOW_UNSIGNED_DISCOVERY: ${{ inputs.allow-unsigned-discovery }}
         SYMBIOTE_ACCEPT_DEFAULT_EXCLUDES: ${{ inputs.accept-default-excludes }}

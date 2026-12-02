@@ -60,6 +60,7 @@ from nexus_symbiote.core.models import (
     RiskAssessment,
     ToolComponent,
 )
+from nexus_symbiote.credential_allowlist import credential_suppressed, staged_credential_usage
 from nexus_symbiote.scanners.base import (
     KnownValues,
     Scanner,
@@ -437,7 +438,6 @@ def _launch_directory(path: str) -> str:
     return "/".join(parts)
 
 
-_SPACE = re.compile(r"\s*")
 # Gemini CLI splits a server command with shell-quote, which also substitutes
 # environment variables, expands globs and reads quotes and operators; only words
 # whose split cannot depend on that are inventoried.
@@ -447,117 +447,6 @@ _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _ACRONYM_BOUNDARY = re.compile(r"([A-Z])([A-Z][a-z])")
 _WORD = re.compile(r"[a-z0-9]+")
 _WORD_ENDINGS = ("s", "es", "ed", "d", "ing", "er")
-
-
-_JS_INTERESTING = re.compile(r"""["'`\n]|/[/*]""")
-
-
-def _without_js_comments_quoted(text: str) -> str:
-    kept: list[str] = []
-    size = len(text)
-    emitted = pos = 0
-    ws_start: int | None = 0
-    no_more_blocks = False
-    while pos < size:
-        if ws_start is not None:
-            indent = _SPACE.match(text, pos)
-            if indent:
-                pos = indent.end()
-                if pos >= size:
-                    break
-        ch = text[pos]
-        if ch in "\"'`":
-            ws_start = None
-            end = pos + 1
-            terminators = ("`",) if ch == "`" else (ch, "\n", "\r")
-            while end < size and text[end] not in terminators:
-                end += 2 if text[end] == "\\" else 1
-            if end < size and text[end] == ch:
-                end += 1
-            pos = end
-            continue
-        if ch == "/":
-            if text.startswith("//", pos):
-                newline = text.find("\n", pos + 2)
-                stop = size if newline < 0 else newline
-                if ws_start is not None:
-                    kept.append(text[emitted:ws_start])
-                    emitted = stop
-                pos = stop
-                ws_start = None
-                continue
-            if not no_more_blocks and text.startswith("/*", pos):
-                close = text.find("*/", pos + 2)
-                if close < 0:
-                    no_more_blocks = True
-                else:
-                    kept.append(text[emitted:pos])
-                    emitted = pos = close + 2
-                    ws_start = None
-                    continue
-        if ch == "\n":
-            pos += 1
-            ws_start = pos
-            continue
-        ws_start = None
-        nxt = _JS_INTERESTING.search(text, pos + 1)
-        pos = size if nxt is None else nxt.start()
-    kept.append(text[emitted:])
-    return "".join(kept)
-
-
-def without_js_comments(text: str) -> str:
-    """Drop block comments and whole-line ``//`` comments in one linear pass.
-
-    The pattern this replaces rescanned every run of blank lines from each of its
-    lines, so a file of newlines within the size limit took minutes.
-    """
-    if "/*" not in text and "//" not in text:
-        return text
-    if any(q in text for q in ('"', "'", "`")):
-        return _without_js_comments_quoted(text)
-    kept: list[str] = []
-    size = len(text)
-    emitted = position = line_from = 0
-    block = text.find("/*")
-    close = -1
-    line: tuple[int, int] | None = None
-    while position < size:
-        if 0 <= block < position:
-            block = text.find("/*", position)
-        # The first "*/" after an earlier opener is also the first after a later one
-        # that precedes it, so each stretch of text is searched for a close only once.
-        if block >= 0 and close < block + 2:
-            close = text.find("*/", block + 2)
-            if close < 0:
-                block = -1
-        if line is None or line[0] < position:
-            line = None
-            start = max(position, line_from)
-            if start and text[start - 1] != "\n":
-                newline = text.find("\n", start)
-                start = size if newline < 0 else newline + 1
-            while start < size:
-                indent = _SPACE.match(text, start)
-                content = indent.end() if indent else start
-                newline = text.find("\n", content)
-                if text.startswith("//", content):
-                    line = (start, size if newline < 0 else newline)
-                    break
-                start = size if newline < 0 else newline + 1
-            line_from = start
-        if block >= 0 and (line is None or block <= line[0]):
-            begin, end = block, close + 2
-        elif line is not None:
-            begin, end = line
-        else:
-            break
-        kept.append(text[emitted:begin])
-        emitted = position = end
-        if end == begin:
-            position += 1
-    kept.append(text[emitted:])
-    return "".join(kept)
 
 
 @dataclass(frozen=True)
@@ -2206,7 +2095,9 @@ def _literals(positions: PositionHits) -> list[str]:
     return [literal for _, _, hits in positions for _, literal in hits if literal]
 
 
-def _credential_positions(hits: PositionHits, names: _Names | None = None) -> list[tuple[str, str]]:
+def _credential_positions(
+    hits: PositionHits, names: _Names | None = None, *, source_path: str = ""
+) -> list[tuple[str, str]]:
     """Each launch position holding a literal credential, with its pattern class.
 
     Positions are named as the inventory exports them: a name it withholds, such as one holding
@@ -2218,7 +2109,13 @@ def _credential_positions(hits: PositionHits, names: _Names | None = None) -> li
     names = names or _Names(_literals(hits)).scoped()
     positions: dict[tuple[str, str], None] = {}
     for kind, name, found_hits in hits:
-        found = strongest(found_hits)
+        # Suppress reviewed vendor findings only after every raw hit has fed redaction.
+        suppressed = {
+            literal
+            for pattern_class, literal in found_hits
+            if pattern_class == SHAPE_CLASS and credential_suppressed(literal, rel_path=source_path)
+        }
+        found = strongest(hit for hit in found_hits if hit[1] not in suppressed)
         if found is None:
             continue
         if kind == "env":
@@ -4313,46 +4210,51 @@ class MCPScanner(Scanner):
                 if problem is not None:
                     result.scan_failures.append(f"{dialect.path}: {problem}")
                     continue
-                try:
-                    mcp_comp, tool_comps = self._parse_server(
-                        server_name,
-                        server_config,
-                        dialect,
-                        key,
-                        result,
-                        file_secrets,
-                        server_hits.get(id(server_config)),
-                        file_names,
-                        protected_references=protected,
-                        launcher_unknown=read.unknown.get(server_name),
-                        root=files.root,
-                    )
-                except SourceBindingKeyError as exc:
-                    result.scan_failures.append(f"{dialect.path}: {exc}")
-                    continue
-                except (TypeError, ValueError, RecursionError):
-                    # The whole server record is dropped with its risk findings, so the
-                    # failure must say which server a reviewer no longer sees.
-                    shown = self._diagnostic_server_name(server_name, server_config, file_secrets)
-                    if (
-                        (known is not None and known.held_by(shown))
-                        or any(names.every.find(shown))
-                        or any(names.shaped.find(shown))
-                        or any(
-                            val and val in shown
-                            for _, _, _, fs, _ in collected
-                            for val in fs.values
+                # A dropped server adds no finding, so what the list matched in it is not counted.
+                with staged_credential_usage() as commit:
+                    try:
+                        mcp_comp, tool_comps = self._parse_server(
+                            server_name,
+                            server_config,
+                            dialect,
+                            key,
+                            result,
+                            file_secrets,
+                            server_hits.get(id(server_config)),
+                            file_names,
+                            protected_references=protected,
+                            launcher_unknown=read.unknown.get(server_name),
+                            root=files.root,
                         )
-                    ):
-                        shown = REDACTED
-                    result.scan_failures.append(
-                        f"{dialect.path}: invalid tool definition for server '{shown}'; "
-                        "the server and its risks are not inventoried"
-                    )
-                    continue
-                result.components.append(mcp_comp)
-                result.components.extend(tool_comps)
-                server_refs.append(mcp_comp.bom_ref)
+                    except SourceBindingKeyError as exc:
+                        result.scan_failures.append(f"{dialect.path}: {exc}")
+                        continue
+                    except (TypeError, ValueError, RecursionError):
+                        # The whole server record is dropped with its risk findings, so the
+                        # failure must say which server a reviewer no longer sees.
+                        shown = self._diagnostic_server_name(
+                            server_name, server_config, file_secrets
+                        )
+                        if (
+                            (known is not None and known.held_by(shown))
+                            or any(names.every.find(shown))
+                            or any(names.shaped.find(shown))
+                            or any(
+                                val and val in shown
+                                for _, _, _, fs, _ in collected
+                                for val in fs.values
+                            )
+                        ):
+                            shown = REDACTED
+                        result.scan_failures.append(
+                            f"{dialect.path}: invalid tool definition for server '{shown}'; "
+                            "the server and its risks are not inventoried"
+                        )
+                        continue
+                    result.components.append(mcp_comp)
+                    result.components.extend(tool_comps)
+                    server_refs.append(mcp_comp.bom_ref)
+                    commit()
             host = self._detect_host_from_config(dialect.path)
             if host and (any(key in data for key in dialect.maps) or server_refs):
                 if host not in clients:
@@ -4889,7 +4791,7 @@ class MCPScanner(Scanner):
         risks = self._server_risks(
             name,
             launch=launch,
-            credentials=_credential_positions(credential_hits, names),
+            credentials=_credential_positions(credential_hits, names, source_path=dialect.path),
             transport=transport,
             command=command,
             endpoint_url=endpoint_url,

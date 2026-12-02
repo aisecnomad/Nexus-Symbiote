@@ -42,6 +42,7 @@ GATES = ("collection", "completeness", "integrity", "risk", "drift")
 THRESHOLD = re.compile(r"(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,4})?")
 MAX_BASELINE_BYTES = 16 * 1024 * 1024
 MAX_LIMITS_LENGTH = 1024
+MAX_CREDENTIAL_ALLOWLIST_BYTES = 64 * 1024
 LIMITS_ENV = "NEXUS_SYMBIOTE_LIMITS"
 TRUST_ROOT_ENVS = (
     "NEXUS_SYMBIOTE_SIGSTORE_TRUST_ROOT",
@@ -224,6 +225,7 @@ class Config:
     trusted_verifiers: tuple[Path, ...] = field(default=(), repr=False)
     attest: bool = False
     trusted_verifier_contents: tuple[bytes, ...] = field(default=(), repr=False)
+    credential_allowlist: bytes | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
@@ -270,6 +272,18 @@ class Config:
         )
         if signers is not None:
             _require_sigstore()
+        reviewed_credentials = env.get("SYMBIOTE_CREDENTIAL_ALLOWLIST", "")
+        credential_allowlist = (
+            _caller_owned(
+                workspace,
+                reviewed_credentials,
+                "credential-allowlist",
+                MAX_CREDENTIAL_ALLOWLIST_BYTES,
+                trust_anchor=True,
+            )
+            if reviewed_credentials
+            else None
+        )
         reviewed = env.get("SYMBIOTE_REVIEWED_BASELINE", "")
         baseline = (
             _caller_owned(
@@ -372,6 +386,7 @@ class Config:
             trusted_verifiers,
             attest,
             trusted_verifier_contents,
+            credential_allowlist,
         )
 
 
@@ -380,6 +395,7 @@ def _scratch_parent(config: Config) -> Path | None:
         config.signature_policy is None
         and getattr(config, "baseline", None) is None
         and getattr(config, "baseline_attestation", None) is None
+        and getattr(config, "credential_allowlist", None) is None
     ):
         return config.scratch_parent
 
@@ -408,7 +424,11 @@ def _scratch_parent(config: Config) -> Path | None:
         else (
             "reviewed-baseline-attestation"
             if getattr(config, "baseline_attestation", None) is not None
-            else "reviewed-baseline"
+            else (
+                "reviewed-baseline"
+                if getattr(config, "baseline", None) is not None
+                else "credential-allowlist"
+            )
         )
     )
     raise ActionError(
@@ -706,6 +726,14 @@ def run(
             signers = ["--signature-policy", snapshot.name]
             digest = hashlib.sha256(config.signature_policy).hexdigest()
             out.emit(signature_policy_digest=f"sha256:{digest}")
+        allowlist: list[str] = []
+        if config.credential_allowlist is not None:
+            # The CLI refuses a list inside the checkout; every command reads one snapshot.
+            with tempfile.NamedTemporaryFile(
+                dir=scratch, prefix="credential-allowlist-", suffix=".yaml", delete=False
+            ) as snapshot:
+                snapshot.write(config.credential_allowlist)
+            allowlist = ["--credential-allowlist", snapshot.name]
         unsigned = ["--allow-unsigned-discovery"] if config.allow_unsigned_discovery else []
         excludes = config.accept_default_excludes
         accepted = (
@@ -722,6 +750,7 @@ def run(
             "--output",
             str(native),
             *signers,
+            *allowlist,
             *accepted,
         ]
         for scanner in config.scanners:
@@ -797,6 +826,8 @@ def run(
                 return finish()
             out.emit_path("sarif_path", sarif)
 
+        document: dict[str, Any] | None = None
+        report: dict[str, Any] | None = None
         if not config.validate:
             record("completeness", "skipped")
             record("integrity", "skipped")
@@ -809,7 +840,7 @@ def run(
                 str(native),
                 *accepted,
             ]
-            arguments += ["--project", str(config.project), *signers, *unsigned]
+            arguments += ["--project", str(config.project), *signers, *allowlist, *unsigned]
             if not config.integrity:
                 arguments.append("--skip-integrity")
             validated = command(arguments)
@@ -849,7 +880,7 @@ def run(
             ]
             # The same reconciliation and signers as validation, whether or not it ran,
             # so a signer policy that verifies the discovery producer counts here too.
-            arguments += ["--project", str(config.project), *signers]
+            arguments += ["--project", str(config.project), *signers, *allowlist]
             if config.threshold == 0:
                 arguments.append("--no-score-threshold")
             else:
@@ -886,6 +917,17 @@ def run(
                 if not reasons and score is None:
                     reasons = ["risk evaluation failed without a score; see the job log"]
                 notes.extend(f"Risk gate reason: {reason}" for reason in reasons)
+
+        # What the allowlist did belongs in the summary a reviewer reads, not only the log.
+        from nexus_symbiote.credential_allowlist import credential_allowlist_record
+
+        # Risk and validate repeat one collection; whichever report was read carries it,
+        # and without either gate the scan's own record in the inventory does.
+        weakened = report or document or inventory.get("metadata") or {}
+        notes.extend(
+            f"Credential allowlist: {_markdown(line)}"
+            for line in credential_allowlist_record(weakened.get("policy_weakened"))
+        )
 
         if config.baseline is None:
             record("drift", "skipped")

@@ -24,6 +24,7 @@ from nexus_symbiote.core.models import (
 from nexus_symbiote.scanners.a2a import A2AScanner
 from nexus_symbiote.scanners.base import sanitized_origin
 from nexus_symbiote.scanners.ide_agents import IDEAgentScanner, _broad_grants, _starting_mode_risk
+from nexus_symbiote.scanners.js_comments import without_js_comments
 from nexus_symbiote.scanners.live_mcp import (
     DiscoveryError,
     PinnedHTTPTransport,
@@ -37,7 +38,6 @@ from nexus_symbiote.scanners.mcp import (
     SourceBindingKeyError,
     _load_jsonc,
     source_binding_key,
-    without_js_comments,
 )
 from nexus_symbiote.scanners.mcp_launch import analyze
 from nexus_symbiote.scanners.model import ModelScanner, inspect_model_format, observe_model_artifact
