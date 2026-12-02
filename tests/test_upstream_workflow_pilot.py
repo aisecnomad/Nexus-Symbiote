@@ -104,3 +104,107 @@ def test_ignored_and_false_edges_and_incomplete_scan(pilot):
     }
     assert partial["components"]["workflow"] == "tp"
     assert partial["components"]["helper_as_tool"] == "unknown_negative"
+
+
+@pytest.mark.parametrize(
+    "bad_completeness",
+    [
+        None,
+        {"scanner_status": None, "scan_failures": [], "surfaces_excluded": []},
+        {"scanner_status": {"source": "complete"}, "scan_failures": False, "surfaces_excluded": []},
+        {"scanner_status": {"source": "complete"}, "scan_failures": [], "surfaces_excluded": None},
+        {
+            "scanner_status": {"source": "complete"},
+            "scan_failures": [],
+            "surfaces_excluded": [],
+            "exclusions": "not-a-list",
+        },
+    ],
+)
+def test_malformed_completeness_fails_closed(pilot, bad_completeness):
+    doc = document()
+    doc["metadata"]["completeness"] = bad_completeness
+    with pytest.raises(ValueError):
+        pilot.score(pilot.APPLICATIONS[0], doc)
+
+
+def test_memory_agent_multiline_and_boundary_cases(pilot, monkeypatch, tmp_path):
+    doc = document()
+    doc["components"] = [
+        {
+            "component_type": "agent",
+            "name": "MemoryAgent",
+            "bom_ref": "agent:repository:memory",
+            "source_path": "src/memory_agent/graph.py",
+            "properties": {"declaration_line": 113},
+        },
+        {
+            "component_type": "agent",
+            "name": "MemoryAgent",
+            "bom_ref": "agent:memory",
+            "source_path": "src/memory_agent/graph.py",
+            "properties": {"declaration_line": 114},
+            "tool_refs": ["tool:upsert"],
+        },
+        {
+            "component_type": "tool",
+            "name": "upsert_memory",
+            "bom_ref": "tool:upsert",
+            "source_path": "src/memory_agent/tools.py",
+            "properties": {"declaration_line": 10},
+        },
+    ]
+    # Repository-association agent is ignored; MemoryAgent on line 114 matches uniquely.
+    receipt = pilot.score(pilot.APPLICATIONS[1], doc)
+    assert receipt["matching_refs"]["workflow"] == ["agent:memory"]
+    assert receipt["workflow_tool_edges"] == {"registered_tool": "tp", "helper_as_tool": "tn"}
+
+    # Duplicate plausible targets mark the edge unknown rather than guessing.
+    doc["components"].append(dict(doc["components"][2], bom_ref="tool:upsert-dup"))
+    dup = pilot.score(pilot.APPLICATIONS[1], doc)
+    assert dup["workflow_tool_edges"]["registered_tool"] == "unknown_positive"
+
+    # Invalid tool_refs fails closed.
+    doc["components"][1]["tool_refs"] = ["agent:memory"]
+    with pytest.raises(ValueError, match="tool_refs"):
+        pilot.score(pilot.APPLICATIONS[1], doc)
+
+    # Another collector marked failed prevents claiming complete absence.
+    doc["components"][1]["tool_refs"] = []
+    doc["components"].pop()
+    doc["metadata"]["completeness"]["scanner_status"]["mcp"] = "failed"
+    incomplete = pilot.score(pilot.APPLICATIONS[1], doc)
+    assert incomplete["components"]["helper_as_tool"] == "unknown_negative"
+
+    # main() exits 2 on invalid tool_version or deeply nested JSON (RecursionError).
+    monkeypatch.setattr(
+        pilot,
+        "_scan",
+        lambda _nexus, _inputs: (
+            b'{"metadata":{"tool_version":42,"completeness":{"scanner_status":{"source":"complete"},"scan_failures":[],"surfaces_excluded":[]}},"components":[],"dependencies":[]}'
+        ),
+    )
+    assert pilot.main(["--nexus", "nexus-symbiote"]) == 2
+    monkeypatch.setattr(
+        pilot,
+        "_scan",
+        lambda _nexus, _inputs: (b"[" * 1200) + (b"]" * 1200),
+    )
+    assert pilot.main(["--nexus", "nexus-symbiote"]) == 2
+
+    # fixture() rejects digest mismatch.
+    bad_dir = tmp_path / "react-agent"
+    bad_dir.mkdir()
+    src_dir = pilot.UPSTREAM / "react-agent"
+    for item in src_dir.rglob("*"):
+        rel = item.relative_to(src_dir)
+        dest = bad_dir / rel
+        if item.is_dir():
+            dest.mkdir(parents=True, exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(item.read_bytes())
+    (bad_dir / "langgraph.json.fixture").write_bytes(b"{}\n")
+    monkeypatch.setattr(pilot, "UPSTREAM", tmp_path)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        pilot.fixture(pilot.APPLICATIONS[0])

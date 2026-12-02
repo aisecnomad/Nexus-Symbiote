@@ -9,6 +9,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from replay import TOOL_RELATIONSHIPS, _scan, _subject, _workflow_edge, validated_graph
 
@@ -36,33 +37,59 @@ APPLICATIONS = (
 )
 
 
-def fixture(app: Application) -> tuple[dict, dict[str, bytes]]:
+def fixture(app: Application) -> tuple[dict[str, Any], dict[str, bytes]]:
     directory = UPSTREAM / (app.module + "-agent")
-    source = json.loads((directory / "source.json").read_text(encoding="utf-8"))
+    source = parse_json_strict((directory / "source.json").read_bytes())
+    if not isinstance(source, dict) or not isinstance(source.get("sha256"), dict):
+        raise ValueError("Upstream fixture source.json must be an object with a sha256 mapping")
+    sha256_map = source["sha256"]
     files = {"langgraph.json"} | {
         f"src/{app.module}_agent/{name}.py"
         for name in ("__init__", "context", "graph", "prompts", "state", "tools", "utils")
     }
-    if set(source["sha256"]) != files:
+    if set(sha256_map) != files:
         raise ValueError("Upstream fixture file set changed")
     inputs = {}
     for path in sorted(files):
         data = (directory / (path + ".fixture")).read_bytes()
-        if hashlib.sha256(data).hexdigest() != source["sha256"][path]:
+        if hashlib.sha256(data).hexdigest() != sha256_map[path]:
             raise ValueError(f"Upstream fixture digest mismatch: {path}")
         inputs[path] = data
     return source, inputs
 
 
-def score(app: Application, document: dict) -> dict:
+def _validated_completeness(document: dict[str, Any]) -> dict[str, Any]:
+    metadata = document.get("metadata")
+    if not isinstance(metadata, dict):
+        raise ValueError("Native AgentBOM metadata must be a mapping")
+    coverage = metadata.get("completeness")
+    if not isinstance(coverage, dict):
+        raise ValueError("Native AgentBOM metadata.completeness must be a mapping")
+    scanner_status = coverage.get("scanner_status")
+    scan_failures = coverage.get("scan_failures")
+    surfaces_excluded = coverage.get("surfaces_excluded")
+    exclusions = coverage.get("exclusions")
+    if not isinstance(scanner_status, dict):
+        raise ValueError("completeness.scanner_status must be a mapping")
+    if not isinstance(scan_failures, list) or not isinstance(surfaces_excluded, list):
+        raise ValueError("completeness.scan_failures and surfaces_excluded must be lists")
+    if exclusions is not None and not isinstance(exclusions, list):
+        raise ValueError("completeness.exclusions must be a list when present")
+    return coverage
+
+
+def score(app: Application, document: dict[str, Any]) -> dict[str, Any]:
     components, edges = validated_graph(document)
-    coverage = document["metadata"]["completeness"]
+    coverage = _validated_completeness(document)
+    scanner_status = coverage["scanner_status"]
     # Report observed matches even when a collector abstains. For this small source
     # slice, conservatively mark absences unknown if any surface has lost coverage.
     complete = (
-        coverage["scanner_status"].get("source") == "complete"
+        scanner_status.get("source") == "complete"
+        and all(status != "failed" for status in scanner_status.values())
         and not coverage["scan_failures"]
         and not coverage["surfaces_excluded"]
+        and not coverage.get("exclusions")
     )
     module = f"src/{app.module}_agent"
     labels = (
@@ -137,16 +164,31 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for app in APPLICATIONS:
             source, inputs = fixture(app)
-            document = parse_json_strict(_scan(args.nexus, inputs).decode("utf-8"))
+            document = parse_json_strict(_scan(args.nexus, inputs))
+            if not isinstance(document, dict):
+                raise ValueError("Native AgentBOM root must be an object")
+            metadata = document.get("metadata")
+            if not isinstance(metadata, dict):
+                raise ValueError("Native AgentBOM metadata must be a mapping")
+            tool_version = metadata.get("tool_version")
+            if tool_version is not None and not isinstance(tool_version, str):
+                raise ValueError("Native AgentBOM metadata.tool_version must be a string or null")
             results.append(
                 {
                     "source": source,
-                    "tool_version": document["metadata"]["tool_version"],
+                    "tool_version": tool_version,
                     "inventory_content_digest": inventory_content_digest(document),
                     **score(app, document),
                 }
             )
-    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    except (
+        ValueError,
+        OSError,
+        KeyError,
+        TypeError,
+        RecursionError,
+        subprocess.SubprocessError,
+    ) as error:
         print(f"Upstream workflow evaluation failed: {error}", file=sys.stderr)
         return 2
     totals = {}
@@ -157,7 +199,10 @@ def main(argv: list[str] | None = None) -> int:
         }
     print(
         json.dumps(
-            {"evaluation_version": 1, "cases": results, "totals": totals}, indent=2, sort_keys=True
+            {"evaluation_version": 1, "cases": results, "totals": totals},
+            indent=2,
+            sort_keys=True,
+            allow_nan=False,
         )
     )
     return 0

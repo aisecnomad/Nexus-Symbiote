@@ -113,7 +113,7 @@ def _workflow_edge(edge: dict[str, Any]) -> bool:
     )
 
 
-def validated_graph(document: dict[str, Any]) -> tuple[list[dict], list[dict]]:
+def validated_graph(document: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     components = _rows(document, "components")
     edges = _rows(document, "dependencies")
     by_ref: dict[str, dict[str, Any]] = {}
