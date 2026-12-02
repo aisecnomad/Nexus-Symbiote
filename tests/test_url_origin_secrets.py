@@ -1,0 +1,160 @@
+"""A credential typed where a URL's scheme goes, or hidden in its host, is never exported (#505)."""
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+from click.testing import CliRunner
+
+from nexus_symbiote.cli import main
+from nexus_symbiote.generators.cyclonedx import CycloneDXGenerator
+from nexus_symbiote.scanners.base import sanitized_origin
+from nexus_symbiote.scanners.mcp_launch import origin as launch_origin
+from nexus_symbiote.scanners.rag import RAGScanner
+from nexus_symbiote.scanners.source_binding import origin as binding_origin
+from nexus_symbiote.utils.secrets import redact_url
+
+AWS = "AKIAIOSFODNN7EXAMPLE"
+HELPERS: dict[str, Callable[[str], str | None]] = {
+    "redact_url": redact_url,
+    "sanitized_origin": sanitized_origin,
+    "source_binding.origin": binding_origin,
+    "mcp_launch.origin": launch_origin,
+}
+WITHHELD = {"[redacted-url]", "[redacted]", None}
+
+TOKEN_SCHEMES = [
+    f"{AWS}://datasets.example.com/train",
+    "glpat-AbCdEfGhIjKlMnOpQrSt://h.example.com",
+    "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz012345://h.example.com",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl://h.example.com",
+    f"s3+{AWS}://bucket.example.com/x",
+    f"x{AWS}://bucket.example.com/x",
+    "Zq3Lm9Vx2Rt7Ky4W://h.example.com",
+    "f3a9c27e1b8d4f6a0c5e9b2d7f1a3c8e4b6d0f2a://h.example.com",
+    "abcdefghijklmnopqrstuvwxyzabcdefgh://h.example.com",
+    "AK\tIAIOSFODNN7EXAMPLE://h.example.com",
+    "sk-abcdefghij-klmnopqrst://h.example.com",
+    "xsk-proj-abcdefghijklmnopqrstuv://h.example.com",
+]
+TOKEN_HOSTS = [
+    f"https://x{AWS}.example.com/x",
+    "https://AKIA%49OSFODNN7EXAMPLE.example.com/x",
+    f"https://[fe80::1%25{AWS}]/x",
+    "https://" + "".join(chr(ord(c) + 0xFEE0) for c in AWS) + ".example.com/x",
+]
+KEPT = {
+    "s3://bucket/key.parquet": "s3://bucket",
+    "hf://datasets/org/name": "hf://datasets",
+    "postgresql+psycopg2://db.example.com:5432/app": "postgresql+psycopg2://db.example.com:5432",
+    "mongodb+srv://cluster0.example.net/db": "mongodb+srv://cluster0.example.net",
+    "HTTPS://Example.COM/x": "https://example.com",
+    "https://xn--bcher-kva.example/x": "https://xn--bcher-kva.example",
+    "https://d1234abcd5678ef.cloudfront.net/x": "https://d1234abcd5678ef.cloudfront.net",
+    "https://whisk-service-prod-v2-01-cluster.example.com/x": (
+        "https://whisk-service-prod-v2-01-cluster.example.com"
+    ),
+    "chromeextensionprotocol://h.example.com/x": "chromeextensionprotocol://h.example.com",
+    "s3+1234567890123456://h.example.com/x": "s3+1234567890123456://h.example.com",
+    "https://[::1]:8443/x": "https://[::1]:8443",
+    "ht\ttps://Example.com/x": "https://example.com",
+}
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+@pytest.mark.parametrize("url", TOKEN_SCHEMES + TOKEN_HOSTS)
+def test_a_token_in_the_scheme_or_host_withholds_the_origin(helper: str, url: str) -> None:
+    assert HELPERS[helper](url) in WITHHELD
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+@pytest.mark.parametrize(("url", "shown"), KEPT.items())
+def test_a_scheme_word_and_a_plain_host_keep_the_origin(helper: str, url: str, shown: str) -> None:
+    assert HELPERS[helper](url) == shown
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+def test_the_scheme_is_read_where_urlsplit_reads_it(helper: str) -> None:
+    url = " \x01https://Example.com/x"
+    # Python 3.11.4 and later strip leading C0 controls and spaces before the scheme.
+    expected = "https://example.com" if urlsplit(url).scheme else HELPERS[helper](url)
+    assert HELPERS[helper](url) == expected
+
+
+@pytest.mark.parametrize("helper", [redact_url, sanitized_origin])
+def test_an_internationalized_host_keeps_the_origin(helper: Callable[[str], str]) -> None:
+    assert helper("https://München.example/x") == "https://münchen.example"
+
+
+def test_a_schemeless_authority_with_a_hidden_token_is_withheld() -> None:
+    assert binding_origin(f"//x{AWS}.example.com:443") == "[redacted]"
+    assert binding_origin("//api.example.com:443") == "//api.example.com:443"
+
+
+def _write(root: Path, name: str, text: str) -> None:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_scan_exports_no_token_typed_as_a_scheme(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    _write(project, "data/datasets.yaml", f"datasets:\n  - id: {AWS}://datasets.example.com/a\n")
+    servers = {"s": {"type": "http", "url": f"{AWS}://mcp.example.com/mcp"}}
+    _write(project, ".mcp.json", json.dumps({"mcpServers": servers}))
+    out = tmp_path / "out.json"
+    CliRunner().invoke(main, ["scan", "--report-only", str(project), "-o", str(out)])
+    text = out.read_text(encoding="utf-8")
+    assert "datasets.example.com" not in text
+    assert AWS.lower() not in text.lower()
+
+
+def _rag_names(root: Path) -> str:
+    result = RAGScanner().scan(root)
+    return json.dumps([component.model_dump(mode="json") for component in result.components])
+
+
+@pytest.mark.parametrize(
+    "locator",
+    [
+        f"data/x{AWS}/a.csv",
+        "data/1ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789.parquet",
+        "https://Zq3Lm9Vx2Rt7Ky4Wp8Hs6Nd1Gf5Jc0Bb.example.com/x",
+    ],
+)
+def test_a_rag_locator_with_a_hidden_token_is_withheld(tmp_path: Path, locator: str) -> None:
+    sources = [{"name": "docs", "store_type": "chroma", "source_uris": [locator]}]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    text = _rag_names(tmp_path)
+    assert locator.split("//")[-1][5:25] not in text
+    assert '"source_uris": ["[redacted' in text
+
+
+def test_a_dataset_id_or_dvc_output_with_a_glued_token_is_withheld(tmp_path: Path) -> None:
+    _write(tmp_path, "data/datasets.yaml", f"datasets:\n  - id: org/x{AWS}\n")
+    _write(tmp_path, "data/table.dvc", f"outs:\n  - path: x{AWS}/events.csv\n")
+    text = _rag_names(tmp_path)
+    assert AWS not in text
+    assert text.count('"name": "[redacted]"') == 2
+
+
+def test_a_rag_source_name_with_a_glued_token_is_withheld_by_index(tmp_path: Path) -> None:
+    shape = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+    sources = [{"name": f"x{shape}"}, {"name": f"docs {shape}"}, {"name": "docs_v2"}]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    components = RAGScanner().scan(tmp_path).components
+    by_ref = {component.bom_ref: component.name for component in components}
+    assert by_ref["rag:rag_config.json#0"] == "[redacted]"
+    assert shape not in json.dumps(by_ref)
+    assert "docs_v2" in by_ref.values()
+    assert any(name.startswith("docs ") for name in by_ref.values())
+
+
+@pytest.mark.parametrize("url", [f"{AWS}://api.example.com/v1", f"https://x{AWS}.example.com/v1"])
+def test_cyclonedx_drops_a_service_endpoint_whose_origin_hides_a_token(url: str) -> None:
+    assert CycloneDXGenerator._service_endpoint(url) is None
+    assert CycloneDXGenerator._service_endpoint("https://api.example.com/v1") == (
+        "https://api.example.com/v1"
+    )

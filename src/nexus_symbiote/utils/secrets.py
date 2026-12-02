@@ -11,7 +11,7 @@ import string
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any, cast
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 from nexus_symbiote.utils._legacy_redaction import (
     hidden_spans,
@@ -257,6 +257,42 @@ _NETWORK_USERINFO = re.compile(r"(?<![\w./-])//[^/\s@?#]*@")
 _PLAIN_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s@?#]+")
 # The authority a URL's shown origin is taken from, as urlsplit delimits it.
 _NETLOC = re.compile(r"[^/?#]*")
+# A scheme names a protocol (RFC 3986, section 3.1): a short word, never a credential.
+_SCHEME_WORD = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}")
+# What urlsplit removes before it reads a scheme: leading C0 controls and spaces, and
+# every tab and newline.
+_URL_LEADING = "".join(map(chr, range(0x21)))
+_URL_TABS = str.maketrans("", "", "\t\r\n")
+
+
+def glued_token(text: str) -> bool:
+    """Whether ``text`` holds a distinct credential format, even glued to a word before it."""
+    return bool(
+        TOKEN_SHAPE.search(text) or _EMBEDDED_TOKEN.search(text) or _EMBEDDED_SK.search(text)
+    )
+
+
+def origin_hides_secret(value: str, parts: SplitResult) -> bool:
+    """Whether the scheme or host that an origin of ``value`` shows may hold a credential.
+
+    urlsplit lowercases the scheme, which would hide a token's shape (an AWS key ID is
+    upper case), so the scheme is read as typed: a short scheme word with no token shape
+    and no run that ``_secret_path`` reads as a credential (16 letters and digits mixed,
+    or 20 letters in mixed case). The host must have no percent-escape or IPv6 zone ID, and
+    hold no token shape, even one glued to a word before it, in its NFKC form, which also
+    reads a token spelled in fullwidth letters.
+    """
+    if parts.scheme:
+        typed = value.lstrip(_URL_LEADING).translate(_URL_TABS)[: len(parts.scheme)]
+        if (
+            typed.lower() != parts.scheme
+            or not _SCHEME_WORD.fullmatch(typed)
+            or glued_token(typed)
+            or _secret_path(typed)
+        ):
+            return True
+    host = parts.netloc.rpartition("@")[2]
+    return "%" in host or glued_token(unicodedata.normalize("NFKC", host))
 
 
 def redact_url(value: str) -> str:
@@ -267,13 +303,12 @@ def redact_url(value: str) -> str:
     """
     try:
         parts = urlsplit(value)
-        raw_host = parts.netloc.rpartition("@")[2]
         # WHATWG parsers, as browsers use, end the host at a backslash; urlsplit does not.
         if (
             not parts.scheme
             or not parts.hostname
             or "\\" in parts.netloc
-            or TOKEN_SHAPE.search(raw_host)
+            or origin_hides_secret(value, parts)
         ):
             return "[redacted-url]"
         host = parts.hostname
