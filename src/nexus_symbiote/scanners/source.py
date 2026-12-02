@@ -158,7 +158,7 @@ class SourceScanner(Scanner):
                     )
                     continue
                 sdk = _names_sdk(text)
-                if not sdk and "import" not in text:
+                if not sdk and "import" not in text and "__set_name__" not in text:
                     continue
                 fits = len(raw) <= syntax
                 candidates.append((location, text, sdk, fits))
@@ -173,7 +173,7 @@ class SourceScanner(Scanner):
                 else PurePosixPath(location).stem
             )
             for location, text, sdk, fits in candidates
-            if sdk and fits and "class" in text
+            if (sdk or "__set_name__" in text) and "class" in text
         }
         stems = set(providers.values())
         imported_by: dict[str, str] = {}
@@ -189,9 +189,23 @@ class SourceScanner(Scanner):
                     for parent in PurePosixPath(location).parents:
                         if parent.name in stems and location != str(parent / "__init__.py"):
                             imported_by[parent.name] = ""
-            for location, text, _, _ in candidates:
-                stem = providers.get(location)
-                if stem is not None and imported_by.get(stem, location) != location:
+            imported = [
+                (location, text, sdk, fits)
+                for location, text, sdk, fits in candidates
+                if (stem := providers.get(location)) is not None
+                and imported_by.get(stem, location) != location
+            ]
+            if any(sdk for _, _, sdk, _ in candidates):
+                for location, text, _, fits in imported:
+                    if "__set_name__" in text:
+                        if fits:
+                            python.index_descriptors(location, text)
+                        else:
+                            result.surfaces_excluded.append(
+                                f"{location}: possible descriptor hook exceeds the syntax-bytes limit; not read"
+                            )
+            for location, text, sdk, fits in imported:
+                if sdk and fits:
                     python.index_classes(location, text)
 
         for location, text, sdk, fits in candidates:

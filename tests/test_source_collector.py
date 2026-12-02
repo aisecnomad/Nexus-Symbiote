@@ -6625,6 +6625,90 @@ def test_a_loader_method_of_a_class_made_by_type_is_read_as_the_loader(tmp_path:
     assert len(gaps) == 1 and THROUGH in gaps[0]
 
 
+@pytest.mark.parametrize("also_imports_sdk", [False, True])
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "class Loader(SentenceTransformer): pass",
+        "class Meta(type): pass\nclass Loader(SentenceTransformer, metaclass=Meta): pass",
+        "class Loader(SentenceTransformer): pass\nLoader.__init__ = adjust",
+    ],
+)
+def test_a_star_imported_loader_is_never_a_clean_keyword_record(
+    tmp_path: Path, also_imports_sdk: bool, definition: str
+):
+    result = scan(
+        tmp_path,
+        {
+            "loaders.py": "from sentence_transformers import SentenceTransformer\n" + definition,
+            "client.py": ("import openai\n" if also_imports_sdk else "") + "from loaders import *\n"
+            "Loader(model_name_or_path='org/model')\n",
+        },
+    )
+    assert not models(result)
+    assert any(gap.startswith("client.py:") and GIVEN in gap for gap in result.surfaces_excluded)
+
+
+@pytest.mark.parametrize(
+    ("exports", "callee", "expect_gap"),
+    [
+        ("__all__ = []", "Loader", False),
+        ("", "_Loader", False),
+        ("__all__ = ['_Loader']", "_Loader", True),
+    ],
+)
+def test_a_star_import_consults_the_defining_modules_exported_names(
+    tmp_path: Path, exports: str, callee: str, expect_gap: bool
+):
+    result = scan(
+        tmp_path,
+        {
+            "loaders.py": f"from sentence_transformers import SentenceTransformer\nclass {callee}(SentenceTransformer): pass\n{exports}\n",
+            "client.py": f"from loaders import *\n{callee}('org/model')\n",
+        },
+    )
+    assert not models(result)
+    assert bool(result.surfaces_excluded) is expect_gap
+
+
+def test_a_local_parameter_shadows_a_star_imported_class(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "loaders.py": "from transformers import AutoModel\nclass Loader(AutoModel): pass\n",
+            "client.py": "from loaders import *\ndef display(Loader): return Loader('label')\n",
+        },
+    )
+    assert not models(result)
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "imported", ["from descriptors import Field as F", "import descriptors as fields"]
+)
+@pytest.mark.parametrize("hook", [True, False])
+def test_a_descriptor_class_imported_into_a_loader_body_can_rewrite_its_owner(
+    tmp_path: Path, imported: str, hook: bool
+):
+    receiver = "F" if imported.startswith("from ") else "fields.Field"
+    result = scan(
+        tmp_path,
+        {
+            "descriptors.py": "class Field:\n    "
+            + ("def __set_name__(self, owner, name): pass" if hook else "pass"),
+            "model.py": "from sentence_transformers import SentenceTransformer\n"
+            + imported
+            + f"\nclass Loader(SentenceTransformer):\n    field = {receiver}()\nLoader('org/model')\n",
+        },
+    )
+    if hook:
+        assert not models(result)
+        assert any(GIVEN in gap for gap in result.surfaces_excluded)
+    else:
+        assert set(models(result)) == {"org/model"}
+        assert all(GIVEN not in gap for gap in result.surfaces_excluded)
+
+
 def test_issue_496_cross_module_subclass_and_cross_module_patching(tmp_path: Path):
     # Row 2: class defined in base.py and imported/called in app.py.
     res = scan(
