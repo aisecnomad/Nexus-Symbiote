@@ -140,8 +140,43 @@ provider does not serve local weights (`ollama`) is `hosted`, which `trace-diff`
 `unobserved` when no trace names it; `trace-diff` reads a provider's other spellings,
 such as LiteLLM's `bedrock`, as OpenTelemetry's.
 Any `trust_remote_code` but a false literal, given to a call or in a dict of its options,
-such as `model_kwargs`, records that the model may run its own code. Without it, the model
-collector reads a `./` or `../` path, a weight file and a weight loader's directory of
+such as `model_kwargs`, records that the model may run its own code. The flag is read by
+position too, where the SDK's signature gives it one, at each place a release has had it:
+`SentenceTransformer` 7th (sentence-transformers 2.7) or 8th (3 to 5), `CrossEncoder` 7th or,
+in 3.1 to 3.4, 9th, `vllm.LLM` 4th (0.4.0) or 5th, and transformers' `pipeline` 14th (up to
+4.45) or 15th (from 4.46); later releases of the first three take it by keyword only. A call
+does not say which release it is for, so a false literal or an empty container at one of those
+positions is no flag, `True` and any value that is no literal are read as the flag, and any
+other literal (a text, a number or a container that is not empty, which the flag may be in one
+release and another parameter is in another) is a coverage gap: a model is loaded with options
+the collector cannot read. A dict given by position where a release has the options (`model_kwargs`, `tokenizer_kwargs`
+and `config_kwargs` at the 14th to 16th place of a `SentenceTransformer`, the like of a
+`CrossEncoder` at the 5th to 7th and the 11th to 13th, `model_kwargs` at the 15th or 16th of a
+`pipeline`) is read as the keyword is, and one the reader cannot read (a name, a call) is the same
+coverage gap. A pipeline's model is its second positional argument.
+A project class that extends a weights loader, four classes deep at most, is read as that
+loader when no class on the way has a metaclass, a decorator, an `__init__` or `__new__` of its
+own (in a nested `if`, `try` or loop of its body too, and in what a method, a lambda or a nested
+class has the body evaluate: a default, a decorator, an annotation, a base) or, for a call of
+`Mine.from_pretrained`, a `from_pretrained` of its own, and each base is a class of the file
+(not a name the file also imports, and not in a file with a star import), an SDK class,
+`object` or one of `typing`, `typing_extensions` or `abc`; one that does, or has a base the
+reader cannot see into (another module's class, a name the file also imports, a call's result,
+a starred base), is not read as the loader, nor is an alias of a project class, a class of
+another module or one made with `type()`. The call is recorded as the bases give it, and a coverage gap says that the class is read through
+its bases in its file only: another module of the project, or the data of a program, may change
+it, which the collector does not follow. No class of a file is read that way when the file may
+change a class in a way the reader does not follow: it defines `__init_subclass__`,
+`__set_name__`, `__class_getitem__`, `__mro_entries__` or `__prepare__`; it stores `__init__`,
+`__new__`, `__bases__`, `__class__`, a hook or a loader's name (`from_pretrained`) on anything but
+`self`, or reaches one through another attribute (`M.__init__.__defaults__`); it mentions
+`setattr`, `delattr`, `globals`, `locals`, `vars`, `eval`, `exec`, `compile`, `__import__`,
+`__build_class__`, `builtins` or `importlib`, or the `__setattr__`, `__delattr__`, `__setitem__`
+or `__dict__` of anything but `self`; or it imports `builtins`, `importlib` or itself. A class
+is not read either when the file stores an attribute of its name, or of its base's, on anything
+but `self` (`module.Mine = x`). A call of a class that is not read is what it was before the
+reading: a model given to it by keyword is a gap, one given by position is not read. Without it,
+the model collector reads a `./` or `../` path, a weight file and a weight loader's directory of
 recorded weights.
 
 What the reader knows is there and cannot read is a coverage gap:
@@ -152,6 +187,11 @@ What the reader knows is there and cannot read is a coverage gap:
   holds more syntax nodes than `python-nodes`;
 - a file that imports an SDK by a name a module of the project also has;
 - a model argument bound in another module of the project;
+- an SDK class or module given to `getattr` or `setattr` by the name of a loader, a model
+  call or a class, or by a name that is no constant; an attribute that loads a model
+  (`from_pretrained`, a model call, `__new__`) assigned to a weights loader
+  (`AutoModel.from_pretrained = ...`); and a weights loader bound with `functools.partial`,
+  whose later call may set `trust_remote_code`;
 - what a model argument can hold besides the text read, unless it is an object an SDK
   makes rather than text or a path one returns: a parameter, whatever its default; an
   attribute, an item or a call other than those above; text joined to something unread,

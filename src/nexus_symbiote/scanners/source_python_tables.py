@@ -119,7 +119,31 @@ POSITIONAL_MODELS: dict[tuple[str, str], int] = {
     ("replicate", "run"): 0, ("diffusers", "from_pretrained"): 0, ("vllm", "LLM"): 0,
     ("smolagents", "LiteLLMModel"): 0,
     ("peft", "PeftModel.from_pretrained"): 1, ("peft", "from_pretrained"): 0,
+    ("transformers", "pipeline"): 1,
 }  # fmt: skip
+# Calls whose ``trust_remote_code`` may be given by position, to each index the SDK's signature has
+# had it at: sentence-transformers 2.7 puts it 7th for SentenceTransformer, 3 to 5 8th, and
+# CrossEncoder 7th, except 3.1 to 3.4 where it is 9th; vllm 0.4.0 puts it 4th for LLM, later ones 5th;
+# transformers puts it 14th for pipeline up to 4.45 and 15th from 4.46 (read from each release's
+# signature). Newer releases of the others take it by keyword only.
+POSITIONAL_FLAGS: dict[tuple[str, str], tuple[int, ...]] = {
+    ("sentence_transformers", "CrossEncoder"): (6, 8),
+    ("sentence_transformers", "SentenceTransformer"): (6, 7),
+    ("transformers", "pipeline"): (13, 14),
+    ("vllm", "LLM"): (3, 4),
+}
+# Calls whose options may be given by position as a dict, which may hold ``trust_remote_code``,
+# to each index the SDK's signature has had one at (read from each release's signature):
+# sentence-transformers 3 to 5 put ``model_kwargs``, ``tokenizer_kwargs`` and ``config_kwargs``
+# at 13 to 15 for SentenceTransformer, CrossEncoder has ``tokenizer_args`` and ``automodel_args``
+# at 4 and 5 (2.7, 3.0), ``automodel_args``, ``tokenizer_args`` and ``config_args`` at 4 to 6
+# (3.1 to 3.4) and the three ``*_kwargs`` at 10 to 12 (4 and 5); transformers' ``pipeline`` has
+# ``model_kwargs`` at 14 (up to 4.45) and 15 (from 4.46).
+POSITIONAL_OPTIONS: dict[tuple[str, str], tuple[int, ...]] = {
+    ("sentence_transformers", "CrossEncoder"): (4, 5, 6, 10, 11, 12),
+    ("sentence_transformers", "SentenceTransformer"): (13, 14, 15),
+    ("transformers", "pipeline"): (14, 15),
+}
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.
 TEXT_CALLS = frozenset({
     *dir(str), "KnownModelName", "cached_file", "decode", "get", "get_from_dict_or_env",
