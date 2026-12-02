@@ -149,7 +149,11 @@ does not say which release it is for, so a false literal or an empty container a
 positions is no flag, `True` and any value that is no literal are read as the flag, and any
 other literal (a text, a number or a container that is not empty, which the flag may be in one
 release and another parameter is in another) is a coverage gap: a model is loaded with options
-the collector cannot read. A pipeline's model is its second positional argument.
+the collector cannot read. A dict given by position where a release has the options (`model_kwargs`, `tokenizer_kwargs`
+and `config_kwargs` at the 14th to 16th place of a `SentenceTransformer`, the like of a
+`CrossEncoder` at the 5th to 7th and the 11th to 13th, `model_kwargs` at the 15th or 16th of a
+`pipeline`) is read as the keyword is, and one the reader cannot read (a name, a call) is the same
+coverage gap. A pipeline's model is its second positional argument.
 A project class that extends a weights loader, four classes deep at most, is read as that
 loader when no class on the way has a metaclass, a decorator, an `__init__` or `__new__` of its
 own (in a nested `if`, `try` or loop of its body too, and in what a method, a lambda or a nested
@@ -162,11 +166,14 @@ a starred base), is not read as the loader, nor is an alias of a project class, 
 another module or one made with `type()`. No class of a file is read that way when the file may
 change a class in a way the reader does not follow: it defines `__init_subclass__`,
 `__set_name__`, `__class_getitem__`, `__mro_entries__` or `__prepare__`; it stores `__init__`,
-`__new__`, `__call__`, `__bases__`, `__class__` or a loader's name (`from_pretrained`) on
-anything but `self`, by assignment, a `for` or `with` target, `setattr`, `delattr` or
-`__setattr__`; it writes through `globals()`, `locals()`, `vars()` or a `__dict__`; or it calls
-`eval` or `exec`. A call of such a class is what it was before the reading: a model given to it
-by keyword is a gap, one given by position is not read. A construction that code in another
+`__new__`, `__bases__`, `__class__`, a hook or a loader's name (`from_pretrained`) on anything but
+`self`, or reaches one through another attribute (`M.__init__.__defaults__`); it mentions
+`setattr`, `delattr`, `globals`, `locals`, `vars`, `eval`, `exec`, `compile`, `__import__`,
+`__build_class__`, `builtins` or `importlib`, or the `__setattr__`, `__delattr__`, `__setitem__`
+or `__dict__` of anything but `self`; or it imports `builtins`, `importlib` or itself. A class
+is not read either when the file stores an attribute of its name, or of its base's, on anything
+but `self` (`module.Mine = x`). A call of such a class is what it was before the reading: a model
+given to it by keyword is a gap, one given by position is not read. A construction that code in another
 module of the project changes is not seen, and issue #496 tracks it. Without it, the model
 collector reads a `./` or `../` path, a weight file and a weight loader's directory of recorded
 weights.

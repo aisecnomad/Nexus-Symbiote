@@ -132,6 +132,18 @@ POSITIONAL_FLAGS: dict[tuple[str, str], tuple[int, ...]] = {
     ("transformers", "pipeline"): (13, 14),
     ("vllm", "LLM"): (3, 4),
 }
+# Calls whose options may be given by position as a dict, which may hold ``trust_remote_code``,
+# to each index the SDK's signature has had one at (read from each release's signature):
+# sentence-transformers 3 to 5 put ``model_kwargs``, ``tokenizer_kwargs`` and ``config_kwargs``
+# at 13 to 15 for SentenceTransformer, CrossEncoder has ``tokenizer_args`` and ``automodel_args``
+# at 4 and 5 (2.7, 3.0), ``automodel_args``, ``tokenizer_args`` and ``config_args`` at 4 to 6
+# (3.1 to 3.4) and the three ``*_kwargs`` at 10 to 12 (4 and 5); transformers' ``pipeline`` has
+# ``model_kwargs`` at 14 (up to 4.45) and 15 (from 4.46).
+POSITIONAL_OPTIONS: dict[tuple[str, str], tuple[int, ...]] = {
+    ("sentence_transformers", "CrossEncoder"): (4, 5, 6, 10, 11, 12),
+    ("sentence_transformers", "SentenceTransformer"): (13, 14, 15),
+    ("transformers", "pipeline"): (14, 15),
+}
 # What gives text or a path, not an SDK's object: SDK helpers, str's methods, model names.
 TEXT_CALLS = frozenset({
     *dir(str), "KnownModelName", "cached_file", "decode", "get", "get_from_dict_or_env",
