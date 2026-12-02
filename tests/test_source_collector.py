@@ -5942,6 +5942,9 @@ def test_a_base_that_changes_no_construction_leaves_the_class_read_as_the_loader
         "class Mine(SentenceTransformer):\n    xs = [__init__ for __init__ in range(1)]",
         "class Mine(SentenceTransformer):\n    ys = {__new__: 1 for __new__ in ()}",
         "class Mine(SentenceTransformer):\n    default = dict.fromkeys((__init__,))",
+        "class Mine(SentenceTransformer):\n    zs = {__init__ for __init__ in range(1)}",
+        "class Mine(SentenceTransformer):\n    ws = (__new__ for __new__ in range(1))",
+        "class Mine(SentenceTransformer):\n    pick = lambda: (__init__ := 1)",
     ],
 )
 def test_a_name_a_method_binds_is_no_constructor_of_the_class(tmp_path: Path, body: str):
