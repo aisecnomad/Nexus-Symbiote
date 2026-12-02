@@ -269,7 +269,7 @@ class CycloneDXGenerator(Generator):
 
     @staticmethod
     def _service_endpoint(url: str) -> str | None:
-        from nexus_symbiote.utils.secrets import holds_token_shape
+        from nexus_symbiote.utils.secrets import holds_token_shape, origin_hides_secret
 
         if not _is_iri_reference(url):
             return None
@@ -280,7 +280,7 @@ class CycloneDXGenerator(Generator):
         if not parts.scheme or not parts.netloc:
             return None if holds_token_shape(url, require_sk_boundary=True) else url
         hostport = parts.netloc.rpartition("@")[2]
-        if not hostport:
+        if not hostport or origin_hides_secret(url, parts):
             return None
         path = "" if holds_token_shape(parts.path, require_sk_boundary=True) else parts.path
         cleaned = urlunsplit((parts.scheme, hostport, path, "", ""))

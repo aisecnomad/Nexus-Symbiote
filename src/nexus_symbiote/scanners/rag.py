@@ -45,7 +45,7 @@ from nexus_symbiote.scanners.source_binding import (
     whatwg_form,
 )
 from nexus_symbiote.utils.confined import ConfinedCollection, fold_name
-from nexus_symbiote.utils.secrets import holds_token_shape, redact_text, redact_url
+from nexus_symbiote.utils.secrets import glued_token, holds_token_shape, redact_text, redact_url
 from nexus_symbiote.utils.terminal import neutralize
 
 RAG_CONFIG_PATTERNS = {
@@ -214,6 +214,7 @@ def _identifier(value: Any, field: str) -> str | None:
     if (
         "://" in text
         or _TOKEN_SHAPE.search(text)
+        or glued_token(text)
         or _has_bare_secret_segment(text)
         or not _IDENTIFIER.fullmatch(text)
         or redact_text(text) != text
@@ -237,8 +238,10 @@ def _exported_uri(raw: str) -> tuple[str, bool]:
     value = raw.strip()
     if _SCHEME.match(value) and "://" in value:
         try:
-            # WHATWG parsers end the host at a backslash; urlsplit does not.
-            odd = "\\" in urlsplit(value).netloc
+            # WHATWG parsers end the host at a backslash; urlsplit does not. A host
+            # with a long run that mixes cases and digits is withheld, as for datasets.
+            netloc = urlsplit(value).netloc
+            odd = "\\" in netloc or _has_bare_secret_segment(netloc.rpartition("@")[2])
         except ValueError:
             odd = True
         exported = "[redacted-url]" if odd else redact_url(value)
@@ -248,6 +251,7 @@ def _exported_uri(raw: str) -> tuple[str, bool]:
     if (
         _PLAIN_PATH.fullmatch(value)
         and not _TOKEN_SHAPE.search(value)
+        and not glued_token(value)
         and not _has_bare_secret_segment(value)
         and redact_text(value) == value
     ):
@@ -909,8 +913,11 @@ class RAGScanner(Scanner):
             raise _SourceError("invalid RAG source name")
         elif len(declared_name) > _MAX_NAME:
             raise _SourceError(f"RAG source name exceeds {_MAX_NAME} characters")
+        elif glued_token(name := redact_text(declared_name)):
+            # redact_text takes a token only where a word starts; one glued to a word
+            # before it withholds the whole name.
+            name, bom_ref = _REDACTED, f"rag:{relative}#{index}"
         else:
-            name = redact_text(declared_name)
             # "import-" and "env-" are reserved for this collector's own evidence
             # components; a declared name must not take their place, or the genuine
             # evidence component would be dropped as a conflicting duplicate.
