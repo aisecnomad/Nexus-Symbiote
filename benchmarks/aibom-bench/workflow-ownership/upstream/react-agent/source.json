@@ -1,0 +1,14 @@
+{
+  "repository": "langchain-ai/react-agent",
+  "revision": "1aed783f714f37ede61c78101438775e2203a191",
+  "sha256": {
+    "langgraph.json": "5430a722c0d9eb9bf676306ba1305d5b7d7996d68d89384772ec1850f30bc911",
+    "src/react_agent/__init__.py": "06a101ecbc06b81513e5f739a27300ad8f8201b8259fc6edb07cb94d8856867e",
+    "src/react_agent/context.py": "607a8be5ce546df62079604669f7d21682ee63d9d1b48c3a6e21c61f8fb8bc22",
+    "src/react_agent/graph.py": "170b09af8180ed64d6a935ac945e4e617d0c12a4f2d64b33c27f5c2765ebc00b",
+    "src/react_agent/prompts.py": "754639c739d45b0453a80bc434b05b86136ae063b66e89db8bb4a43656bef6ac",
+    "src/react_agent/state.py": "8adc19409de9f6fed39627583dbfbfd68873068b5b0909c6ab9ad2f8429a3219",
+    "src/react_agent/tools.py": "f3466d95c2548a9a3a0b1e0233a79a7d14b87da72e8691ee90570bb9f1000192",
+    "src/react_agent/utils.py": "7e684556c4a744ce4879c4efb3dfd84fdf6c58bdc29490ff290bdfeb1ce04b11"
+  }
+}

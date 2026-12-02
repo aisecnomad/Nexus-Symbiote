@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from click.testing import CliRunner
 
 from nexus_symbiote.cli import main
 from nexus_symbiote.core.models import DiscoveryVerification
+from nexus_symbiote.discovery_policy import DiscoveryExpectations
 from nexus_symbiote.scanners.shadowscan import (
     ShadowScanImporter,
     verify_discovery_report,
@@ -624,3 +626,123 @@ def test_scan_gate_output_says_report_only_does_not_cover_discovery(tmp_path, mo
     assert relaxed.exit_code == 0, relaxed.output
     assert "discovery verification:" not in relaxed.output
     assert "report-only does not cover" not in relaxed.output
+
+
+REPO = "acme/widgets"
+COMMIT = "abcd" * 10
+NOW = datetime(2026, 5, 1, 10, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "reason"),
+    [
+        ("2026-05-01T09:59:00Z", None),
+        ("2026-05-01T11:59:00+02:00", None),
+        ("2026-05-01T09:58:59.999999Z", "exceeds"),
+        ("2026-05-01T10:00:00.000001Z", "future"),
+        ("2026-05-01T11:00:00.000000001+01:00", "future"),
+        ("2026-05-01T09:59:00.000000001Z", None),
+        ("2026-05-01T09:58:59.999999999Z", "exceeds"),
+        ("2026-05-32T09:59:00Z", "no valid"),
+        ("2026-05-01T10:59:00+00:60", "no valid"),
+        ("unknown", "no valid"),
+    ],
+)
+def test_report_age_uses_the_verifier_clock(timestamp, reason):
+    policy = DiscoveryExpectations(max_report_age_seconds=60)
+    problem = policy.problem(DiscoveryVerification(report_time=timestamp), now=NOW)
+    assert (problem is None) if reason is None else (problem and reason in problem)
+
+
+@pytest.mark.parametrize("report_format", ["native", "cyclonedx"])
+def test_bound_signed_import_and_verify(tmp_path, monkeypatch, report_format):
+    _verifier(monkeypatch)
+    report = tmp_path / "discovery.json"
+    observed = (datetime.now(UTC) - timedelta(seconds=30)).isoformat()
+    if report_format == "native":
+        data = dict(MINIMAL, repository=REPO, commit=COMMIT, finished_at=observed)
+    else:
+        data = json.loads(CYCLONEDX.read_text())
+        data["metadata"]["properties"].extend(
+            [
+                {"name": "shadowscan:repository", "value": REPO},
+                {"name": "shadowscan:commit", "value": COMMIT},
+            ]
+        )
+        data["metadata"]["timestamp"] = observed
+    report.write_text(json.dumps(data))
+    bundle = tmp_path / "report.sigstore"
+    bundle.write_text("{}")
+    bom = tmp_path / "bom.json"
+    signed = [
+        "--bundle",
+        str(bundle),
+        "--signer-identity",
+        IDENTITY,
+        "--issuer",
+        ISSUER,
+    ]
+    bound = [
+        "--expected-repository",
+        REPO,
+        "--expected-commit",
+        COMMIT.upper(),
+        "--max-report-age-seconds",
+        "3600",
+    ]
+    runner = CliRunner()
+    for cmd in (
+        ["import-shadowscan", str(report), "-o", str(bom), "--report-only"],
+        ["verify-discovery", str(bom), str(report)],
+    ):
+        result = runner.invoke(main, cmd + signed + bound)
+        assert result.exit_code == 0, result.output
+        for option, value, message in [
+            ("--expected-repository", "elsewhere", "expected_repository"),
+            ("--expected-commit", "0" * 40, "expected_commit"),
+            ("--max-report-age-seconds", "1", "max_report_age_seconds"),
+        ]:
+            result = runner.invoke(main, cmd + signed + [option, value])
+            assert result.exit_code == 1 and message in result.output, result.output
+        unsigned = runner.invoke(main, cmd + bound)
+        assert unsigned.exit_code == 2 and "require --bundle" in unsigned.output
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "alternate", "success"),
+    [
+        ("repository", REPO, REPO, True),
+        ("repository", REPO, "OTHER/widgets", False),
+        ("repository", REPO, None, False),
+        ("commit", COMMIT, COMMIT.upper(), True),
+        ("commit", COMMIT, "1" * 40, False),
+        ("commit", COMMIT, None, False),
+    ],
+)
+def test_signed_cdx_discovery_requires_consistent_bound_field(
+    tmp_path, monkeypatch, field, value, alternate, success
+):
+    _verifier(monkeypatch)
+    data = json.loads(CYCLONEDX.read_bytes())
+    data[field] = alternate
+    data["metadata"]["properties"].append({"name": "shadowscan:" + field, "value": value})
+    report, bundle, bom = (tmp_path / name for name in ("report.json", "bundle.json", "bom.json"))
+    report.write_text(json.dumps(data))
+    bundle.write_text("{}")
+    signer = ["--bundle", str(bundle), "--signer-identity", IDENTITY, "--issuer", ISSUER]
+    expected = [f"--expected-{field}", value]
+    runner = CliRunner()
+    for cmd in (
+        ["import-shadowscan", str(report), "-o", str(bom), "--report-only"],
+        ["verify-discovery", str(bom), str(report)],
+    ):
+        unbound = runner.invoke(main, cmd + signer)
+        assert unbound.exit_code == 0, unbound.output
+        assert _verification(bom)[field] == value
+        bound_cmd = list(cmd)
+        if cmd[0] == "import-shadowscan":
+            bound_cmd[bound_cmd.index("-o") + 1] = str(tmp_path / "bound.json")
+        bound = runner.invoke(main, bound_cmd + signer + expected)
+        assert bound.exit_code == (0 if success else 1), bound.output
+        if not success:
+            assert f"conflicting {field} declarations" in bound.output

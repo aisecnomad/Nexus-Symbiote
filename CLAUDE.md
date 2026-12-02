@@ -16,7 +16,7 @@ src/nexus_symbiote/
   runtime.py   — Signed, operation-bound authorization gateway (`canonical_arguments=True` by default)
   runtime_validation.py, runtime_cli.py — Isolated offline schema validation worker; `runtime` commands
   runtime_receipts.py — Appends and verifies hash-chained gateway receipts and their Merkle root
-  policy.py, operator_policy.py, policy_export.py, signature_policy.py — Caller-selected policy, signed operator policy, policy export, and operator signer policy
+  policy.py, operator_policy.py, policy_export.py, signature_policy.py, discovery_policy.py — Caller-selected policy, signed operator policy, policy export, operator signer policy and signed discovery report expectations
   settings_precedence.py               — IDE settings layer precedence and effective-policy resolution
   limits.py                            — Operator-controlled collection bounds (`--limit`, `NEXUS_SYMBIOTE_LIMITS`)
   graph.py, lineage.py, trifecta.py    — Repository association graph, blast radius, lineage, and toxic capability flows

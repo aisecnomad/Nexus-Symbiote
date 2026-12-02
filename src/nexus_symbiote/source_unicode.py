@@ -560,7 +560,7 @@ def apply_source_unicode_findings(
                 skipped_unsafe.add(path)
                 continue
             group = owners.setdefault(path, [])
-            if component not in group:
+            if not group or group[-1] is not component:
                 group.append(component)
     own_failures: list[str] = []
     own_exclusions: list[str] = [

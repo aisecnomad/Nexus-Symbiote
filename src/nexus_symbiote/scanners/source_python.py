@@ -529,6 +529,7 @@ class PythonReader:
         self._pending: set[int] = set()
         self._unread: set[tuple[int, int]] = set()
         self._given: set[tuple[int, int]] = set()
+        self._workflow_models: dict[ast.AST, set[str]] | None = None
         self._through: set[tuple[int, int]] = set()
         self._steps = 0
         self._cut = False
@@ -545,7 +546,33 @@ class PythonReader:
             return
         self._steps = self._allowance(module)
         if self._imports_sdk(module):
+            workflow = any(
+                name.partition(".")[0] == "langgraph" for name in (*module.modules, *module.members)
+            )
+            self._workflow_models = {} if workflow else None
             self._analyse(module)
+            if self._workflow_models is not None:
+                from nexus_symbiote.scanners.workflow import Binding, WorkflowReader
+
+                def binding(name: ast.Name) -> Binding | None:
+                    resolved = self._resolve(module, name.id, name)
+                    if resolved is None:
+                        return None
+                    imported = resolved[0][0] == id(module.tree) and name.id in module.imports
+                    return resolved[0], [value.node for value in resolved[1]], not imported
+
+                WorkflowReader(
+                    module.path,
+                    lambda n: (
+                        self.origin(module, n)
+                        if isinstance(n, ast.expr) and self._plain(module, n)
+                        else None
+                    ),
+                    binding,
+                    self._workflow_models,
+                    self._found.result,
+                ).read(module.tree, module.nodes, starred=module.starred)
+            self._workflow_models = None
         elif self._steps > 0 and any(
             self._shadowed(name, module) for name in (*module.modules, *module.members)
         ):
@@ -1775,6 +1802,8 @@ class PythonReader:
                     remote_code=remote,
                     environment=variables,
                 )
+                if ref is not None and self._workflow_models is not None:
+                    self._workflow_models.setdefault(expression, set()).add(ref)
                 if ref is None and (remote or not placeholder(text)):
                     self._unread.add(point)
                 if ref is None:

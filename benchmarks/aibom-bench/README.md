@@ -6,7 +6,8 @@ agent components, with the tool's own safety as a scored dimension.
 | File | Purpose |
 | --- | --- |
 | [SPEC.md](SPEC.md) | Dimensions, criteria, weights, evidence labels, hard gates |
-| [REPORT.md](REPORT.md) | Graded results for ten tools, with evidence |
+| [REPORT.md](REPORT.md) | Graded results for ten tools (`2026-11-18`, commit `a13b622`), with evidence |
+| [RERUN_2026-12-02.md](RERUN_2026-12-02.md) | Dated `--strict` dual-corpus re-run on `main` (`3a73328b`) with recomputed `grade.py` files under `results/rerun-3a73328b/` |
 | `build_corpus.py` | Materializes the deterministic ground-truth corpus |
 | `ground_truth.json` | Expected components, decoys, secrets, digests, pins, findings |
 | `corpus.manifest.json` | SHA-256 of every corpus file from the graded run |

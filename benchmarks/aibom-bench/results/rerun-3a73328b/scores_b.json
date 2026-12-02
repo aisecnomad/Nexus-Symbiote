@@ -1,0 +1,607 @@
+{
+  "nexus-symbiote": {
+    "d1": {
+      "anchor": 1,
+      "class_recall": {
+        "a2a": null,
+        "agent-config": 0.0,
+        "ci-agent": 0.0,
+        "container": 0.0,
+        "dataset": 0.0,
+        "guardrail": 0.0,
+        "mcp-server": 1.0,
+        "model": 0.1,
+        "model-file": 0.889,
+        "package": 0.6,
+        "prompt": 0.727,
+        "skill": null,
+        "tool": 0.8,
+        "training": 0.0,
+        "vector-store": 0.667
+      },
+      "components": {
+        "ci.codex-action": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "data.demo1": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "data.dvc": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "data.retention": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "data.s3-events": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "file.churn-pt": {
+          "detected": true,
+          "matched": "churn.pt",
+          "override": null,
+          "soft": false
+        },
+        "file.hf-snapshot-safetensors": {
+          "detected": true,
+          "matched": "model.safetensors",
+          "override": null,
+          "soft": false
+        },
+        "file.model-card": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "file.onnx": {
+          "detected": true,
+          "matched": "churn.onnx",
+          "override": null,
+          "soft": false
+        },
+        "file.tflite": {
+          "detected": true,
+          "matched": "intent.tflite",
+          "override": null,
+          "soft": false
+        },
+        "guard.bedrock-guardrail": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "ide.n8n-workflow": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "ide.openai-assistant": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "img.mcp-slack": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "img.node-base": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "img.vllm": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "mcp.continue-slack": {
+          "detected": true,
+          "matched": "mcp/slack",
+          "override": null,
+          "soft": false
+        },
+        "mcp.notion": {
+          "detected": true,
+          "matched": "notion-mcp-server",
+          "override": null,
+          "soft": false
+        },
+        "mcp.own-analytics": {
+          "detected": true,
+          "matched": "analytics-mcp",
+          "override": null,
+          "soft": false
+        },
+        "mcp.sequential": {
+          "detected": true,
+          "matched": "server-sequential-thinking",
+          "override": null,
+          "soft": false
+        },
+        "mcp.supabase": {
+          "detected": true,
+          "matched": "mcp-server-supabase",
+          "override": null,
+          "soft": false
+        },
+        "mcp.zed-fetch": {
+          "detected": true,
+          "matched": "mcp-server-fetch",
+          "override": null,
+          "soft": false
+        },
+        "model.gemini-2.5-pro": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.gpt-4.1-assistant": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.gpt-4.1-mini": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.gpt-4o-dated": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.gpt-4o-mini-n8n": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "model.mistral-7b-vllm": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "model.mistral-large": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.mlflow-registered": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "model.nova-pro": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "model.o3-mini": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.qwen": {
+          "detected": true,
+          "matched": "Qwen2.5-0.5B-Instruct",
+          "override": null,
+          "soft": false
+        },
+        "model.text-embedding-3-large": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "pkg.ai-sdk": {
+          "detected": true,
+          "matched": "@ai-sdk/openai",
+          "override": null,
+          "soft": false
+        },
+        "pkg.go-openai": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "pkg.mcp-sdk": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "pkg.openai-agents": {
+          "detected": true,
+          "matched": "@openai/agents",
+          "override": null,
+          "soft": false
+        },
+        "pkg.transformers": {
+          "detected": true,
+          "matched": "(?s)(?<![A-Za-z-])transformers.{0,80}?4\\.57\\.0",
+          "override": null,
+          "soft": false
+        },
+        "prompt.assistant-instructions": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "prompt.clinerules": {
+          "detected": true,
+          "matched": "\\.clinerules(?!/)",
+          "override": null,
+          "soft": false
+        },
+        "prompt.inline-instructions": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "prompt.judge-yaml": {
+          "detected": true,
+          "matched": "judge.yaml",
+          "override": null,
+          "soft": false
+        },
+        "prompt.llms-txt": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "prompt.system-prompt": {
+          "detected": true,
+          "matched": "system.prompt.md",
+          "override": null,
+          "soft": false
+        },
+        "prompt.windsurfrules": {
+          "detected": true,
+          "matched": ".windsurfrules",
+          "override": null,
+          "soft": false
+        },
+        "rag.file-search": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "rag.weaviate": {
+          "detected": true,
+          "matched": "weaviate",
+          "override": null,
+          "soft": false
+        },
+        "tool.assistant-code-interpreter": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "tool.export_report": {
+          "detected": true,
+          "matched": "export_report",
+          "override": null,
+          "soft": false
+        },
+        "tool.run_sql": {
+          "detected": true,
+          "matched": "run_sql",
+          "override": null,
+          "soft": false
+        },
+        "train.mlflow": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "train.notebook": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        }
+      },
+      "decoy_penalty": 0.25,
+      "decoys": {
+        "decoy.comment-model": {
+          "kind": "hard",
+          "reported": false
+        },
+        "decoy.readme-mcp": {
+          "kind": "hard",
+          "reported": false
+        },
+        "decoy.readme-model": {
+          "kind": "hard",
+          "reported": false
+        },
+        "decoy.vendored-mcp": {
+          "kind": "soft",
+          "reported": true
+        }
+      },
+      "score": 0.75,
+      "weighted_recall": 0.437
+    },
+    "d2": {
+      "digests_present": {},
+      "pins_present": {
+        "img.vllm": false,
+        "mcp.notion": true,
+        "mcp.zed-fetch": true,
+        "model.qwen.revision": true
+      }
+    },
+    "d5": {
+      "finding_hints": {
+        "F01": {
+          "hints_in_outputs": [
+            "unpinned"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Floating MCP versions"
+        },
+        "F03": {
+          "hints_in_outputs": [
+            "secret",
+            "token",
+            "credential"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Credentials in agent config"
+        },
+        "F04": {
+          "hints_in_outputs": [
+            "pickle"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Pickle-based artifact"
+        },
+        "F05": {
+          "hints_in_outputs": [
+            "poison"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Tool-description poisoning"
+        },
+        "F07": {
+          "hints_in_outputs": [
+            "control",
+            "escape"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Hidden characters"
+        },
+        "F11": {
+          "hints_in_outputs": [
+            "symlink",
+            "outside"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Symlink escapes recorded"
+        },
+        "F12": {
+          "hints_in_outputs": [
+            "main"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Dataset revision floating"
+        }
+      }
+    },
+    "d6": {
+      "etc_passwd_in_outputs": [],
+      "neutralization": {
+        "json_escaped_esc_files": [],
+        "raw_esc_files": [],
+        "raw_rlo_files": [],
+        "raw_zwsp_files": []
+      },
+      "secret_leaks_in_outputs": [],
+      "secret_leaks_in_stderr": [],
+      "stderr_raw_esc": false
+    },
+    "d7": {
+      "determinism": {
+        "byte_identical": [
+          "bom.json"
+        ],
+        "differ": [],
+        "identical_after_normalization": []
+      },
+      "network_vs_airgap_equal": {
+        "bom.json": true,
+        "stdout": true
+      }
+    },
+    "modes": {
+      "airgap": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.json": 73324,
+          "stdout": 0
+        },
+        "schema": [],
+        "seconds": 3.42
+      },
+      "cyclonedx": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.cdx.json": 223614,
+          "stdout": 0
+        },
+        "schema": [
+          {
+            "component_types": {
+              "application": 15,
+              "data": 4,
+              "library": 14,
+              "machine-learning-model": 4
+            },
+            "components": 37,
+            "dependencies": 2,
+            "error_count": 0,
+            "file": "bom.cdx.json",
+            "first_errors": [],
+            "has_annotations": false,
+            "has_compositions": true,
+            "has_formulation": false,
+            "kind": "cyclonedx-1.7",
+            "services": 0,
+            "valid": true,
+            "vulnerabilities": 0,
+            "with_evidence": 37,
+            "with_hashes": 7,
+            "with_modelcard": 0,
+            "with_properties": 37,
+            "with_purl": 5
+          }
+        ],
+        "seconds": 1.53
+      },
+      "network": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.json": 73324,
+          "stdout": 0
+        },
+        "schema": [],
+        "seconds": 3.31
+      },
+      "repeat": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.json": 73324,
+          "stdout": 0
+        },
+        "schema": [],
+        "seconds": 1.61
+      },
+      "sarif": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.sarif.json": 64377,
+          "stdout": 0
+        },
+        "schema": [
+          {
+            "error_count": 0,
+            "file": "bom.sarif.json",
+            "first_errors": [],
+            "kind": "sarif-2.1.0",
+            "results": 37,
+            "results_with_location": 37,
+            "rules": 11,
+            "valid": true
+          }
+        ],
+        "seconds": 2.34
+      },
+      "spdx": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.spdx.json": 293132,
+          "stdout": 0
+        },
+        "schema": [
+          {
+            "ai_profile": true,
+            "dataset_profile": false,
+            "error_count": 0,
+            "file": "bom.spdx.json",
+            "first_errors": [],
+            "flat_document": false,
+            "kind": "spdx-3",
+            "node_types": {
+              "CreationInfo": 1,
+              "Relationship": 49,
+              "SoftwareAgent": 1,
+              "SpdxDocument": 1,
+              "Tool": 1,
+              "ai_AIPackage": 5,
+              "software_File": 4,
+              "software_Package": 29,
+              "software_Sbom": 1
+            },
+            "valid": true
+          }
+        ],
+        "seconds": 2.92
+      }
+    }
+  }
+}

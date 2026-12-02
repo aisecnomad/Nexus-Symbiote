@@ -1,0 +1,215 @@
+{
+  "scope": "labelled tool names in four pinned MCP tool surfaces",
+  "manifest_sha256": "0e5412c559a886afb31d8d77367bf1c084b5bc9a7f9de690da382137f7381fde",
+  "harness_sha256": {
+    "run_upstream_inventory.py": "3dee873b32207d9c11352e2441da5adebd198d381abf05ede9babbd60728ba17",
+    "run_inventory.py": "63041fbce088cd0082e9fae2744725baa7baf2257a59402ca90975e3e06423d9"
+  },
+  "scanner_version": "0.2.0",
+  "scanner_materials_sha256": "76c4ffcd63bf52e62d10b970f25faf897fca3c1019919a2f5e1a439dc7bc0c00",
+  "python": "3.13.18",
+  "counts": {
+    "tp": 6,
+    "fp": 0,
+    "tn": 2,
+    "fn": 11,
+    "unknown_positive_labels": 2,
+    "unknown_negative_labels": 0
+  },
+  "label_bounds": {
+    "recall": {
+      "label_count": 19,
+      "observed_count": 17,
+      "unknown_count": 2,
+      "lower": 0.3157894736842105,
+      "upper": 0.42105263157894735
+    },
+    "specificity": {
+      "label_count": 2,
+      "observed_count": 2,
+      "unknown_count": 0,
+      "lower": 1.0,
+      "upper": 1.0
+    }
+  },
+  "unlabeled_predictions": 0,
+  "cases": [
+    {
+      "case": "mcp-time",
+      "revision": "2b97691152e14ce05c7148ee2e8e1647230b19ee",
+      "snapshot": {
+        "tree": "2d0fdef2b0caaa938a26847f9a4cb2e019f27029",
+        "files": 3,
+        "bytes": 8572,
+        "sha256": "e41b2aa972d5e21f0c58713299bf660e10928af9f6dbbe80239ee79c5bc46c9d"
+      },
+      "expected_not_found": [
+        "convert_time",
+        "get_current_time"
+      ],
+      "explicit_decoys_reported": [],
+      "counts": {
+        "tp": 0,
+        "fn": 0,
+        "fp": 0,
+        "tn": 0,
+        "unknown_positive_labels": 2,
+        "unknown_negative_labels": 0,
+        "unexpected_unlabeled": []
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 2,
+          "observed_count": 0,
+          "unknown_count": 2,
+          "lower": 0.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "coverage_gaps": [
+        "src/time/src/mcp_server_time/server.py: low-level MCP server tool list uncollected"
+      ],
+      "collection_failures": []
+    },
+    {
+      "case": "aws-documentation",
+      "revision": "d80b52d8a8892f312c9191c5f6f9fe43bd85cd78",
+      "snapshot": {
+        "tree": "4d57e8b4c04fe978f482ea41f9732499ea295877",
+        "files": 9,
+        "bytes": 105769,
+        "sha256": "7444d62cf3b046d1c5f3dc5e3d050e3782e05a730f2008aeec4469023e02b095"
+      },
+      "expected_not_found": [],
+      "explicit_decoys_reported": [],
+      "counts": {
+        "tp": 6,
+        "fn": 0,
+        "fp": 0,
+        "tn": 0,
+        "unknown_positive_labels": 0,
+        "unknown_negative_labels": 0,
+        "unexpected_unlabeled": []
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 6,
+          "observed_count": 6,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "coverage_gaps": [
+        "src/aws-documentation-mcp-server/awslabs/aws_documentation_mcp_server/server_aws.py: Python MCP server reachable through a request context",
+        "src/aws-documentation-mcp-server/awslabs/aws_documentation_mcp_server/server_aws_cn.py: Python MCP server reachable through a request context"
+      ],
+      "collection_failures": []
+    },
+    {
+      "case": "gcp-cloud-run",
+      "revision": "b3628fd8fda139ffafa961c3e2889c82af01891c",
+      "snapshot": {
+        "tree": "d60db777ae20d2fb29d13fe4520b2898153a8576",
+        "files": 27,
+        "bytes": 197500,
+        "sha256": "193f9f1a3d9e7fbc3866f985c0cdb296e370f2a77ec86712d904ff4c159fa0eb"
+      },
+      "expected_not_found": [
+        "create_project",
+        "deploy_container_image",
+        "deploy_file_contents",
+        "deploy_local_folder",
+        "get_service",
+        "get_service_log",
+        "list_projects",
+        "list_services"
+      ],
+      "explicit_decoys_reported": [],
+      "counts": {
+        "tp": 0,
+        "fn": 8,
+        "fp": 0,
+        "tn": 2,
+        "unknown_positive_labels": 0,
+        "unknown_negative_labels": 0,
+        "unexpected_unlabeled": []
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 8,
+          "observed_count": 8,
+          "unknown_count": 0,
+          "lower": 0.0,
+          "upper": 0.0
+        },
+        "specificity": {
+          "label_count": 2,
+          "observed_count": 2,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        }
+      },
+      "coverage_gaps": [],
+      "collection_failures": []
+    },
+    {
+      "case": "github-context",
+      "revision": "5a1a3866d4a681d771162d35680d6c7219eac3b0",
+      "snapshot": {
+        "tree": "3d912be142dc5dedc0b706b4f7192204f3b5a14e",
+        "files": 1,
+        "bytes": 10503,
+        "sha256": "823dde07d2a12ee65022849459c3608fcb044f1f37697598481b15e366933656"
+      },
+      "expected_not_found": [
+        "get_me",
+        "get_team_members",
+        "get_teams"
+      ],
+      "explicit_decoys_reported": [],
+      "counts": {
+        "tp": 0,
+        "fn": 3,
+        "fp": 0,
+        "tn": 0,
+        "unknown_positive_labels": 0,
+        "unknown_negative_labels": 0,
+        "unexpected_unlabeled": []
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 3,
+          "observed_count": 3,
+          "unknown_count": 0,
+          "lower": 0.0,
+          "upper": 0.0
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "coverage_gaps": [],
+      "collection_failures": []
+    }
+  ]
+}

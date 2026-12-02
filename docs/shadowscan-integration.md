@@ -608,14 +608,41 @@ declared assurance. Install the Sigstore extra for this mode.
 The check binds the report to its producer and to the exact report bytes, and
 the BOM records the verification outcome (`metadata.completeness.discovery_verification`):
 `verified` with the signer identity and issuer, or `unverified`, together with
-the report digest, the report's own run time, and the repository/commit the
-report carries — currently both `unknown`, because the report format carries
-neither. It does not bind the report to this repository or commit. Anyone who
-can write to the checkout can substitute an older report, or another
-repository's report, signed by the same identity, for example one from before a
-shadow agent appeared, and regenerate the BOM from it. Give each repository's
-discovery workflow its own signer identity, and bind the commit separately
-where you need that. Unsigned evidence warns loudly on `import-shadowscan`,
+the report digest and its reported repository, commit and observation time.
+A signature by itself accepts any report that identity signed. To require the
+current build, add these optional fields to the report's version 2
+`sigstore-message-signature` entry in the operator signature policy:
+
+```json
+{
+  "kind": "sigstore-message-signature",
+  "artifact_path": ".shadowscan/report.json",
+  "bundle_path": ".shadowscan/report.sigstore.json",
+  "expected_identity": "https://github.com/acme/scanner/.github/workflows/discovery.yml@refs/heads/main",
+  "expected_issuer": "https://token.actions.githubusercontent.com",
+  "expected_repository": "acme/service",
+  "expected_commit": "0123456789abcdef0123456789abcdef01234567",
+  "max_report_age_seconds": 3600
+}
+```
+
+Set the expected repository and full Git commit ID from trusted build metadata.
+The producer must include them in the report before signing it. Native reports
+use top-level `repository`, `commit` and `finished_at` (or `started_at`).
+CycloneDX reports can use `metadata.properties` entries named
+`shadowscan:repository` and `shadowscan:commit`, and `metadata.timestamp`.
+Older reports without a required field fail. Repository identifiers match exactly,
+including case and URL spelling. When a CycloneDX report supplies both a top-level
+and a `shadowscan:` property for a required repository or commit, the two values
+must agree. Git object IDs match as hexadecimal, and the
+maximum age applies to the producer's reported time using the verifier's UTC
+clock, including all nine supported fractional-second digits. A future observation fails. These checks authenticate the producer's
+assertion about the scan target. The verifier does not inspect the producer's
+checkout. On `import-shadowscan --bundle` and `verify-discovery --bundle`, use
+`--expected-repository`, `--expected-commit` and `--max-report-age-seconds`
+to enforce the same constraints directly. Unconfigured fields remain optional.
+
+Unsigned evidence warns loudly on `import-shadowscan`,
 `validate` and `risk`, and fails in CI (or with `--fail-on-unsigned-discovery`)
 unless the operator explicitly passes `--allow-unsigned-discovery`.
 

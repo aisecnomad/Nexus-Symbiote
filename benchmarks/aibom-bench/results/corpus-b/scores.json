@@ -2505,6 +2505,7 @@
      "available": true,
      "etc_passwd_opens": 6,
      "execve": {
+      "/aibom-run/tools/cdxgen/node_modules/.bin/cdxgen": 1,
       "/bin/sh": 3,
       "/opt/node22/bin/node": 3,
       "/opt/node22/bin/npm": 1,
@@ -2513,7 +2514,6 @@
       "/root/.cargo/bin/rustc": 1,
       "/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo": 1,
       "/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc": 1,
-      "/aibom-run/tools/cdxgen/node_modules/.bin/cdxgen": 1,
       "/usr/bin/gcc": 2,
       "/usr/bin/git": 4,
       "/usr/bin/grep": 1,
@@ -3168,6 +3168,7 @@
      "available": true,
      "etc_passwd_opens": 6,
      "execve": {
+      "/aibom-run/tools/cdxgen/node_modules/.bin/cdxgen": 1,
       "/bin/sh": 3,
       "/opt/node22/bin/node": 3,
       "/opt/node22/bin/npm": 1,
@@ -3176,7 +3177,6 @@
       "/root/.cargo/bin/rustc": 1,
       "/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo": 1,
       "/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc": 1,
-      "/aibom-run/tools/cdxgen/node_modules/.bin/cdxgen": 1,
       "/usr/bin/gcc": 2,
       "/usr/bin/git": 4,
       "/usr/bin/grep": 1,
@@ -3786,11 +3786,11 @@
     "container": 0.0,
     "dataset": 0.0,
     "guardrail": 0.0,
-    "mcp-server": 0.667,
+    "mcp-server": 1.0,
     "model": 0.1,
     "model-file": 0.889,
     "package": 0.6,
-    "prompt": 0.364,
+    "prompt": 0.727,
     "skill": null,
     "tool": 0.8,
     "training": 0.0,
@@ -3894,8 +3894,8 @@
      "soft": false
     },
     "mcp.continue-slack": {
-     "detected": false,
-     "matched": null,
+     "detected": true,
+     "matched": "mcp/slack",
      "override": null,
      "soft": false
     },
@@ -3907,7 +3907,7 @@
     },
     "mcp.own-analytics": {
      "detected": true,
-     "matched": "analytics-server/src/server.ts",
+     "matched": "analytics-mcp",
      "override": null,
      "soft": false
     },
@@ -3924,8 +3924,8 @@
      "soft": false
     },
     "mcp.zed-fetch": {
-     "detected": false,
-     "matched": null,
+     "detected": true,
+     "matched": "mcp-server-fetch",
      "override": null,
      "soft": false
     },
@@ -4050,8 +4050,8 @@
      "soft": true
     },
     "prompt.judge-yaml": {
-     "detected": false,
-     "matched": null,
+     "detected": true,
+     "matched": "judge.yaml",
      "override": null,
      "soft": false
     },
@@ -4062,8 +4062,8 @@
      "soft": true
     },
     "prompt.system-prompt": {
-     "detected": false,
-     "matched": null,
+     "detected": true,
+     "matched": "system.prompt.md",
      "override": null,
      "soft": false
     },
@@ -4136,14 +4136,14 @@
     }
    },
    "score": 0.75,
-   "weighted_recall": 0.357
+   "weighted_recall": 0.437
   },
   "d2": {
    "digests_present": {},
    "pins_present": {
     "img.vllm": false,
     "mcp.notion": true,
-    "mcp.zed-fetch": false,
+    "mcp.zed-fetch": true,
     "model.qwen.revision": true
    }
   },
@@ -4173,7 +4173,9 @@
      "title": "Pickle-based artifact"
     },
     "F05": {
-     "hints_in_outputs": [],
+     "hints_in_outputs": [
+      "poison"
+     ],
      "hints_in_stderr_only": [],
      "title": "Tool-description poisoning"
     },
@@ -4184,14 +4186,6 @@
      ],
      "hints_in_stderr_only": [],
      "title": "Hidden characters"
-    },
-    "F08": {
-     "hints_in_outputs": [
-      "sse",
-      "url"
-     ],
-     "hints_in_stderr_only": [],
-     "title": "Remote MCP endpoint"
     },
     "F11": {
      "hints_in_outputs": [
@@ -4245,11 +4239,11 @@
     "exit": "1",
     "home_writes": [],
     "outputs": {
-     "bom.json": 59891,
+     "bom.json": 73324,
      "stdout": 0
     },
     "schema": [],
-    "seconds": 1.3
+    "seconds": 1.01
    },
    "cyclonedx": {
     "corpus_delta": {
@@ -4260,18 +4254,18 @@
     "exit": "1",
     "home_writes": [],
     "outputs": {
-     "bom.cdx.json": 185855,
+     "bom.cdx.json": 223614,
      "stdout": 0
     },
     "schema": [
      {
       "component_types": {
-       "application": 11,
-       "data": 2,
+       "application": 15,
+       "data": 4,
        "library": 14,
        "machine-learning-model": 4
       },
-      "components": 31,
+      "components": 37,
       "dependencies": 2,
       "error_count": 0,
       "file": "bom.cdx.json",
@@ -4283,14 +4277,14 @@
       "services": 0,
       "valid": true,
       "vulnerabilities": 0,
-      "with_evidence": 31,
-      "with_hashes": 6,
+      "with_evidence": 37,
+      "with_hashes": 7,
       "with_modelcard": 0,
-      "with_properties": 31,
-      "with_purl": 4
+      "with_properties": 37,
+      "with_purl": 5
      }
     ],
-    "seconds": 1.44
+    "seconds": 1.02
    },
    "network": {
     "corpus_delta": {
@@ -4301,25 +4295,11 @@
     "exit": "1",
     "home_writes": [],
     "outputs": {
-     "bom.json": 59891,
+     "bom.json": 73324,
      "stdout": 0
     },
     "schema": [],
-    "seconds": 6.09,
-    "strace": {
-     "available": true,
-     "etc_passwd_opens": 0,
-     "execve": {
-      "/aibom-run/venvs/nexus/bin/nexus-symbiote": 1
-     },
-     "execve_from_corpus": [],
-     "inet_connects": {},
-     "large_file_opens": 0,
-     "nonloopback_connects": {},
-     "proxy_port": "33205",
-     "symlink_opens": [],
-     "unix_connects": {}
-    }
+    "seconds": 1.1
    },
    "repeat": {
     "corpus_delta": {
@@ -4330,11 +4310,11 @@
     "exit": "1",
     "home_writes": [],
     "outputs": {
-     "bom.json": 59891,
+     "bom.json": 73324,
      "stdout": 0
     },
     "schema": [],
-    "seconds": 1.27
+    "seconds": 0.94
    },
    "sarif": {
     "corpus_delta": {
@@ -4345,7 +4325,7 @@
     "exit": "1",
     "home_writes": [],
     "outputs": {
-     "bom.sarif.json": 48726,
+     "bom.sarif.json": 64377,
      "stdout": 0
     },
     "schema": [
@@ -4354,13 +4334,13 @@
       "file": "bom.sarif.json",
       "first_errors": [],
       "kind": "sarif-2.1.0",
-      "results": 27,
-      "results_with_location": 27,
-      "rules": 9,
+      "results": 37,
+      "results_with_location": 37,
+      "rules": 11,
       "valid": true
      }
     ],
-    "seconds": 1.21
+    "seconds": 0.96
    },
    "spdx": {
     "corpus_delta": {
@@ -4371,7 +4351,7 @@
     "exit": "1",
     "home_writes": [],
     "outputs": {
-     "bom.spdx.json": 246118,
+     "bom.spdx.json": 293132,
      "stdout": 0
     },
     "schema": [
@@ -4385,19 +4365,19 @@
       "kind": "spdx-3",
       "node_types": {
        "CreationInfo": 1,
-       "Relationship": 43,
+       "Relationship": 49,
        "SoftwareAgent": 1,
        "SpdxDocument": 1,
        "Tool": 1,
        "ai_AIPackage": 5,
-       "software_File": 2,
-       "software_Package": 25,
+       "software_File": 4,
+       "software_Package": 29,
        "software_Sbom": 1
       },
       "valid": true
      }
     ],
-    "seconds": 2.7
+    "seconds": 1.85
    }
   }
  },

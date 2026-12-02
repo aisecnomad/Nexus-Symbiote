@@ -556,10 +556,24 @@ def _socket_attempts() -> dict[str, object]:
 @pytest.mark.parametrize("operation", sorted(_socket_attempts()))
 def test_offline_guard_refuses_sockets_other_than_unix_domain(operation):
     attempt = _socket_attempts()[operation]
+    with (
+        modes.enforce(modes.Mode.OFFLINE),
+        pytest.raises(modes.OfflineViolation, match="other than Unix-domain"),
+    ):
+        attempt()
+
+
+def test_offline_guard_preserves_host_permissions_for_unix_socket_creation():
+    def create_unix_socket():
+        try:
+            socket.socket(socket.AF_UNIX).close()
+        except PermissionError as exc:
+            return exc.errno
+        return None
+
+    host_result = create_unix_socket()
     with modes.enforce(modes.Mode.OFFLINE):
-        with pytest.raises(modes.OfflineViolation, match="other than Unix-domain"):
-            attempt()
-        socket.socket(socket.AF_UNIX).close()
+        assert create_unix_socket() == host_result
 
 
 @pytest.mark.skipif(not hasattr(subprocess, "_fork_exec"), reason="no captured fork_exec")
@@ -604,9 +618,11 @@ def test_guard_tables_keep_every_documented_entry_point(table):
 
 @pytest.mark.parametrize("name", modes._SOCKET_METHODS)
 def test_every_socket_method_is_refused_even_on_unix_domain_sockets(name, tmp_path):
+    local, peer = socket.socketpair()
     with (
+        local,
+        peer,
         modes.enforce(modes.Mode.OFFLINE),
-        socket.socket(socket.AF_UNIX) as local,
         pytest.raises(modes.OfflineViolation, match=name),
     ):
         getattr(local, name)(str(tmp_path / "daemon.sock"))

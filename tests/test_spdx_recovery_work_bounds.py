@@ -73,9 +73,13 @@ def test_current_and_legacy_exports_still_pass_the_official_schema_check(monkeyp
     checked: list[str | None] = []
     schema_errors = spdx.spdx_errors
 
-    def record_schema(document, *, legacy_license=None):
+    def record_schema(document, *, legacy_license=None, legacy_dataset_profile=False):
         checked.append(legacy_license)
-        return schema_errors(document, legacy_license=legacy_license)
+        return schema_errors(
+            document,
+            legacy_license=legacy_license,
+            legacy_dataset_profile=legacy_dataset_profile,
+        )
 
     monkeypatch.setattr(spdx, "spdx_errors", record_schema)
     for document in documents:

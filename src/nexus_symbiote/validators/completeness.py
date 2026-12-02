@@ -393,6 +393,9 @@ class CompletenessValidator:
         status: dict[str, str] = {}
         prior_walk_failures: set[str] = set()
         report_digest: str | None = None
+        from nexus_symbiote.scanners.workflow import join_workflow_edges
+
+        workflow_edges: list[DependencyEdge] = []
         collected_edges: list[DependencyEdge] = []
         for scanner_type in ALL_SCANNERS:
             scanner: Scanner
@@ -441,6 +444,7 @@ class CompletenessValidator:
                 report.bound_references = frozenset(references)
             # scan imports a collector's own edges between the components it accepted;
             # the local assembly must hold the same edges or every one reads as unevidenced.
+            workflow_edges.extend(local.workflow_edges)
             for edge in local.dependencies:
                 if edge.source_ref in accepted and edge.target_ref in accepted:
                     collected_edges.append(edge)
@@ -459,6 +463,7 @@ class CompletenessValidator:
             )
 
         expected = AIBOM(components=list(collected.values()), dependencies=collected_edges)
+        join_workflow_edges(expected, workflow_edges)
         agent: AgentComponent | None = None
         try:
             agent = assemble_repository_agent(
@@ -1311,6 +1316,12 @@ def discovery_producer_check(
         and hmac.compare_digest(str(verified.details.get("artifact_digest", "")), recorded)
     ):
         problems.append("ShadowScan report signature or signer policy verification failed.")
+    elif policy.discovery_expectations is not None:
+        problem = policy.discovery_expectations.problem(
+            local.discovery_verification, conflicts=local.binding_conflicts
+        )
+        if problem:
+            problems.append(problem)
     return ("failed" if problems else "verified"), problems
 
 

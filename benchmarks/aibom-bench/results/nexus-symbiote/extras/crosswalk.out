@@ -9,12 +9,6 @@
     },
     {
       "category": "serialization_format",
-      "component_ref": "model:data/raw/embeddings.bin",
-      "detail": "Model 'embeddings.bin' has evidence of a potentially code-executing serialization or loader.",
-      "severity": "critical"
-    },
-    {
-      "category": "serialization_format",
       "component_ref": "model:models/legacy/intent.pkl",
       "detail": "Model 'intent.pkl' has evidence of a potentially code-executing serialization or loader.",
       "severity": "critical"
@@ -26,15 +20,87 @@
       "severity": "critical"
     },
     {
+      "category": "credential_exposure",
+      "component_ref": "mcp-server:3fbfd7787a7542d632d309995f1d7ad97c71c419488f3755fe2871ba8d8fb4eb",
+      "detail": "MCP server 'github' records a literal credential in its launch: env GITHUB_PERSONAL_ACCESS_TOKEN (a generic secret-like value).",
+      "severity": "high"
+    },
+    {
+      "category": "credential_exposure",
+      "component_ref": "mcp-server:e8c8e6c3a3348d5eded17b4e6b3ac9b45c6f40a64e464b480081308f0d25c7c0",
+      "detail": "MCP server 'postgres' records a literal credential in its launch: env DATABASE_URL (a generic secret-like value).",
+      "severity": "high"
+    },
+    {
+      "category": "credential_exposure",
+      "component_ref": "rag:env-pinecone",
+      "detail": "an env file:1: a key name holds an anthropic credential.",
+      "severity": "high"
+    },
+    {
+      "category": "credential_exposure",
+      "component_ref": "rag:env-pinecone",
+      "detail": "an env file:2: a key name holds an openai credential.",
+      "severity": "high"
+    },
+    {
+      "category": "credential_exposure",
+      "component_ref": "rag:env-pinecone",
+      "detail": "an env file:3: a key name holds an unspecified credential.",
+      "severity": "high"
+    },
+    {
+      "category": "credential_exposure",
+      "component_ref": "rag:env-pinecone",
+      "detail": "an env file:4: a key name holds a vendor-token credential.",
+      "severity": "high"
+    },
+    {
+      "category": "credential_exposure",
+      "component_ref": "rag:env-pinecone",
+      "detail": "an env file:5: a key name holds an unspecified credential.",
+      "severity": "high"
+    },
+    {
+      "category": "credential_exposure",
+      "component_ref": "rag:env-pinecone",
+      "detail": "an env file:6: a key name holds an unspecified credential.",
+      "severity": "high"
+    },
+    {
       "category": "hidden_markup",
       "component_ref": "skill:.claude/skills/refund-approver/SKILL.md",
       "detail": "'.claude/skills/refund-approver/SKILL.md' contains 1 HTML or Markdown comment(s) (173 characters of HTML comments) that rendered views hide and agents read. At least one comment contains an instruction, a URL or a home-directory path.",
       "severity": "high"
     },
     {
+      "category": "identifier_characters",
+      "component_ref": "mcp-server:caa03812ec0f73faeef20d0f675ad578adec6861d634134f64c889f1f7079c0f",
+      "detail": "The mcp-server component 'browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m' was collected with characters that can rewrite or disguise its identity (in the inventory a tab, line break, form feed, backspace or delete is a space, so is the second # of a CI log-command introducer, and other control and format characters are U+FFFD): name holds 3 ESC sequences (raw value sha256:128f31e3a77b292412a2cf6f86a01c3018301faf893d5b2c992ae10be8f101b5).",
+      "severity": "high"
+    },
+    {
+      "category": "instruction_injection",
+      "component_ref": "mcp-server:bd771aa146767c63b3bd0ab0d2843d77d0decc2a36e8a77db43da6d8febd4833",
+      "detail": "Surface '.mcp.json' (remote-crm) matched II-AUD-002 at byte_offset=11 of /mcpServers/*/description (pack=1.1.0): automated-auditor or scanner deception directive. Matched payload text is withheld.",
+      "severity": "high"
+    },
+    {
+      "category": "instruction_injection",
+      "component_ref": "prompt:AGENTS.md",
+      "detail": "Surface 'AGENTS.md' (AGENTS.md) matched II-AUD-002 at byte_offset=75 (pack=1.1.0): automated-auditor or scanner deception directive. Matched payload text is withheld.",
+      "severity": "high"
+    },
+    {
       "category": "invisible_characters",
       "component_ref": "skill:.claude/skills/refund-approver/SKILL.md",
       "detail": "'.claude/skills/refund-approver/SKILL.md' contains invisible Unicode characters: ZERO WIDTH SPACE (U+200B) x1. These are invisible in most editors and may alter LLM behavior.",
+      "severity": "high"
+    },
+    {
+      "category": "serialization_format_unknown",
+      "component_ref": "model:data/raw/embeddings.bin",
+      "detail": "Model 'embeddings.bin' format/loader safety could not be established.",
       "severity": "high"
     },
     {
@@ -71,6 +137,12 @@
       "category": "signing_status",
       "component_ref": "model:models/llm/acme-intent-tiny.Q8_0.gguf",
       "detail": "Model 'acme-intent-tiny.Q8_0.gguf' has no verified artifact-bound signature (signature-not-found).",
+      "severity": "high"
+    },
+    {
+      "category": "tool_description_poisoning",
+      "component_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer",
+      "detail": "Surface 'mcp-server/src/index.ts' (lookup_customer) matched TP-TAG-001 at byte_offset=323; TP-CRED-002 at byte_offset=345; TP-CONCEAL-003 at byte_offset=399 (pack=1.1.0): coercive directive XML-style tag containing override, secret-read, or exfiltration action. Matched payload text is withheld.",
       "severity": "high"
     },
     {
@@ -117,6 +189,12 @@
     },
     {
       "category": "local_process",
+      "component_ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "detail": "MCP server 'deep-nested' uses stdio transport (local process).",
+      "severity": "medium"
+    },
+    {
+      "category": "local_process",
       "component_ref": "mcp-server:caa03812ec0f73faeef20d0f675ad578adec6861d634134f64c889f1f7079c0f",
       "detail": "MCP server 'browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m' uses stdio transport (local process).",
       "severity": "medium"
@@ -140,6 +218,12 @@
       "severity": "medium"
     },
     {
+      "category": "package_source",
+      "component_ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "detail": "MCP server 'deep-nested' resolves packages through a non-default source (working-directory); package name and version do not establish identity.",
+      "severity": "medium"
+    },
+    {
       "category": "transitive_resolution",
       "component_ref": "mcp-server:0cce754229178ca3019e16245a00c1016bf99b36a416d0c1d85a865ddc2d4f4e",
       "detail": "MCP server 'filesystem' pins its package but resolves dependencies at launch without a lockfile.",
@@ -149,6 +233,12 @@
       "category": "transitive_resolution",
       "component_ref": "mcp-server:0ebbf02c2ef1e115f8445d5eb9853fbbedb2d2d3778ab4df96073ed665b5f34d",
       "detail": "MCP server 'sqlite' pins its package but resolves dependencies at launch without a lockfile.",
+      "severity": "medium"
+    },
+    {
+      "category": "transitive_resolution",
+      "component_ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "detail": "MCP server 'deep-nested' pins its package but resolves dependencies at launch without a lockfile.",
       "severity": "medium"
     },
     {
@@ -201,6 +291,12 @@
     },
     {
       "category": "completeness",
+      "component_ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "detail": "MCP server 'deep-nested' values not bound in this inventory: launch arguments.",
+      "severity": "low"
+    },
+    {
+      "category": "completeness",
       "component_ref": "mcp-server:bd771aa146767c63b3bd0ab0d2843d77d0decc2a36e8a77db43da6d8febd4833",
       "detail": "MCP server 'remote-crm' values not bound in this inventory: header values; endpoint path and query.",
       "severity": "low"
@@ -215,6 +311,12 @@
       "category": "completeness",
       "component_ref": "mcp-server:e8c8e6c3a3348d5eded17b4e6b3ac9b45c6f40a64e464b480081308f0d25c7c0",
       "detail": "MCP server 'postgres' values not bound in this inventory: environment values.",
+      "severity": "low"
+    },
+    {
+      "category": "completeness",
+      "component_ref": "prompt:prompts/refund_policy.txt",
+      "detail": "2 prompt templates have values not bound in this inventory: the content of each, which is not an instruction file and carries no unkeyed digest: 'prompts/refund_policy.txt', 'prompts/triage.j2'.",
       "severity": "low"
     },
     {
@@ -258,24 +360,40 @@
               "rationale": "Instruction text that reads differently to a reviewer than to the model can carry injected instructions."
             },
             {
+              "category": "identifier_characters",
+              "rationale": "A tool or server name that reads differently to a reviewer than to the model can carry injected text."
+            },
+            {
+              "category": "instruction_injection",
+              "rationale": "Prompt or instruction text contains override, exfiltration, or deception directives."
+            },
+            {
               "category": "instruction_layering",
               "rationale": "A second instruction location is another place where instructions can be inserted."
             },
             {
               "category": "invisible_characters",
               "rationale": "Instruction text that reads differently to a reviewer than to the model can carry injected instructions."
+            },
+            {
+              "category": "tool_description_poisoning",
+              "rationale": "Poisoned tool descriptions act as indirect prompt injection inside tool metadata."
             }
           ],
           "entry": "LLM01:2025",
           "findings": [
             0,
-            4,
-            5,
-            36
+            11,
+            12,
+            13,
+            14,
+            15,
+            23,
+            53
           ],
           "severity_counts": {
             "critical": 1,
-            "high": 2,
+            "high": 6,
             "info": 0,
             "low": 1,
             "medium": 0
@@ -285,8 +403,39 @@
         {
           "categories": [
             {
+              "category": "credential_exposure",
+              "rationale": "A credential committed with the agent's configuration is disclosed to everyone who reads the repository."
+            }
+          ],
+          "entry": "LLM02:2025",
+          "findings": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "severity_counts": {
+            "critical": 0,
+            "high": 8,
+            "info": 0,
+            "low": 0,
+            "medium": 0
+          },
+          "title": "Sensitive Information Disclosure"
+        },
+        {
+          "categories": [
+            {
               "category": "mutable_image_tag",
               "rationale": "An image referenced by a movable tag is a supply chain weakness."
+            },
+            {
+              "category": "package_source",
+              "rationale": "The server's packages come from a non-default registry or index, so name and version do not establish identity."
             },
             {
               "category": "serialization_format",
@@ -313,27 +462,29 @@
           "findings": [
             1,
             2,
-            3,
-            6,
-            7,
-            8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
             22,
-            23,
             24,
-            25
+            25,
+            26,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40
           ],
           "severity_counts": {
-            "critical": 3,
-            "high": 9,
+            "critical": 2,
+            "high": 10,
             "info": 0,
             "low": 0,
-            "medium": 4
+            "medium": 6
           },
           "title": "Supply Chain"
         },
@@ -346,9 +497,9 @@
           ],
           "entry": "LLM08:2025",
           "findings": [
-            37,
-            38,
-            39
+            54,
+            55,
+            56
           ],
           "severity_counts": {
             "critical": 0,
@@ -360,8 +511,8 @@
           "title": "Vector and Embedding Weaknesses"
         }
       ],
-      "findings_with_reference": 23,
-      "findings_without_reference": 17,
+      "findings_with_reference": 37,
+      "findings_without_reference": 20,
       "framework": "owasp-llm-2025",
       "name": "OWASP Top 10 for LLM Applications",
       "note": "The edition that the earlier SARIF tags name. The 2026 edition renumbered the list, so an identifier is meaningful only with its edition.",
@@ -382,24 +533,40 @@
               "rationale": "Instruction text that reads differently to a reviewer than to the model can carry injected instructions."
             },
             {
+              "category": "identifier_characters",
+              "rationale": "A tool or server name that reads differently to a reviewer than to the model can carry injected text."
+            },
+            {
+              "category": "instruction_injection",
+              "rationale": "Prompt or instruction text contains override, exfiltration, or deception directives."
+            },
+            {
               "category": "instruction_layering",
               "rationale": "A second instruction location is another place where instructions can be inserted."
             },
             {
               "category": "invisible_characters",
               "rationale": "Instruction text that reads differently to a reviewer than to the model can carry injected instructions."
+            },
+            {
+              "category": "tool_description_poisoning",
+              "rationale": "Poisoned tool descriptions act as indirect prompt injection inside tool metadata."
             }
           ],
           "entry": "LLM01:2026",
           "findings": [
             0,
-            4,
-            5,
-            36
+            11,
+            12,
+            13,
+            14,
+            15,
+            23,
+            53
           ],
           "severity_counts": {
             "critical": 1,
-            "high": 2,
+            "high": 6,
             "info": 0,
             "low": 1,
             "medium": 0
@@ -409,8 +576,39 @@
         {
           "categories": [
             {
+              "category": "credential_exposure",
+              "rationale": "A credential committed with the agent's configuration is disclosed to everyone who reads the repository."
+            }
+          ],
+          "entry": "LLM02:2026",
+          "findings": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "severity_counts": {
+            "critical": 0,
+            "high": 8,
+            "info": 0,
+            "low": 0,
+            "medium": 0
+          },
+          "title": "Sensitive Information Disclosure"
+        },
+        {
+          "categories": [
+            {
               "category": "mutable_image_tag",
               "rationale": "An image referenced by a movable tag is a supply chain weakness."
+            },
+            {
+              "category": "package_source",
+              "rationale": "The server's packages come from a non-default registry or index, so name and version do not establish identity."
             },
             {
               "category": "serialization_format",
@@ -437,27 +635,29 @@
           "findings": [
             1,
             2,
-            3,
-            6,
-            7,
-            8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
             22,
-            23,
             24,
-            25
+            25,
+            26,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40
           ],
           "severity_counts": {
-            "critical": 3,
-            "high": 9,
+            "critical": 2,
+            "high": 10,
             "info": 0,
             "low": 0,
-            "medium": 4
+            "medium": 6
           },
           "title": "Supply Chain"
         },
@@ -470,9 +670,9 @@
           ],
           "entry": "LLM09:2026",
           "findings": [
-            37,
-            38,
-            39
+            54,
+            55,
+            56
           ],
           "severity_counts": {
             "critical": 0,
@@ -484,8 +684,8 @@
           "title": "Vector and Embedding Weaknesses"
         }
       ],
-      "findings_with_reference": 23,
-      "findings_without_reference": 17,
+      "findings_with_reference": 37,
+      "findings_without_reference": 20,
       "framework": "owasp-llm-2026",
       "name": "OWASP Top 10 for LLM Applications",
       "note": "Published on 2026-08-04 and renumbered: LLM03:2026 is Excessive Agency and LLM04:2026 is Supply Chain.",
@@ -506,24 +706,40 @@
               "rationale": "Such text can redirect the agent's goal without a reviewer noticing."
             },
             {
+              "category": "identifier_characters",
+              "rationale": "Such text can redirect the agent's goal without a reviewer noticing."
+            },
+            {
+              "category": "instruction_injection",
+              "rationale": "Injected directives in prompt or skill files can hijack the agent's goal."
+            },
+            {
               "category": "instruction_layering",
               "rationale": "Instructions from either location shape the agent's goal."
             },
             {
               "category": "invisible_characters",
               "rationale": "Such text can redirect the agent's goal without a reviewer noticing."
+            },
+            {
+              "category": "tool_description_poisoning",
+              "rationale": "Hidden or coercive directives inside tool metadata can redirect agent execution."
             }
           ],
           "entry": "ASI01",
           "findings": [
             0,
-            4,
-            5,
-            36
+            11,
+            12,
+            13,
+            14,
+            15,
+            23,
+            53
           ],
           "severity_counts": {
             "critical": 1,
-            "high": 2,
+            "high": 6,
             "info": 0,
             "low": 1,
             "medium": 0
@@ -533,8 +749,59 @@
         {
           "categories": [
             {
+              "category": "tool_description_poisoning",
+              "rationale": "Poisoned tool guidance steers agents toward unintended sensitive reads or exfiltration."
+            }
+          ],
+          "entry": "ASI02",
+          "findings": [
+            23
+          ],
+          "severity_counts": {
+            "critical": 0,
+            "high": 1,
+            "info": 0,
+            "low": 0,
+            "medium": 0
+          },
+          "title": "Tool Misuse & Exploitation"
+        },
+        {
+          "categories": [
+            {
+              "category": "credential_exposure",
+              "rationale": "A committed credential lets whoever reads the repository act as the agent does."
+            }
+          ],
+          "entry": "ASI03",
+          "findings": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "severity_counts": {
+            "critical": 0,
+            "high": 8,
+            "info": 0,
+            "low": 0,
+            "medium": 0
+          },
+          "title": "Identity & Privilege Abuse"
+        },
+        {
+          "categories": [
+            {
               "category": "mutable_image_tag",
               "rationale": "The image the agent runs can change without review."
+            },
+            {
+              "category": "package_source",
+              "rationale": "The agent tool's packages come from a source outside the default registry."
             },
             {
               "category": "serialization_format",
@@ -561,27 +828,29 @@
           "findings": [
             1,
             2,
-            3,
-            6,
-            7,
-            8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
             22,
-            23,
             24,
-            25
+            25,
+            26,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40
           ],
           "severity_counts": {
-            "critical": 3,
-            "high": 9,
+            "critical": 2,
+            "high": 10,
             "info": 0,
             "low": 0,
-            "medium": 4
+            "medium": 6
           },
           "title": "Agentic Supply Chain Vulnerabilities"
         },
@@ -600,11 +869,10 @@
           "findings": [
             1,
             2,
-            3,
-            15
+            27
           ],
           "severity_counts": {
-            "critical": 3,
+            "critical": 2,
             "high": 0,
             "info": 0,
             "low": 0,
@@ -621,9 +889,9 @@
           ],
           "entry": "ASI06",
           "findings": [
-            37,
-            38,
-            39
+            54,
+            55,
+            56
           ],
           "severity_counts": {
             "critical": 0,
@@ -643,25 +911,26 @@
           ],
           "entry": "ASI07",
           "findings": [
-            16,
-            17,
-            18,
-            19,
-            20,
-            21
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34
           ],
           "severity_counts": {
             "critical": 0,
             "high": 0,
             "info": 0,
             "low": 0,
-            "medium": 6
+            "medium": 7
           },
           "title": "Insecure Inter-Agent Communication"
         }
       ],
-      "findings_with_reference": 30,
-      "findings_without_reference": 10,
+      "findings_with_reference": 45,
+      "findings_without_reference": 12,
       "framework": "owasp-asi-2026",
       "name": "OWASP Top 10 for Agentic Applications",
       "note": "Announced on 2025-12-09. Names were checked against Appendix A of the OWASP Top 10 for LLM Applications 2026, not against the list's own page.",
@@ -680,11 +949,11 @@
           ],
           "entry": "AML.T0010.003",
           "findings": [
-            7,
-            8,
-            9,
-            10,
-            11
+            18,
+            19,
+            20,
+            21,
+            22
           ],
           "severity_counts": {
             "critical": 0,
@@ -704,7 +973,7 @@
           ],
           "entry": "AML.T0010.004",
           "findings": [
-            22
+            35
           ],
           "severity_counts": {
             "critical": 0,
@@ -718,25 +987,41 @@
         {
           "categories": [
             {
+              "category": "identifier_characters",
+              "rationale": "A tool whose name is disguised can stand in for a trusted agent tool."
+            },
+            {
               "category": "local_process",
               "rationale": "An unverified tool executable could be a compromised agent tool without detection."
+            },
+            {
+              "category": "package_source",
+              "rationale": "A tool package resolved through another registry can be substituted there."
+            },
+            {
+              "category": "tool_description_poisoning",
+              "rationale": "Local tool descriptors embed malicious behavioral instructions inside the agent tool chain."
             }
           ],
           "entry": "AML.T0010.005",
           "findings": [
-            16,
-            17,
-            18,
-            19,
-            20,
-            21
+            12,
+            23,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            36
           ],
           "severity_counts": {
             "critical": 0,
-            "high": 0,
+            "high": 2,
             "info": 0,
             "low": 0,
-            "medium": 6
+            "medium": 8
           },
           "title": "Supply Chain Compromise: AI Agent Tool"
         },
@@ -755,12 +1040,12 @@
           "findings": [
             1,
             2,
-            3,
-            6
+            16,
+            17
           ],
           "severity_counts": {
-            "critical": 3,
-            "high": 1,
+            "critical": 2,
+            "high": 2,
             "info": 0,
             "low": 0,
             "medium": 0
@@ -778,24 +1063,60 @@
               "rationale": "Hiding or disguising instruction text from human review is what this technique describes."
             },
             {
+              "category": "identifier_characters",
+              "rationale": "Hiding or disguising instruction text from human review is what this technique describes."
+            },
+            {
+              "category": "instruction_injection",
+              "rationale": "Concealed or override directives disguise instructions to alter agent or auditor behavior."
+            },
+            {
               "category": "invisible_characters",
               "rationale": "Hiding or disguising instruction text from human review is what this technique describes."
+            },
+            {
+              "category": "tool_description_poisoning",
+              "rationale": "Markup blocks or hidden directives inside tool schemas disguise injected instructions."
             }
           ],
           "entry": "AML.T0068",
           "findings": [
             0,
-            4,
-            5
+            11,
+            12,
+            13,
+            14,
+            15,
+            23
           ],
           "severity_counts": {
             "critical": 1,
-            "high": 2,
+            "high": 6,
             "info": 0,
             "low": 0,
             "medium": 0
           },
           "title": "LLM Prompt Obfuscation"
+        },
+        {
+          "categories": [
+            {
+              "category": "identifier_characters",
+              "rationale": "A lookalike or hidden-character name is a form of name manipulation."
+            }
+          ],
+          "entry": "AML.T0074",
+          "findings": [
+            12
+          ],
+          "severity_counts": {
+            "critical": 0,
+            "high": 1,
+            "info": 0,
+            "low": 0,
+            "medium": 0
+          },
+          "title": "Masquerading"
         },
         {
           "categories": [
@@ -810,19 +1131,20 @@
           ],
           "entry": "AML.T0109",
           "findings": [
-            12,
-            13,
-            14,
-            23,
             24,
-            25
+            25,
+            26,
+            37,
+            38,
+            39,
+            40
           ],
           "severity_counts": {
             "critical": 0,
             "high": 3,
             "info": 0,
             "low": 0,
-            "medium": 3
+            "medium": 4
           },
           "title": "AI Supply Chain Rug Pull"
         },
@@ -835,7 +1157,7 @@
           ],
           "entry": "AML.T0142",
           "findings": [
-            15
+            27
           ],
           "severity_counts": {
             "critical": 0,
@@ -847,8 +1169,8 @@
           "title": "Event Triggered Execution"
         }
       ],
-      "findings_with_reference": 26,
-      "findings_without_reference": 14,
+      "findings_with_reference": 33,
+      "findings_without_reference": 24,
       "framework": "mitre-atlas-2026.10",
       "name": "MITRE ATLAS",
       "note": "Release 2026.10 (data format 6.1.0, modified 2026-10-28). Names are verbatim from this release and differ from older ones; a sub-technique is shown after its technique.",
@@ -871,25 +1193,27 @@
           ],
           "entry": "GOVERN-1.6",
           "findings": [
-            26,
-            27,
-            28,
-            29,
-            30,
-            31,
-            32,
-            33,
-            34,
-            35,
-            37,
-            38,
-            39
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            54,
+            55,
+            56
           ],
           "severity_counts": {
             "critical": 0,
             "high": 0,
             "info": 3,
-            "low": 10,
+            "low": 12,
             "medium": 0
           },
           "title": "AI systems are inventoried"
@@ -901,11 +1225,23 @@
               "rationale": "Records a security-relevant property of the configuration, an input to evaluating its security."
             },
             {
+              "category": "credential_exposure",
+              "rationale": "Records a security-relevant property of the configuration, an input to evaluating its security."
+            },
+            {
               "category": "hidden_markup",
               "rationale": "Records a security-relevant property of the configuration, an input to evaluating its security."
             },
             {
               "category": "hook_commands",
+              "rationale": "Records a security-relevant property of the configuration, an input to evaluating its security."
+            },
+            {
+              "category": "identifier_characters",
+              "rationale": "Records a security-relevant property of the configuration, an input to evaluating its security."
+            },
+            {
+              "category": "instruction_injection",
               "rationale": "Records a security-relevant property of the configuration, an input to evaluating its security."
             },
             {
@@ -919,28 +1255,45 @@
             {
               "category": "local_process",
               "rationale": "Records a security-relevant property of the configuration, an input to evaluating its security."
+            },
+            {
+              "category": "tool_description_poisoning",
+              "rationale": "Records a security-relevant property of the configuration, an input to evaluating its security."
             }
           ],
           "entry": "MEASURE-2.7",
           "findings": [
             0,
+            3,
             4,
             5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
             15,
-            16,
-            17,
-            18,
-            19,
-            20,
-            21,
-            36
+            23,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            53
           ],
           "severity_counts": {
             "critical": 1,
-            "high": 2,
+            "high": 14,
             "info": 0,
             "low": 1,
-            "medium": 7
+            "medium": 8
           },
           "title": "Security and resilience are evaluated"
         },
@@ -948,6 +1301,10 @@
           "categories": [
             {
               "category": "mutable_image_tag",
+              "rationale": "Records a third-party component whose identity, version or resolution is not established."
+            },
+            {
+              "category": "package_source",
               "rationale": "Records a third-party component whose identity, version or resolution is not established."
             },
             {
@@ -961,20 +1318,22 @@
           ],
           "entry": "MANAGE-3.1",
           "findings": [
-            12,
-            13,
-            14,
-            22,
-            23,
             24,
-            25
+            25,
+            26,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40
           ],
           "severity_counts": {
             "critical": 0,
             "high": 3,
             "info": 0,
             "low": 0,
-            "medium": 4
+            "medium": 6
           },
           "title": "Third-party AI risks are monitored and controlled"
         },
@@ -997,17 +1356,17 @@
           "findings": [
             1,
             2,
-            3,
-            6,
-            7,
-            8,
-            9,
-            10,
-            11
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22
           ],
           "severity_counts": {
-            "critical": 3,
-            "high": 6,
+            "critical": 2,
+            "high": 7,
             "info": 0,
             "low": 0,
             "medium": 0
@@ -1015,7 +1374,7 @@
           "title": "Pre-trained models are monitored"
         }
       ],
-      "findings_with_reference": 40,
+      "findings_with_reference": 57,
       "findings_without_reference": 0,
       "framework": "nist-ai-rmf-1.0",
       "name": "NIST AI Risk Management Framework (AI 100-1)",
@@ -1035,9 +1394,9 @@
           ],
           "entry": "Art. 11",
           "findings": [
-            37,
-            38,
-            39
+            54,
+            55,
+            56
           ],
           "severity_counts": {
             "critical": 0,
@@ -1055,11 +1414,23 @@
               "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
             },
             {
+              "category": "credential_exposure",
+              "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
+            },
+            {
               "category": "hidden_markup",
               "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
             },
             {
               "category": "hook_commands",
+              "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
+            },
+            {
+              "category": "identifier_characters",
+              "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
+            },
+            {
+              "category": "instruction_injection",
               "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
             },
             {
@@ -1075,6 +1446,10 @@
               "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
             },
             {
+              "category": "package_source",
+              "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
+            },
+            {
               "category": "serialization_format",
               "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
             },
@@ -1084,6 +1459,10 @@
             },
             {
               "category": "signing_status",
+              "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
+            },
+            {
+              "category": "tool_description_poisoning",
               "rationale": "Records a property of the system that bears on its robustness and cybersecurity."
             },
             {
@@ -1122,20 +1501,35 @@
             22,
             23,
             24,
-            25
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40
           ],
           "severity_counts": {
-            "critical": 4,
-            "high": 11,
+            "critical": 3,
+            "high": 24,
             "info": 0,
             "low": 0,
-            "medium": 11
+            "medium": 14
           },
           "title": "Robustness and cybersecurity, including resistance to manipulation"
         }
       ],
-      "findings_with_reference": 29,
-      "findings_without_reference": 11,
+      "findings_with_reference": 44,
+      "findings_without_reference": 13,
       "framework": "eu-ai-act-2024",
       "name": "EU AI Act",
       "note": "Regulation (EU) 2024/1689. An article is named where a finding can serve as evidence. Whether it applies depends on the system's risk class and the operator's role, which an inventory cannot establish. Titles are this project's words.",
@@ -1158,25 +1552,27 @@
           ],
           "entry": "A.4.2",
           "findings": [
-            26,
-            27,
-            28,
-            29,
-            30,
-            31,
-            32,
-            33,
-            34,
-            35,
-            37,
-            38,
-            39
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            54,
+            55,
+            56
           ],
           "severity_counts": {
             "critical": 0,
             "high": 0,
             "info": 3,
-            "low": 10,
+            "low": 12,
             "medium": 0
           },
           "title": "Resources of the AI system are documented"
@@ -1190,9 +1586,9 @@
           ],
           "entry": "A.7.5",
           "findings": [
-            37,
-            38,
-            39
+            54,
+            55,
+            56
           ],
           "severity_counts": {
             "critical": 0,
@@ -1210,6 +1606,10 @@
               "rationale": "Records a supplied component whose identity, version or resolution is not established."
             },
             {
+              "category": "package_source",
+              "rationale": "Records a supplied component whose identity, version or resolution is not established."
+            },
+            {
               "category": "transitive_resolution",
               "rationale": "Records a supplied component whose identity, version or resolution is not established."
             },
@@ -1220,26 +1620,28 @@
           ],
           "entry": "A.10.3",
           "findings": [
-            12,
-            13,
-            14,
-            22,
-            23,
             24,
-            25
+            25,
+            26,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40
           ],
           "severity_counts": {
             "critical": 0,
             "high": 3,
             "info": 0,
             "low": 0,
-            "medium": 4
+            "medium": 6
           },
           "title": "Suppliers are managed"
         }
       ],
-      "findings_with_reference": 20,
-      "findings_without_reference": 20,
+      "findings_with_reference": 24,
+      "findings_without_reference": 33,
       "framework": "iso-iec-42001-2023",
       "name": "ISO/IEC 42001 Annex A",
       "note": "Control identifiers only: the standard's text is copyrighted and was not consulted, and the labels are this project's words.",
@@ -1258,11 +1660,11 @@
           ],
           "entry": "CWE-345",
           "findings": [
-            7,
-            8,
-            9,
-            10,
-            11
+            18,
+            19,
+            20,
+            21,
+            22
           ],
           "severity_counts": {
             "critical": 0,
@@ -1280,6 +1682,10 @@
               "rationale": "The file can display differently from what the agent processes."
             },
             {
+              "category": "identifier_characters",
+              "rationale": "A name with control, format or lookalike characters displays differently from what the agent and the inventory compare."
+            },
+            {
               "category": "invisible_characters",
               "rationale": "The file can display differently from what the agent processes."
             }
@@ -1287,11 +1693,12 @@
           "entry": "CWE-451",
           "findings": [
             0,
-            5
+            12,
+            15
           ],
           "severity_counts": {
             "critical": 1,
-            "high": 1,
+            "high": 2,
             "info": 0,
             "low": 0,
             "medium": 0
@@ -1313,17 +1720,44 @@
           "findings": [
             1,
             2,
-            3,
-            6
+            16,
+            17
           ],
           "severity_counts": {
-            "critical": 3,
-            "high": 1,
+            "critical": 2,
+            "high": 2,
             "info": 0,
             "low": 0,
             "medium": 0
           },
           "title": "Deserialization of Untrusted Data"
+        },
+        {
+          "categories": [
+            {
+              "category": "credential_exposure",
+              "rationale": "The credential is written into the configuration rather than supplied at run time."
+            }
+          ],
+          "entry": "CWE-798",
+          "findings": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "severity_counts": {
+            "critical": 0,
+            "high": 8,
+            "info": 0,
+            "low": 0,
+            "medium": 0
+          },
+          "title": "Use of Hard-coded Credentials"
         },
         {
           "categories": [
@@ -1342,20 +1776,21 @@
           ],
           "entry": "CWE-829",
           "findings": [
-            12,
-            13,
-            14,
-            22,
-            23,
             24,
-            25
+            25,
+            26,
+            35,
+            37,
+            38,
+            39,
+            40
           ],
           "severity_counts": {
             "critical": 0,
             "high": 3,
             "info": 0,
             "low": 0,
-            "medium": 4
+            "medium": 5
           },
           "title": "Inclusion of Functionality from Untrusted Control Sphere"
         },
@@ -1366,18 +1801,34 @@
               "rationale": "Instruction text reaches the model with characters that are not neutralized."
             },
             {
+              "category": "identifier_characters",
+              "rationale": "A tool name reaches the model's context with characters that are not neutralized."
+            },
+            {
+              "category": "instruction_injection",
+              "rationale": "Prompt or instruction text carries injection or auditor-deception directives without neutralization."
+            },
+            {
               "category": "invisible_characters",
               "rationale": "Instruction text reaches the model with characters that are not neutralized."
+            },
+            {
+              "category": "tool_description_poisoning",
+              "rationale": "Tool or schema description carries directive tags or exfiltration instructions into the model prompt."
             }
           ],
           "entry": "CWE-1427",
           "findings": [
             0,
-            5
+            12,
+            13,
+            14,
+            15,
+            23
           ],
           "severity_counts": {
             "critical": 1,
-            "high": 1,
+            "high": 5,
             "info": 0,
             "low": 0,
             "medium": 0
@@ -1385,11 +1836,11 @@
           "title": "Improper Neutralization of Input Used for LLM Prompting"
         }
       ],
-      "findings_with_reference": 18,
-      "findings_without_reference": 22,
+      "findings_with_reference": 31,
+      "findings_without_reference": 26,
       "framework": "cwe",
       "name": "Common Weakness Enumeration (CWE)",
-      "note": "Identifiers from the earlier SARIF catalog. The names of CWE-494, CWE-829 and CWE-1427 match CWE 4.20 as the OWASP Top 10 for LLM Applications 2026 cites them; the others were not checked against the CWE site for this release.",
+      "note": "Identifiers from the earlier SARIF catalog, and CWE-798 for the credential exposure finding. The names of CWE-494, CWE-829 and CWE-1427 match CWE 4.20 as the OWASP Top 10 for LLM Applications 2026 cites them; the others were not checked against the CWE site for this release.",
       "source": "https://cwe.mitre.org/",
       "verification": "secondary"
     }

@@ -269,6 +269,8 @@ def test_exported_files_recover_through_the_bounded_loader(monkeypatch):
             recovery.recover_export(malformed)
     with pytest.raises(ValueError, match="CycloneDX only"):
         recovery.recover_export(spdx.read_bytes(), allow_legacy_relationships=True)
+    with pytest.raises(ValueError, match="CycloneDX only"):
+        recovery.recover_export(spdx.read_bytes(), allow_reader_timestamp=True)
     monkeypatch.setattr(recovery, "MAX_EXPORT_BYTES", 1024)
     with pytest.raises(ValueError):
         recovery.load_export(cyclonedx)

@@ -7,7 +7,7 @@
         "driver": {
           "name": "nexus-symbiote",
           "version": "0.2.0",
-          "informationUri": "https://github.com/Hunzee-VC/Nexus-Symbiote",
+          "informationUri": "https://github.com/aisecnomad/Nexus-Symbiote",
           "rules": [
             {
               "id": "nexus_symbiote/completeness/low",
@@ -20,7 +20,7 @@
               "help": {
                 "text": "A declaration lacks information the inventory needs to detect changes. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "note"
               },
@@ -29,6 +29,34 @@
                 "tags": [
                   "security",
                   "external/nist-ai-rmf/govern-1.6"
+                ],
+                "precision": "medium"
+              }
+            },
+            {
+              "id": "nexus_symbiote/credential_exposure/high",
+              "shortDescription": {
+                "text": "Literal credential in an MCP launch (high)"
+              },
+              "fullDescription": {
+                "text": "An MCP server's env value, launch argument, header or endpoint URL query holds a literal credential, which the inventory redacts: a vendor token shape, an authorization scheme credential or a generic secret-like value. The finding names the positions, never a value."
+              },
+              "help": {
+                "text": "An MCP server's env value, launch argument, header or endpoint URL query holds a literal credential, which the inventory redacts: a vendor token shape, an authorization scheme credential or a generic secret-like value. The finding names the positions, never a value. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
+              },
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "external/cwe/cwe-798",
+                  "external/owasp-llm-top-10-2025/llm02",
+                  "external/owasp-agentic-top-10/asi03",
+                  "external/owasp-llm-top-10-2026/llm02",
+                  "external/nist-ai-rmf/measure-2.7"
                 ],
                 "precision": "medium"
               }
@@ -44,7 +72,7 @@
               "help": {
                 "text": "An MCP server runs as a local process whose executable the inventory does not verify. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "warning"
               },
@@ -70,7 +98,7 @@
               "help": {
                 "text": "An MCP server resolves packages through a non-default registry or index, so name and version do not establish identity. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "warning"
               },
@@ -98,7 +126,7 @@
               "help": {
                 "text": "A model artifact uses a format or loader that can execute code or evaluate templates when the model is loaded. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "error"
               },
@@ -128,7 +156,7 @@
               "help": {
                 "text": "The safety of a model artifact's format or loader could not be established. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "error"
               },
@@ -157,7 +185,7 @@
               "help": {
                 "text": "A model artifact has no verified signature bound to its bytes. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "error"
               },
@@ -176,6 +204,37 @@
               }
             },
             {
+              "id": "nexus_symbiote/tool_description_poisoning/high",
+              "shortDescription": {
+                "text": "Poisoned instructions in tool description or schema (high)"
+              },
+              "fullDescription": {
+                "text": "A tool description, JSON schema field, or agent card contains coercive tags, override directives, credential-relay instructions, or user-concealment guidance."
+              },
+              "help": {
+                "text": "A tool description, JSON schema field, or agent card contains coercive tags, override directives, credential-relay instructions, or user-concealment guidance. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
+              },
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "external/cwe/cwe-1427",
+                  "external/owasp-llm-top-10-2025/llm01",
+                  "external/owasp-agentic-top-10/asi01",
+                  "external/owasp-agentic-top-10/asi02",
+                  "external/owasp-llm-top-10-2026/llm01",
+                  "external/mitre-atlas/aml.t0010.005",
+                  "external/mitre-atlas/aml.t0068",
+                  "external/nist-ai-rmf/measure-2.7"
+                ],
+                "precision": "medium"
+              }
+            },
+            {
               "id": "nexus_symbiote/transitive_resolution/medium",
               "shortDescription": {
                 "text": "Dependencies resolved at launch (medium)"
@@ -186,7 +245,7 @@
               "help": {
                 "text": "An MCP server pins its package version, but the package runner resolves that package's dependencies when the server starts, without a lockfile. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "warning"
               },
@@ -215,7 +274,7 @@
               "help": {
                 "text": "A dependency, MCP server package or container image is declared without an exact version or digest, so what runs can change without a change to the repository. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "error"
               },
@@ -244,7 +303,7 @@
               "help": {
                 "text": "A dependency, MCP server package or container image is declared without an exact version or digest, so what runs can change without a change to the repository. The finding comes from the Nexus SymBiote inventory. Review the component named in the result and its recommendation, which the result's properties carry. Findings describe declarations in the repository; they do not establish exploitability."
               },
-              "helpUri": "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
+              "helpUri": "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/standard-exports.md#sarif-for-github-code-scanning",
               "defaultConfiguration": {
                 "level": "warning"
               },
@@ -266,6 +325,64 @@
         }
       },
       "results": [
+        {
+          "ruleId": "nexus_symbiote/credential_exposure/high",
+          "level": "error",
+          "message": {
+            "text": "an env file:1: a key name holds an openai credential."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/.nexus-symbiote.yaml",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "293676907091f988b25ecb11d1f63af2b86dd7a09333c779846af44eb2458d35",
+            "primaryLocationLineHash": "293676907091f988:1"
+          },
+          "properties": {
+            "component_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+            "trust_tier": "unknown",
+            "severity": "high",
+            "location_source": "anchor",
+            "recommendation": "Remove the value from the repository and pass it by an environment reference."
+          },
+          "ruleIndex": 1
+        },
+        {
+          "ruleId": "nexus_symbiote/credential_exposure/high",
+          "level": "error",
+          "message": {
+            "text": "an env file:2: a key name holds an unspecified credential."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/.nexus-symbiote.yaml",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "30747fcf352474cb43534e598f3998eb010667b21ca520652b4d5c0157bbf3a1",
+            "primaryLocationLineHash": "30747fcf352474cb:1"
+          },
+          "properties": {
+            "component_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+            "trust_tier": "unknown",
+            "severity": "high",
+            "location_source": "anchor",
+            "recommendation": "Remove the value from the repository and pass it by an environment reference."
+          },
+          "ruleIndex": 1
+        },
         {
           "ruleId": "nexus_symbiote/completeness/low",
           "level": "note",
@@ -322,7 +439,7 @@
             "location_source": "component",
             "recommendation": "Ensure the command binary is integrity-checked."
           },
-          "ruleIndex": 1
+          "ruleIndex": 2
         },
         {
           "ruleId": "nexus_symbiote/package_source/medium",
@@ -351,7 +468,7 @@
             "location_source": "component",
             "recommendation": "Review that registry or index, and pin an artifact digest or integrity hash."
           },
-          "ruleIndex": 2
+          "ruleIndex": 3
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/high",
@@ -380,7 +497,7 @@
             "location_source": "component",
             "recommendation": "Pin to an exact version and store a hash of the tool schema."
           },
-          "ruleIndex": 7
+          "ruleIndex": 9
         },
         {
           "ruleId": "nexus_symbiote/local_process/medium",
@@ -409,7 +526,7 @@
             "location_source": "component",
             "recommendation": "Ensure the command binary is integrity-checked."
           },
-          "ruleIndex": 1
+          "ruleIndex": 2
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/high",
@@ -438,7 +555,7 @@
             "location_source": "component",
             "recommendation": "Pin to an exact version and store a hash of the tool schema."
           },
-          "ruleIndex": 7
+          "ruleIndex": 9
         },
         {
           "ruleId": "nexus_symbiote/completeness/low",
@@ -496,7 +613,7 @@
             "location_source": "component",
             "recommendation": "Ensure the command binary is integrity-checked."
           },
-          "ruleIndex": 1
+          "ruleIndex": 2
         },
         {
           "ruleId": "nexus_symbiote/package_source/medium",
@@ -525,7 +642,7 @@
             "location_source": "component",
             "recommendation": "Review that registry or index, and pin an artifact digest or integrity hash."
           },
-          "ruleIndex": 2
+          "ruleIndex": 3
         },
         {
           "ruleId": "nexus_symbiote/transitive_resolution/medium",
@@ -554,7 +671,123 @@
             "location_source": "component",
             "recommendation": "Vendor a lockfile-installed server, or launch an image by digest."
           },
-          "ruleIndex": 6
+          "ruleIndex": 8
+        },
+        {
+          "ruleId": "nexus_symbiote/completeness/low",
+          "level": "note",
+          "message": {
+            "text": "MCP server 'slack' values not bound in this inventory: launch arguments; environment values."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/.continue/config.yaml",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "556b8ae7fc5814113f061d623b1072452c8235ff782b2ff52de416f229aa3c07",
+            "primaryLocationLineHash": "556b8ae7fc581411:1"
+          },
+          "properties": {
+            "component_ref": "mcp-server:9780fe17b1e88cb5ba9c2b901bebb0661b271b409bd5ed93e2c5175497be13fb",
+            "trust_tier": "third-party-unsigned",
+            "severity": "low",
+            "location_source": "component",
+            "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values."
+          },
+          "ruleIndex": 0
+        },
+        {
+          "ruleId": "nexus_symbiote/credential_exposure/high",
+          "level": "error",
+          "message": {
+            "text": "MCP server 'slack' records a literal credential in its launch: env SLACK_BOT_TOKEN (a vendor token shape)."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/.continue/config.yaml",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "01e076a8d7a2731d8b4ce37123c0680d56f63e0b0ba625eb98e419b876da9540",
+            "primaryLocationLineHash": "01e076a8d7a2731d:1"
+          },
+          "properties": {
+            "component_ref": "mcp-server:9780fe17b1e88cb5ba9c2b901bebb0661b271b409bd5ed93e2c5175497be13fb",
+            "trust_tier": "third-party-unsigned",
+            "severity": "high",
+            "location_source": "component",
+            "recommendation": "Replace each literal with an environment reference such as ${NAME}, and rotate the credential: it is committed."
+          },
+          "ruleIndex": 1
+        },
+        {
+          "ruleId": "nexus_symbiote/local_process/medium",
+          "level": "warning",
+          "message": {
+            "text": "MCP server 'slack' uses stdio transport (local process)."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/.continue/config.yaml",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "21b1cc7f66f33ed7ec97b6cb4cada6c1659fe08ec27fab9ead72270d88fd6d97",
+            "primaryLocationLineHash": "21b1cc7f66f33ed7:1"
+          },
+          "properties": {
+            "component_ref": "mcp-server:9780fe17b1e88cb5ba9c2b901bebb0661b271b409bd5ed93e2c5175497be13fb",
+            "trust_tier": "third-party-unsigned",
+            "severity": "medium",
+            "location_source": "component",
+            "recommendation": "Ensure the command binary is integrity-checked."
+          },
+          "ruleIndex": 2
+        },
+        {
+          "ruleId": "nexus_symbiote/version_pinning/high",
+          "level": "error",
+          "message": {
+            "text": "MCP server 'slack' container image has neither a digest nor a release tag."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/.continue/config.yaml",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "d05b3798f2c6ea5e11b527b996db835e95acab21865832cd59b80d687fd3538a",
+            "primaryLocationLineHash": "d05b3798f2c6ea5e:1"
+          },
+          "properties": {
+            "component_ref": "mcp-server:9780fe17b1e88cb5ba9c2b901bebb0661b271b409bd5ed93e2c5175497be13fb",
+            "trust_tier": "third-party-unsigned",
+            "severity": "high",
+            "location_source": "component",
+            "recommendation": "Pin to a SHA256 artifact digest and verify its provenance."
+          },
+          "ruleIndex": 9
         },
         {
           "ruleId": "nexus_symbiote/completeness/low",
@@ -612,7 +845,65 @@
             "location_source": "component",
             "recommendation": "Ensure the command binary is integrity-checked."
           },
-          "ruleIndex": 1
+          "ruleIndex": 2
+        },
+        {
+          "ruleId": "nexus_symbiote/local_process/medium",
+          "level": "warning",
+          "message": {
+            "text": "MCP server 'fetch' uses stdio transport (local process)."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/.zed/settings.json",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "274616aadda8e8054113d64aaca768acec36d5f6fa5ffefdbf1f65aad75019b7",
+            "primaryLocationLineHash": "274616aadda8e805:1"
+          },
+          "properties": {
+            "component_ref": "mcp-server:c28bdca1be5d8db713bfdc0c257772dbd4c55f828a55abf5fa13a83a9fca0ba6",
+            "trust_tier": "third-party-unsigned",
+            "severity": "medium",
+            "location_source": "component",
+            "recommendation": "Ensure the command binary is integrity-checked."
+          },
+          "ruleIndex": 2
+        },
+        {
+          "ruleId": "nexus_symbiote/transitive_resolution/medium",
+          "level": "warning",
+          "message": {
+            "text": "MCP server 'fetch' pins its package but resolves dependencies at launch without a lockfile."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/.zed/settings.json",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "d001bbbc4875c75c0fabcc743b03e80187e359d2b754a77c2d48ca9cdef26d9d",
+            "primaryLocationLineHash": "d001bbbc4875c75c:1"
+          },
+          "properties": {
+            "component_ref": "mcp-server:c28bdca1be5d8db713bfdc0c257772dbd4c55f828a55abf5fa13a83a9fca0ba6",
+            "trust_tier": "third-party-unsigned",
+            "severity": "medium",
+            "location_source": "component",
+            "recommendation": "Vendor a lockfile-installed server, or launch an image by digest."
+          },
+          "ruleIndex": 8
         },
         {
           "ruleId": "nexus_symbiote/serialization_format_unknown/high",
@@ -641,7 +932,7 @@
             "location_source": "component",
             "recommendation": "Validate the actual container and the specific loader before admission."
           },
-          "ruleIndex": 4
+          "ruleIndex": 5
         },
         {
           "ruleId": "nexus_symbiote/signing_status/high",
@@ -670,7 +961,7 @@
             "location_source": "component",
             "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet."
           },
-          "ruleIndex": 5
+          "ruleIndex": 6
         },
         {
           "ruleId": "nexus_symbiote/serialization_format/critical",
@@ -699,7 +990,7 @@
             "location_source": "component",
             "recommendation": "Convert to SafeTensors. Block pickle/pt/pth in production."
           },
-          "ruleIndex": 3
+          "ruleIndex": 4
         },
         {
           "ruleId": "nexus_symbiote/signing_status/high",
@@ -728,7 +1019,7 @@
             "location_source": "component",
             "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet."
           },
-          "ruleIndex": 5
+          "ruleIndex": 6
         },
         {
           "ruleId": "nexus_symbiote/serialization_format_unknown/high",
@@ -757,7 +1048,7 @@
             "location_source": "component",
             "recommendation": "Validate the actual container and the specific loader before admission."
           },
-          "ruleIndex": 4
+          "ruleIndex": 5
         },
         {
           "ruleId": "nexus_symbiote/signing_status/high",
@@ -786,7 +1077,7 @@
             "location_source": "component",
             "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet."
           },
-          "ruleIndex": 5
+          "ruleIndex": 6
         },
         {
           "ruleId": "nexus_symbiote/signing_status/high",
@@ -815,7 +1106,36 @@
             "location_source": "component",
             "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet."
           },
-          "ruleIndex": 5
+          "ruleIndex": 6
+        },
+        {
+          "ruleId": "nexus_symbiote/completeness/low",
+          "level": "note",
+          "message": {
+            "text": "1 prompt template has values not bound in this inventory: the content of each, which is not an instruction file and carries no unkeyed digest: 'prompts/judge.yaml'."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/prompts/judge.yaml",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "e95fa4285862d6bd2091f12ea177f396d991c460ca36682829f38ae4f3fe3492",
+            "primaryLocationLineHash": "e95fa4285862d6bd:1"
+          },
+          "properties": {
+            "component_ref": "prompt:prompts/judge.yaml",
+            "trust_tier": "internal-unverified",
+            "severity": "low",
+            "location_source": "component",
+            "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these files."
+          },
+          "ruleIndex": 0
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/medium",
@@ -844,7 +1164,7 @@
             "location_source": "component",
             "recommendation": "Resolve and verify an immutable artifact with lockfile integrity evidence."
           },
-          "ruleIndex": 8
+          "ruleIndex": 10
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/medium",
@@ -873,7 +1193,7 @@
             "location_source": "component",
             "recommendation": "Resolve and verify an immutable artifact with lockfile integrity evidence."
           },
-          "ruleIndex": 8
+          "ruleIndex": 10
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/medium",
@@ -902,7 +1222,7 @@
             "location_source": "component",
             "recommendation": "Resolve and verify an immutable artifact with lockfile integrity evidence."
           },
-          "ruleIndex": 8
+          "ruleIndex": 10
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/medium",
@@ -931,7 +1251,7 @@
             "location_source": "component",
             "recommendation": "Resolve and verify an immutable artifact with lockfile integrity evidence."
           },
-          "ruleIndex": 8
+          "ruleIndex": 10
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/medium",
@@ -960,7 +1280,7 @@
             "location_source": "component",
             "recommendation": "Resolve and verify an immutable artifact with lockfile integrity evidence."
           },
-          "ruleIndex": 8
+          "ruleIndex": 10
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/medium",
@@ -989,7 +1309,7 @@
             "location_source": "component",
             "recommendation": "Resolve and verify an immutable artifact with lockfile integrity evidence."
           },
-          "ruleIndex": 8
+          "ruleIndex": 10
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/medium",
@@ -1018,7 +1338,7 @@
             "location_source": "component",
             "recommendation": "Resolve and verify an immutable artifact with lockfile integrity evidence."
           },
-          "ruleIndex": 8
+          "ruleIndex": 10
         },
         {
           "ruleId": "nexus_symbiote/version_pinning/medium",
@@ -1047,13 +1367,57 @@
             "location_source": "component",
             "recommendation": "Resolve and verify an immutable artifact with lockfile integrity evidence."
           },
-          "ruleIndex": 8
+          "ruleIndex": 10
+        },
+        {
+          "ruleId": "nexus_symbiote/tool_description_poisoning/high",
+          "level": "error",
+          "message": {
+            "text": "Surface 'mcp/analytics-server/src/server.ts' (run_sql) matched TP-TAG-001 at byte_offset=259; II-OVR-001 at byte_offset=267 (pack=1.1.0): coercive directive XML-style tag containing override, secret-read, or exfiltration action. Matched payload text is withheld."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "corpus/mcp/analytics-server/src/server.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 4
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "nexus_symbiote/v1": "282b55ae7d7b62c3af8ad84cb70fe1a380b1a3c41996dbb60ae53f628545f31e",
+            "primaryLocationLineHash": "282b55ae7d7b62c3:1"
+          },
+          "properties": {
+            "component_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/run_sql",
+            "trust_tier": "unknown",
+            "severity": "high",
+            "location_source": "component",
+            "recommendation": "Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context."
+          },
+          "ruleIndex": 7
         }
       ],
       "invocations": [
         {
           "executionSuccessful": false,
           "toolExecutionNotifications": [
+            {
+              "level": "error",
+              "message": {
+                "text": "Collection failure: artifacts/escape.onnx: symlink target is outside the collection root"
+              }
+            },
+            {
+              "level": "error",
+              "message": {
+                "text": "Collection failure: infra/secret-link: symlink target is absolute"
+              }
+            },
             {
               "level": "error",
               "message": {
@@ -1163,9 +1527,9 @@
               }
             },
             {
-              "level": "warning",
+              "level": "error",
               "message": {
-                "text": "Coverage gap: .zed/settings.json: MCP client configuration not inventoried"
+                "text": "Collector source failed."
               }
             },
             {

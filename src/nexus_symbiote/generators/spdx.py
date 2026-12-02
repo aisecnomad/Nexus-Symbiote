@@ -1,15 +1,13 @@
 """Validated SPDX 3.0.1 projection with a digest-bound native document extension.
 
-Profile conformance lists core, software and extension, plus expandedLicensing when
-the document references SPDX's NoAssertionLicense individual. Models, agents and
-data use the AI and Dataset classes, but the AI and Dataset profiles also require
-properties an inventory does not collect (supplier, release time, version and
-download location), so those profiles are not claimed. Unknown optional fields are
-omitted rather than filled with placeholders.
+Typed exports may claim the AI profile when every AI package has its required
+metadata. Dataset classes are projected as typed elements without claiming the
+Dataset profile, which requires artifact build time and originator evidence.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Iterable
@@ -32,6 +30,7 @@ from nexus_symbiote.generators._common import (
     coverage_aggregate,
     declared_projection,
     document_properties,
+    loss_report,
     native_components,
     recover_native,
     repository_scan,
@@ -40,7 +39,7 @@ from nexus_symbiote.generators._common import (
     standard_version,
     unordered_projection,
 )
-from nexus_symbiote.generators.base import Generator
+from nexus_symbiote.generators.base import ExportResult, Generator
 from nexus_symbiote.generators.package_identifiers import (
     package_identifier,
     package_identifier_properties,
@@ -55,6 +54,7 @@ from nexus_symbiote.utils.secrets import redact_text
 
 PROJECTION = "spdx-3.0.1/3"
 PROJECTION_V4 = "spdx-3.0.1/4"
+PROJECTION_V5 = "spdx-3.0.1/5"
 PREVIOUS_PROJECTION = "spdx-3.0.1/2"
 _AUTHOR_PROPERTY = "nexus-symbiote:spdx:author"
 SPDX_TYPE_MAP = {
@@ -119,6 +119,17 @@ _NAMESPACE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s#?<>\"{}|\\^`]+")
 _DEFAULT_DOCUMENT = re.compile(
     r"urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 )
+
+
+def _document_properties_from_extension(doc: dict[str, Any]) -> list[dict[str, str]]:
+    return [
+        {"name": prop["extension_cdxPropName"], "value": prop.get("extension_cdxPropValue", "")}
+        for extension in doc.get("extension", [])
+        if isinstance(extension, dict)
+        and extension.get("type") == "extension_CdxPropertiesExtension"
+        for prop in extension.get("extension_cdxProperty", [])
+        if isinstance(prop, dict) and "extension_cdxPropName" in prop
+    ]
 
 
 def _extension(properties: list[dict[str, str]]) -> list[dict[str, Any]]:
@@ -220,10 +231,10 @@ class SPDXGenerator(Generator):
         projection_version: int = 3,
         author: str | None = None,
     ) -> None:
-        if projection_version not in {3, 4}:
-            raise ValueError("SPDX projection_version must be 3 or 4")
+        if projection_version not in {3, 4, 5}:
+            raise ValueError("SPDX projection_version must be 3, 4 or 5")
         if author is not None and projection_version < 4:
-            raise ValueError("SPDX author option requires projection_version=4")
+            raise ValueError("SPDX author option requires projection_version=5 (or the 4 alias)")
         self._namespace = None if namespace is None else _validated_namespace(namespace)
         self._projection_version = projection_version
         cleaned_author = (
@@ -235,6 +246,16 @@ class SPDXGenerator(Generator):
         document = self._projection(aibom)
         require_valid(document, "spdx")
         return document
+
+    def generate_with_report(self, bom: AIBOM) -> ExportResult:
+        document = self.generate(bom)
+        header = next(node for node in document["@graph"] if node["type"] == "SpdxDocument")
+        report = next(
+            prop["value"]
+            for prop in _document_properties_from_extension(header)
+            if prop["name"] == "nexus-symbiote:lossReport"
+        )
+        return ExportResult(document, json.loads(report))
 
     def _ids(self, revision: str) -> _DocumentIds:
         if self._namespace is None:
@@ -249,11 +270,12 @@ class SPDXGenerator(Generator):
         native: dict[str, Any] | None = None,
         *,
         legacy_v2: bool = False,
+        legacy_v4: bool = False,
         legacy_locations: bool = False,
     ) -> dict[str, Any]:
         prepare(aibom)
         native = native_document(aibom) if native is None else native
-        v4 = self._projection_version == 4 and not legacy_v2
+        v4 = self._projection_version >= 4 and not legacy_v2
         # Native refs are BOM-local, and producers can reuse serial numbers across revisions.
         ids = self._ids(content_digest(native).removeprefix("sha256:"))
         ci = ids.creation
@@ -445,40 +467,49 @@ class SPDXGenerator(Generator):
                 for c in ai_pkgs
             ):
                 profiles.append("ai")
-            ds_pkgs = [c for c in components if c["type"] == "dataset_DatasetPackage"]
-            if ds_pkgs and all(
-                all(
-                    req in c
-                    for req in (
-                        "suppliedBy",
-                        "releaseTime",
-                        "software_packageVersion",
-                        "software_downloadLocation",
+            if legacy_v4:
+                # Reproduce the old assertion only when recovering projection 4.
+                ds_pkgs = [c for c in components if c["type"] == "dataset_DatasetPackage"]
+                if ds_pkgs and all(
+                    all(
+                        req in c
+                        for req in (
+                            "suppliedBy",
+                            "releaseTime",
+                            "software_packageVersion",
+                            "software_downloadLocation",
+                        )
                     )
-                )
-                and c.get("dataset_datasetType") != ["noAssertion"]
-                for c in ds_pkgs
-            ):
-                profiles.append("dataset")
+                    and c.get("dataset_datasetType") != ["noAssertion"]
+                    for c in ds_pkgs
+                ):
+                    profiles.append("dataset")
             if license_elements:
                 profiles.append("simpleLicensing")
         if used_no_assertion or (not v4 and license_relationships):
             profiles.append("expandedLicensing")
         profiles.append("extension")
 
+        projection = PROJECTION
+        if legacy_v2:
+            projection = PREVIOUS_PROJECTION
+        elif v4:
+            projection = PROJECTION_V4 if legacy_v4 else PROJECTION_V5
+        report = loss_report(aibom, self.format_name, native)
+        if projection == PROJECTION_V5 and any(
+            c["type"] == "dataset_DatasetPackage" for c in components
+        ):
+            report["normalizations"].append(
+                "Dataset profile withheld because the inventory lacks artifact build time and originator evidence."
+            )
         doc_props = [
-            *document_properties(aibom, self.format_name, native),
+            *document_properties(aibom, self.format_name, native, report=report),
             *(
                 [{"name": _AUTHOR_PROPERTY, "value": self._author}]
                 if v4 and self._author is not None
                 else []
             ),
-            {
-                "name": PROJECTION_PROPERTY,
-                "value": (
-                    PREVIOUS_PROJECTION if legacy_v2 else (PROJECTION_V4 if v4 else PROJECTION)
-                ),
-            },
+            {"name": PROJECTION_PROPERTY, "value": projection},
         ]
         doc = {
             "type": "SpdxDocument",
@@ -731,27 +762,23 @@ class SPDXGenerator(Generator):
         if len(docs) != 1:
             raise ValueError("expected exactly one SPDX document")
         doc = docs[0]
-        properties = [
-            {"name": prop["extension_cdxPropName"], "value": prop.get("extension_cdxPropValue", "")}
-            for extension in doc.get("extension", [])
-            if isinstance(extension, dict)
-            and extension.get("type") == "extension_CdxPropertiesExtension"
-            for prop in extension.get("extension_cdxProperty", [])
-            if isinstance(prop, dict) and "extension_cdxPropName" in prop
-        ]
+        properties = _document_properties_from_extension(doc)
         projection = declared_projection(properties)
         namespace = _document_namespace(doc["spdxId"])
         recovered, native = recover_native(properties)
         candidates: Iterable[dict[str, Any]]
-        if projection == PROJECTION_V4:
+        if projection in {PROJECTION_V4, PROJECTION_V5}:
             author_prop = next(
                 (p["value"] for p in properties if p["name"] == _AUTHOR_PROPERTY),
                 None,
             )
-            exporter = SPDXGenerator(namespace, projection_version=4, author=author_prop)
+            exporter = SPDXGenerator(namespace, projection_version=5, author=author_prop)
+            legacy_v4 = projection == PROJECTION_V4
             candidates = (
-                exporter._projection(recovered, native, legacy_locations=legacy)
-                for legacy in (False, True)
+                exporter._projection(
+                    recovered, native, legacy_v4=legacy_v4, legacy_locations=legacy_locations
+                )
+                for legacy_locations in ((False, True) if legacy_v4 else (False,))
             )
         elif projection in {PROJECTION, PREVIOUS_PROJECTION}:
             candidates = [
@@ -782,6 +809,7 @@ class SPDXGenerator(Generator):
         errors = spdx_errors(
             document,
             legacy_license=_legacy.NO_ASSERTION_LICENSE if projection is None else None,
+            legacy_dataset_profile=projection == PROJECTION_V4,
         )
         if errors:
             raise ValueError("invalid spdx export: " + "; ".join(errors[:10]))

@@ -158,6 +158,13 @@ def test_exact_prior_typed_download_location_can_be_recovered(exporter):
         field = "software_downloadLocation"
     assert reference[field] == "https://data.example.test/evaluation.csv"
     reference[field] = location
+    if isinstance(exporter, SPDXGenerator):
+        with pytest.raises(ValueError, match="projection conflicts"):
+            exporter.recover(document)
+        # Projection 4 predates the profile notice in the embedded loss report.
+        document = exporter._projection(bom, legacy_v4=True, legacy_locations=True)
+        reference = next(e for e in document["@graph"] if field in e)
+        assert reference[field] == location
     recovered = exporter.recover(document)
     assert recovered.components[0].properties["declared_download_location"] == location
     reference[field] = "https://data.example.test/unrelated.csv"

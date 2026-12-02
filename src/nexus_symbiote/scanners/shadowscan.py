@@ -31,6 +31,7 @@ from nexus_symbiote.core.models import (
     RiskAssessment,
     ToolComponent,
 )
+from nexus_symbiote.discovery_policy import REPORT_PATHS as REPORT_PATHS
 from nexus_symbiote.scanners.base import Scanner, ScanResult, SourceBudget
 from nexus_symbiote.scanners.credential_files import credential_gap
 from nexus_symbiote.utils.confined import ConfinedCollection
@@ -73,7 +74,6 @@ _RUN_EVENT_FIELDS = frozenset({"started_at", "finished_at"})
 _FINDING_RUN_EVENT_FIELDS = frozenset({"last_seen"})
 _CYCLONEDX_RUN_EVENT_FIELDS = frozenset({"serialNumber"})
 _CYCLONEDX_METADATA_RUN_EVENT_FIELDS = frozenset({"timestamp"})
-REPORT_PATHS = (".shadowscan/report.json", "shadowscan-report.json", "shadowscan.json")
 _ALLOWED_SURFACES = frozenset(
     {"code", "identity", "gateway", "lowcode", "saas", "cloud", "endpoint", "network", "runtime"}
 )
@@ -198,6 +198,8 @@ class ImportedReport:
     uncited_model_evidence: int = 0
     # Model evidence entries whose identifier and label the redactor has read.
     checked_model_evidence: int = 0
+    # Only used to verify operator expectations; the historical native projection is unchanged.
+    binding_conflicts: frozenset[str] = frozenset()
 
     def with_verification(self, verification: DiscoveryVerification) -> ImportedReport:
         """Return this report carrying a verified discovery record.
@@ -532,7 +534,7 @@ def _report_time(value: Any) -> str | None:
     return None
 
 
-def _report_binding(data: dict[str, Any]) -> tuple[str, str, str]:
+def _report_binding(data: dict[str, Any]) -> tuple[str, str, str, frozenset[str]]:
     """Repository, commit and time the report itself carries; ``"unknown"`` when absent.
 
     Native reports carry their run times (``finished_at``, else ``started_at``)
@@ -541,6 +543,7 @@ def _report_binding(data: dict[str, Any]) -> tuple[str, str, str]:
     Nothing is invented: a field the report does not carry stays unknown, and
     the digest in the verification record is what binds those exact bytes.
     """
+    conflicts: set[str] = set()
     repository = _clean_binding(data.get("repository"))
     commit = _clean_binding(data.get("commit"))
     report_time = _report_time(data.get("finished_at")) or _report_time(data.get("started_at"))
@@ -548,10 +551,25 @@ def _report_binding(data: dict[str, Any]) -> tuple[str, str, str]:
         meta = data.get("metadata")
         if isinstance(meta, dict):
             props = _properties(meta.get("properties", []))
-            repository = _clean_binding(props.get("shadowscan:repository")) or repository
-            commit = _clean_binding(props.get("shadowscan:commit")) or commit
+            cdx_repo = _clean_binding(props.get("shadowscan:repository"))
+            cdx_commit = _clean_binding(props.get("shadowscan:commit"))
+            if "repository" in data and "shadowscan:repository" in props and repository != cdx_repo:
+                conflicts.add("repository")
+            if (
+                "commit" in data
+                and "shadowscan:commit" in props
+                and (commit or "").lower() != (cdx_commit or "").lower()
+            ):
+                conflicts.add("commit")
+            repository = cdx_repo or repository
+            commit = cdx_commit or commit
             report_time = _report_time(meta.get("timestamp")) or report_time
-    return repository or "unknown", commit or "unknown", report_time or "unknown"
+    return (
+        repository or "unknown",
+        commit or "unknown",
+        report_time or "unknown",
+        frozenset(conflicts),
+    )
 
 
 def verify_discovery_report(
@@ -799,6 +817,7 @@ class ShadowScanImporter(Scanner):
                 result.source_unmapped_count = imported.unmapped_count
                 result.source_unmapped_indexes = imported.unmapped_indexes
                 result.discovery_verification = imported.discovery_verification
+                result.binding_conflicts = imported.binding_conflicts
                 result.surfaces_scanned.extend(("shadowscan:report", relative))
                 result.source_projection_limitations = list(imported.limitations)
                 report = imported
@@ -938,7 +957,7 @@ class ShadowScanImporter(Scanner):
         # to whatever repository/commit/time the report itself carries. No
         # signature is checked here, so an import without --bundle records
         # ``unverified``; that is the outcome, not a missing field.
-        repository, commit, report_time = _report_binding(data)
+        repository, commit, report_time, result.binding_conflicts = _report_binding(data)
         result.discovery_verification = DiscoveryVerification(
             report_digest=digest,
             report_content_digest=result.content_digest,

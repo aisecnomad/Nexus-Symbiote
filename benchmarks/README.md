@@ -23,7 +23,9 @@ The corpus is intentionally finite. Blind spots include real signed provider bun
 `aibom-bench/` is a separate, tool-agnostic benchmark for AI bill-of-materials
 tools: a generated ground-truth corpus of an agentic project, a scored
 specification ([SPEC.md](aibom-bench/SPEC.md)), a runner that traces each
-tool, and a graded report of ten tools ([REPORT.md](aibom-bench/REPORT.md)).
+tool, a graded report of ten tools ([REPORT.md](aibom-bench/REPORT.md)), and
+a dated `--strict` dual-corpus re-run on `main` (`3a73328b`) in
+[RERUN_2026-12-02.md](aibom-bench/RERUN_2026-12-02.md).
 Unlike the corpus above, it does compare tools, and its report says for every
 score whether it was verified by a run, read from source, or taken from
 documentation.

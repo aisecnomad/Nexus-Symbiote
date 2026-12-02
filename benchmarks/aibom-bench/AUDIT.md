@@ -73,7 +73,7 @@ byte-identical on corpus B as on A; Trusera, Cisco and cdxgen were not.
 
 | # | Tool | Total | Grade | D1 A | D1 B | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Nexus SymBiote | 73.0 | **B** | 1.75 | 0.75 | coverage halves on the independent corpus; safety, provenance, standards and determinism unchanged |
+| 1 | Nexus SymBiote | 78.0 | **B** | 3.0 | 0.75 | re-run at `3a73328b` (77.96 unrounded); corpus B recall rises to 0.437, still below the 0.45 anchor |
 | 2 | k8s-aibom | 59.0 | C (provisional) | N | N | runtime observer, graded from source |
 | 3 | agent-bom | 55.6 | C (capped, G3) | 1.5 | 1.5 | best coverage on both corpora; out-of-root hash and console escape stand |
 | 4 | Cisco AI BOM (Tier-1) | 37.0 | F (provisional, G1) | 1.5 | 0.75 | token copied from a launch argument; nondeterministic |
@@ -106,6 +106,32 @@ byte-identical on corpus B as on A; Trusera, Cisco and cdxgen were not.
   deliverable; the ranking is what they currently say.
 
 ## Corrections after publication
+
+**2026-12-02, Nexus SymBiote re-run at `3a73328b`.** Re-ran `nexus-symbiote`
+(`3a73328b`) across corpus A, `alt/depth64` and corpus B with the same isolated
+`HOME`, `SOURCE_DATE_EPOCH=1700000000` and `/aibom-run` path rewrite, and
+re-scored its entries in `results/scores.json`, `results/alt/scores.json` and
+`results/corpus-b/scores.json` in normal mode. Corpus A and B reproduce the recorded D1 scores under `--strict`.
+For `alt/depth64` the recorded normal-mode weighted recall is 0.725. Strict mode
+excludes the relocated prompt match and yields 0.721. All competing tools' raw outputs and `strace` summaries are
+untouched; the Darwin re-run carries no `strace` block (the Linux
+network-denied offline invariant runs in CI). The D6.1 and D6.2 ratings retain
+the [November Linux trace summaries](results/2026-11-18-linux-traces.json) at
+`a13b622`. No December trace measurement is available for either criterion. On corpus A, weighted recall
+rises from `0.555` to `0.725` (`55` of `76` items, `53` by own record type:
+`mcp-server` `0.778` to `0.944`, `model` `0.000` to `0.720` via the `source`
+collector, `prompt` `0.667` to `0.917`, `training` `0.000` to `0.500`,
+`guardrail` `0.000` to `1.000`), `decoy.zero-bin-as-model` is no longer
+triggered (`0` decoys hit), and `D1` on corpus A moves from `1.75` to `3.0`
+(`86.4`, grade A on corpus A alone). On corpus B, weighted recall rises from
+`0.357` to `0.437` (`21` of `53` items, `20` by own record type: `mcp-server`
+`0.667` to `1.000`, `prompt` `0.364` to `0.727`), `0.013` short of the `0.45`
+step threshold, so `D1_B` stays `0.75` and the two-corpus `D1` points move from
+`9.4` to `14.1`. Criterion `6.5` moves from `3` to `4` (`V`): control
+characters in identifiers are replaced with `U+FFFD` in JSON exports as well as
+text (`json_escaped_esc_files` is empty on both corpora). Every `C`-labeled
+criterion is left unchanged; `python grade.py` prints `78.0` (`77.96`
+unrounded).
 
 **2026-11-19, scratch paths and e-mail addresses removed from the raw outputs.**
 The files under `results/` are the tools' outputs as they were written, so 204 of

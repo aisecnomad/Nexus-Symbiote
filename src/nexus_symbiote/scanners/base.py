@@ -24,6 +24,7 @@ from nexus_symbiote.core.models import (
 )
 from nexus_symbiote.limits import Bound
 from nexus_symbiote.utils.confined import BoundedRecords, ConfinedCollection
+from nexus_symbiote.utils.github_actions import action_reference
 from nexus_symbiote.utils.secrets import holds_token_shape, redact_text
 
 MAX_CONFIG_BYTES = 4 * 1024 * 1024
@@ -192,6 +193,7 @@ class ScanResult:
     scanner_name: str
     components: list[AnyComponent] = field(default_factory=list)
     dependencies: list[DependencyEdge] = field(default_factory=list)
+    workflow_edges: list[DependencyEdge] = field(default_factory=list, kw_only=True)
     surfaces_scanned: list[str] = field(default_factory=list)
     surfaces_excluded: list[str] = field(default_factory=list)
     accepted_default_exclusions: list[str] = field(
@@ -209,6 +211,7 @@ class ScanResult:
     source_unmapped_indexes: list[int] = field(default_factory=list)
     discovery_verification: DiscoveryVerification | None = None
     accepted_default_names: set[str] = field(default_factory=set)
+    binding_conflicts: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.scan_failures, BoundedRecords):
@@ -341,6 +344,7 @@ class Scanner(ABC):
         result: ScanResult,
         *,
         inert_without: frozenset[str] | None = None,
+        workflow_actions: frozenset[str] | None = None,
     ) -> dict[str, Any] | None:
         """Parse ``text`` read from ``path`` as a bounded static YAML mapping.
 
@@ -348,6 +352,8 @@ class Scanner(ABC):
         tokens. With ``inert_without``, a document with no content, or one with an
         anchor, alias or tag but no scalar equal to any of those names, is an empty
         mapping: it cannot declare a key of that name, so it is never composed.
+        With ``workflow_actions``, so is a document, anchored or not, with no scalar that
+        names one of those repositories as a step's ``uses`` would (``action_reference``).
         """
         try:
             import yaml
@@ -368,18 +374,30 @@ class Scanner(ABC):
                 if index >= YAML_TOKEN_LIMIT:
                     raise ValueError("YAML token limit exceeded")
                 if isinstance(token, (yaml.AliasToken, yaml.AnchorToken, yaml.TagToken)):
-                    if inert_without is None:
+                    if inert_without is None and workflow_actions is None:
                         raise ValueError("unsupported YAML graph")
                     graph = True
                 elif isinstance(token, yaml.ScalarToken):
-                    named = named or (inert_without is not None and token.value in inert_without)
+                    if workflow_actions is not None:
+                        # An alias can point at an action name, including an escaped YAML
+                        # scalar. A document that never names an allowlisted repository,
+                        # in any spelling GitHub accepts, cannot gain one through an alias.
+                        reference = action_reference(token.value) if "@" in token.value else None
+                        if reference is not None and reference[0] in workflow_actions:
+                            named = True
+                    else:
+                        named = named or (
+                            inert_without is not None and token.value in inert_without
+                        )
                 if not isinstance(token, frame):
                     content = True
-            if inert_without is not None and (not content or (graph and not named)):
+            if (workflow_actions is not None and not named) or (
+                inert_without is not None and (not content or (graph and not named))
+            ):
                 return {}
             if graph:
                 raise ValueError("unsupported YAML graph")
-            data = parse_yaml_mapping(text)
+            data = parse_yaml_mapping(text, github_workflow=workflow_actions is not None)
         except (ValueError, RecursionError, OverflowError, IndexError, yaml.YAMLError):
             result.scan_failures.append(
                 f"{path.as_posix()}: YAML mapping parse failed or unsupported"
