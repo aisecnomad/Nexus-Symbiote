@@ -140,7 +140,8 @@ provider does not serve local weights (`ollama`) is `hosted`, which `trace-diff`
 `unobserved` when no trace names it; `trace-diff` reads a provider's other spellings,
 such as LiteLLM's `bedrock`, as OpenTelemetry's.
 Any `trust_remote_code` but a false literal, given to a call or in a dict of its options,
-such as `model_kwargs`, records that the model may run its own code. The flag is read by
+such as `model_kwargs` or the Sentence Transformers 6 `processor_kwargs`, records that the
+model may run its own code. The flag is read by
 position too, where the SDK's signature gives it one, at each place a release has had it:
 `SentenceTransformer` 7th (sentence-transformers 2.7) or 8th (3 to 5), `SparseEncoder` 8th (5.0 to
 5.3), `CrossEncoder` 7th or, in 3.1 to 3.4, 9th, `vllm.LLM` 4th (0.4.0) or 5th, and transformers'

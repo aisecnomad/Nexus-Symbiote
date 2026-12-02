@@ -7180,6 +7180,22 @@ def test_a_sparse_encoder_given_another_parameter_at_the_flag_place_is_a_gap(tmp
     assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
 
 
+@pytest.mark.parametrize("encoder", ["MultiVectorEncoder", "SparseEncoder"])
+@pytest.mark.parametrize("options", ["{'trust_remote_code': True}", "read_options()"])
+def test_encoder_processor_options_held_by_name_are_checked(
+    tmp_path: Path, encoder: str, options: str
+) -> None:
+    found, gaps = _loader_scan(
+        tmp_path, MORE + f"options = {options}\n{encoder}('org/model', processor_kwargs=options)\n"
+    )
+    if options == "read_options()":
+        assert found == {"org/model": None}
+        assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
+    else:
+        assert found == {"org/model": True}
+        assert gaps == []
+
+
 @pytest.mark.parametrize("method", ["__init__", "__new__", "from_pretrained"])
 def test_the_body_of_an_async_method_binds_nothing_in_its_class(tmp_path: Path, method: str):
     found, gaps = _loader_scan_all(
