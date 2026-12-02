@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "snapshot_cutoff_utc": "2026-10-01T00:00:00Z",
+  "cases": [
+    {
+      "id": "mcp-time",
+      "repository": "modelcontextprotocol/servers",
+      "revision": "2b97691152e14ce05c7148ee2e8e1647230b19ee",
+      "paths": ["src/time/src"],
+      "label_source": "src/time/README.md#available-tools",
+      "tools": ["get_current_time", "convert_time"],
+      "decoys": []
+    },
+    {
+      "id": "aws-documentation",
+      "repository": "awslabs/mcp",
+      "revision": "d80b52d8a8892f312c9191c5f6f9fe43bd85cd78",
+      "paths": ["src/aws-documentation-mcp-server/awslabs"],
+      "label_source": "src/aws-documentation-mcp-server/README.md#tools",
+      "tools": ["read_documentation", "search_documentation", "read_sections", "search_table", "recommend", "get_available_services"],
+      "decoys": []
+    },
+    {
+      "id": "gcp-cloud-run",
+      "repository": "GoogleCloudPlatform/cloud-run-mcp",
+      "revision": "b3628fd8fda139ffafa961c3e2889c82af01891c",
+      "paths": ["constants.js", "lib", "mcp-server.js", "package.json", "prompts.js", "tools"],
+      "label_source": "README.md#tools",
+      "negative_label_source": "README.md#prompts",
+      "tools": ["deploy-file-contents", "list-services", "get-service", "get-service-log", "deploy-local-folder", "list-projects", "create-project"],
+      "decoys": ["deploy", "logs"]
+    },
+    {
+      "id": "github-context",
+      "repository": "github/github-mcp-server",
+      "revision": "5a1a3866d4a681d771162d35680d6c7219eac3b0",
+      "paths": ["pkg/github/context_tools.go"],
+      "label_source": "README.md#L710-L721",
+      "tools": ["get_me", "get_team_members", "get_teams"],
+      "decoys": []
+    }
+  ]
+}
