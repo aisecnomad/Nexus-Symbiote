@@ -28,6 +28,7 @@ from nexus_symbiote.core.models import (
 )
 from nexus_symbiote.crosswalk_cli import register_crosswalk_commands
 from nexus_symbiote.digest_cli import register_digest_commands, source_date_epoch
+from nexus_symbiote.env_credentials import apply_env_credential_findings
 from nexus_symbiote.export_standard_cli import register_export_standard_commands
 from nexus_symbiote.graph import validate_graph
 from nexus_symbiote.graph_cli import register_graph_commands
@@ -1536,12 +1537,22 @@ def scan(
         failures_by["literal_credentials"] = scan_failures[literal_failure_count:]
     if len(surfaces_excluded) > literal_exclusion_count:
         excluded_by["literal_credentials"] = surfaces_excluded[literal_exclusion_count:]
-    # A file the literal collector refused was not read, so an entry for it is unused only
+    env_failure_count = len(scan_failures)
+    apply_env_credential_findings(
+        aibom,
+        root,
+        exclude_paths=policy.scan.exclude_paths,
+        failures=scan_failures,
+    )
+    if len(scan_failures) > env_failure_count:
+        failures_by["env_credentials"] = scan_failures[env_failure_count:]
+    # A file a credential collector refused was not read, so an entry for it is unused only
     # in this run, the same as one for a collector that did not complete.
     partial = (
         any(state != "complete" for state in scanner_status.values())
         or "literal_credentials" in failures_by
         or "literal_credentials" in excluded_by
+        or "env_credentials" in failures_by
     )
     if suppressed := _credential_allowlist_record(partial=partial):
         # A suppressed finding leaves the inventory; this is the record that it existed.

@@ -47,7 +47,7 @@ _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
 
 _ALLOW: ContextVar[CredentialAllowlist | None] = ContextVar("ns_credential_allowlist", default=None)
 # What each entry of the bound list suppressed in this run: entry index to the files, and
-# with each file the token digest, that it matched.
+# with each file the token digest, or "" for an env store matched by path, that it matched.
 _USED: ContextVar[dict[int, set[tuple[str, str]]] | None] = ContextVar(
     "ns_credential_allowlist_used", default=None
 )
@@ -93,10 +93,11 @@ class CredentialAllowlist(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     allow: list[AllowEntry] = Field(default_factory=list, max_length=_MAX_ENTRIES)
 
-    def matching(self, rel_path: str, digest: str) -> int | None:
-        """The first entry that names this token, or the file that holds it."""
+    def matching(self, rel_path: str, digest: str | None) -> int | None:
+        """The first entry that names this token, or the file that holds it. An env store
+        has no digest: its values are not hashed, so only a path entry names it."""
         for index, entry in enumerate(self.allow):
-            if entry.fingerprint is not None and entry.fingerprint == digest:
+            if entry.fingerprint is not None and digest is not None and entry.fingerprint == digest:
                 return index
             if entry.path is not None and path_glob_matches(entry.path, rel_path):
                 return index
@@ -305,9 +306,12 @@ def credential_allowlist_usage(
         kind = "fingerprint" if entry.fingerprint is not None else f"path {json.dumps(entry.path)}"
         matched = used.get(index, set())
         if matched:
-            files = len({rel_path for rel_path, _ in matched})
-            tokens = len({digest for _, digest in matched})
-            outcome = f"suppressed {tokens} distinct vendor token(s) in {files} file(s)"
+            files = len({rel_path for rel_path, digest in matched if digest})
+            tokens = len({digest for _, digest in matched if digest})
+            stores = len({rel_path for rel_path, digest in matched if not digest})
+            parts = [f"{tokens} distinct vendor token(s) in {files} file(s)"] if tokens else []
+            parts += [f"{stores} env file(s)"] if stores else []
+            outcome = f"suppressed {' and '.join(parts)}"
         else:
             outcome = "unused in a partial collection" if partial else "unused"
         lines.append(f"{source} credential allowlist entry {index + 1} ({kind}): {outcome}")
@@ -324,4 +328,16 @@ def credential_suppressed(literal: str, *, rel_path: str) -> bool:
     if index is None:
         return False
     _note(index, rel_path, digest)
+    return True
+
+
+def credential_path_suppressed(rel_path: str) -> bool:
+    """Whether a path entry names this env store, whose assignments are not hashed."""
+    allow = _ALLOW.get()
+    if allow is None or not allow.allow:
+        return False
+    index = allow.matching(rel_path, None)
+    if index is None:
+        return False
+    _note(index, rel_path, "")
     return True

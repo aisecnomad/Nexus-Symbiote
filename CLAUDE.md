@@ -41,6 +41,7 @@ src/nexus_symbiote/
   literal_credentials.py               — Vendor token shapes in collected sources, recorded by location with an optional keyed HMAC
   credential_allowlist.py              — Explicit fingerprint or path-glob allowlist for vendor-shaped credential findings
   source_unicode.py                    — Mixed-script and hidden characters in collected code and Dockerfiles
+  env_credentials.py                   — `.env` assignments by key and vendor type; values are not hashed
   cli.py, live_cli.py, runtime_cli.py, supply_chain_cli.py — Click CLI entrypoints
 ```
 
