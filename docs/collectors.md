@@ -73,7 +73,7 @@ unknown.
 ## Declarations in application source
 
 The `source` collector uses CPython's source encoding rules and parses files whose imports may name
-a known SDK. It never imports or executes project code or contacts the SDK. Project modules take
+a known SDK or a module that exports a known loader subclass. It never imports or executes project code or contacts the SDK. Project modules take
 precedence when an import resolves to them, including a local `agents` package or `agents.researcher`.
 
 The collector reads model keywords (`model=` and variants, deployment names, `llm=` and
@@ -170,7 +170,7 @@ bound more than once when each binding makes the same loader and adds nothing, a
 method or hook, and `cls` in a class method of such a class; `super().__init__(...)` and
 `super().from_pretrained(...)` in a class that extends a loader, and `Loader.__init__(self, ...)` or
 `Base.__init__(self, ...)` of a class of the project that extends one, are calls of the loader
-itself, as is a call of `type(name, bases, namespace)` where it is written. A class of another module is not followed. The call is recorded as
+itself, as is a call of `type(name, bases, namespace)` where it is written. Direct imports of a module-level loader subclass, including qualified calls and import aliases, use the bases in its defining file. An earlier SDK mixin with an unknown implementation makes the call unresolved. A direct write to an imported loader’s constructor or loading method produces a coverage gap at the write. A wildcard import that can supply a known project loader produces a gap at its call. A fixed literal `__all__` narrows the imported names, and a local parameter shadows the wildcard binding. A loader that assigns an instance of an imported project descriptor with a declared `__set_name__` hook to a class attribute is treated as an unread constructor. The call is recorded as
 the bases give it, and a coverage gap says that the class is read through its bases in its file
 only: another module of the project, or the data of a program, may change it, which the collector
 does not follow. No class of a file is read that way when the file may
@@ -189,6 +189,16 @@ position; a class that extends no loader is no call of one. Without it,
 the model collector reads a `./` or `../` path, a weight file and a weight loader's directory of
 recorded weights.
 
+A chain of simple assignments preserves a loader class's identity. A call through a nested
+project class, a loader selected from a local container, or a class built with indirect
+`type()` bases produces a coverage gap when the source identifies a possible loader.
+Passing the class method's receiver to a runner such as `map` also produces a gap.
+
+A class method's first parameter retains its class when annotated or referenced from a closure.
+Another decorator or a mutation in the defining file makes the call uncertain. An explicit
+`super` call naming a different class also leaves the target uncertain. A model name held in a
+local constant, or an opaque keyword pack given to an overridden loader, produces a coverage gap.
+
 What the reader knows is there and cannot read is a coverage gap:
 
 - a file it cannot open, read or decode, one larger than `file-bytes`, and a link to a
@@ -198,12 +208,12 @@ What the reader knows is there and cannot read is a coverage gap:
 - a file that imports an SDK by a name a module of the project also has;
 - a model argument bound in another module of the project;
 - a reflective read or change to an SDK class or module using `getattr`, `setattr`, `delattr`,
-  `type.__setattr__`, `object.__setattr__`, `operator.attrgetter` or `operator.methodcaller`.
+  `type.__setattr__`, `object.__setattr__`, their `__delattr__` counterparts, `operator.attrgetter` or `operator.methodcaller`.
   The reader reports access to a loader, a model call, a class, or an attribute with a dynamic
   name. It also checks lookups through `vars(Class)` or `Class.__dict__`, including `.get(name)`
   and values saved for later. A starred argument pack with an unknown receiver can produce
   a gap in ordinary application code. Changing a method of a weights loader counts for any
-  attribute name, including `__defaults__`.
+  attribute name, including `__defaults__`. Writes to a known loader function’s defaults, keyword defaults or closure also produce a gap when the function is held under a local alias.
 - an attribute that loads a model (`from_pretrained`, a model call, `__new__`) of a weights
   loader, or an attribute of one of them, assigned, deleted or bound by a `for`, `with` or
   comprehension target (`AutoModel.from_pretrained = ...`,

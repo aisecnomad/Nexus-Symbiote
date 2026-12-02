@@ -6444,10 +6444,8 @@ def test_a_class_bound_twice_is_not_read_in_a_file_that_may_change_a_class(
     assert gaps == [given("app.py", _ends_at(program))]
 
 
-@pytest.mark.parametrize(("hops", "read"), [(1, True), (3, True), (4, False), (7, False)])
-def test_an_alias_is_read_as_the_class_up_to_the_depth_a_class_is(
-    tmp_path: Path, hops: int, read: bool
-):
+@pytest.mark.parametrize("hops", [1, 3, 4, 7])
+def test_simple_aliases_preserve_the_loader_across_inheritance_depth(tmp_path: Path, hops: int):
     aliases = "".join(f"M{n} = {'Mine' if n == 1 else f'M{n - 1}'}\n" for n in range(1, hops + 1))
     program = (
         "class Mine(SentenceTransformer): ...\n"
@@ -6455,8 +6453,8 @@ def test_an_alias_is_read_as_the_class_up_to_the_depth_a_class_is(
         + f"M{hops}('org/model', trust_remote_code=True)\n"
     )
     found, gaps = _loader_scan_all(tmp_path, program)
-    assert found == ({"org/model": True} if read else {})
-    assert len(gaps) == int(read) and all(THROUGH in gap for gap in gaps)
+    assert found == {"org/model": True}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
 
 
 def test_a_class_bound_over_and_over_and_called_over_and_over_ends_in_a_gap_of_the_file(
@@ -6625,6 +6623,192 @@ def test_a_loader_method_of_a_class_made_by_type_is_read_as_the_loader(tmp_path:
     assert len(gaps) == 1 and THROUGH in gaps[0]
 
 
+@pytest.mark.parametrize("also_imports_sdk", [False, True])
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "class Loader(SentenceTransformer): pass",
+        "class Meta(type): pass\nclass Loader(SentenceTransformer, metaclass=Meta): pass",
+        "class Loader(SentenceTransformer): pass\nLoader.__init__ = adjust",
+    ],
+)
+def test_a_star_imported_loader_is_never_a_clean_keyword_record(
+    tmp_path: Path, also_imports_sdk: bool, definition: str
+):
+    result = scan(
+        tmp_path,
+        {
+            "loaders.py": "from sentence_transformers import SentenceTransformer\n" + definition,
+            "client.py": ("import openai\n" if also_imports_sdk else "") + "from loaders import *\n"
+            "Loader(model_name_or_path='org/model')\n",
+        },
+    )
+    assert not models(result)
+    assert any(gap.startswith("client.py:") and GIVEN in gap for gap in result.surfaces_excluded)
+
+
+@pytest.mark.parametrize(
+    ("exports", "callee", "expect_gap"),
+    [
+        ("__all__ = []", "Loader", False),
+        ("", "_Loader", False),
+        ("__all__ = ['_Loader']", "_Loader", True),
+    ],
+)
+def test_a_star_import_consults_the_defining_modules_exported_names(
+    tmp_path: Path, exports: str, callee: str, expect_gap: bool
+):
+    result = scan(
+        tmp_path,
+        {
+            "loaders.py": f"from sentence_transformers import SentenceTransformer\nclass {callee}(SentenceTransformer): pass\n{exports}\n",
+            "client.py": f"from loaders import *\n{callee}('org/model')\n",
+        },
+    )
+    assert not models(result)
+    assert bool(result.surfaces_excluded) is expect_gap
+
+
+def test_a_local_parameter_shadows_a_star_imported_class(tmp_path: Path):
+    result = scan(
+        tmp_path,
+        {
+            "loaders.py": "from transformers import AutoModel\nclass Loader(AutoModel): pass\n",
+            "client.py": "from loaders import *\ndef display(Loader): return Loader('label')\n",
+        },
+    )
+    assert not models(result)
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "imported", ["from descriptors import Field as F", "import descriptors as fields"]
+)
+@pytest.mark.parametrize("hook", [True, False])
+def test_a_descriptor_class_imported_into_a_loader_body_can_rewrite_its_owner(
+    tmp_path: Path, imported: str, hook: bool
+):
+    receiver = "F" if imported.startswith("from ") else "fields.Field"
+    result = scan(
+        tmp_path,
+        {
+            "descriptors.py": "class Field:\n    "
+            + ("def __set_name__(self, owner, name): pass" if hook else "pass"),
+            "model.py": "from sentence_transformers import SentenceTransformer\n"
+            + imported
+            + f"\nclass Loader(SentenceTransformer):\n    field = {receiver}()\nLoader('org/model')\n",
+        },
+    )
+    if hook:
+        assert not models(result)
+        assert any(GIVEN in gap for gap in result.surfaces_excluded)
+    else:
+        assert set(models(result)) == {"org/model"}
+        assert all(GIVEN not in gap for gap in result.surfaces_excluded)
+
+
+def test_issue_496_cross_module_subclass_and_cross_module_patching(tmp_path: Path):
+    # Row 2: class defined in base.py and imported/called in app.py.
+    res = scan(
+        tmp_path / "cross_import",
+        {
+            "base.py": "from sentence_transformers import SentenceTransformer\nclass Base(SentenceTransformer): pass\n",
+            "app.py": "from base import Base\nBase('org/model', trust_remote_code=True)\n",
+        },
+    )
+    assert {name: comp.trust_remote_code for name, comp in models(res).items()} == {
+        "org/model": True
+    }
+
+    # Row 22: class defined in app.py and patched in patcher.py.
+    res2 = scan(
+        tmp_path / "cross_patch",
+        {
+            "app.py": "from sentence_transformers import SentenceTransformer\nclass Mine(SentenceTransformer): pass\n",
+            "patcher.py": "import app\napp.Mine.__init__ = lambda self, n: None\n",
+        },
+    )
+    assert any(_ASSIGNED in gap for gap in res2.surfaces_excluded), res2.surfaces_excluded
+
+
+def test_issue_496_sdk_mixin_before_weights_loader_is_not_read_as_plain(tmp_path: Path):
+    # Row 14: an SDK mixin that is not a weights loader precedes AutoModel in the MRO.
+    found, _ = _loader_scan(
+        tmp_path,
+        "from huggingface_hub import PyTorchModelHubMixin\n"
+        "class M(PyTorchModelHubMixin, AutoModel): pass\n"
+        "M.from_pretrained('org/model')\n",
+    )
+    assert found == {}
+
+
+@pytest.mark.parametrize("consumer", ["a_client.py", "z_client.py"])
+@pytest.mark.parametrize("direct_sdk", [True, False])
+def test_an_imported_loader_export_is_resolved_independently_of_scan_order(
+    tmp_path: Path, consumer: str, direct_sdk: bool
+):
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/loaders.py": ("from transformers import AutoModel\nclass Loader(AutoModel): pass\n"),
+        consumer: ("import openai\n" if direct_sdk else "")
+        + "import pkg.loaders as backend\n"
+        + "backend.Loader.from_pretrained('org/model', trust_remote_code=True)\n",
+    }
+    result = scan(tmp_path, files)
+    assert {n: m.trust_remote_code for n, m in models(result).items()} == {"org/model": True}
+    assert any("imported loader class" in gap for gap in result.surfaces_excluded)
+
+
+def test_an_imported_class_with_its_own_loader_method_does_not_invent_a_model(tmp_path: Path):
+    files = {
+        "loaders.py": (
+            "from transformers import AutoModel\nclass Loader(AutoModel):\n"
+            "    @classmethod\n    def from_pretrained(cls, name): return None\n"
+        ),
+        "client.py": "from loaders import Loader as target\ntarget.from_pretrained('org/model')\n",
+    }
+    result = scan(tmp_path, files)
+    assert not models(result)
+    assert any("callee the project defines" in gap for gap in result.surfaces_excluded)
+
+
+def test_a_shadowed_loader_import_does_not_turn_an_ordinary_call_into_a_model(tmp_path: Path):
+    files = {
+        "loaders.py": "from transformers import AutoModel\nclass Loader(AutoModel): pass\n",
+        "client.py": (
+            "from loaders import Loader\ndef metric(Loader):\n"
+            "    return Loader.from_pretrained('metric/name')\n"
+            "class Metrics: pass\nMetrics.__init__ = print\n"
+        ),
+    }
+    result = scan(tmp_path, files)
+    assert not models(result)
+    assert not result.surfaces_excluded
+
+
+def test_a_relative_package_export_is_followed(tmp_path: Path):
+    files = {
+        "pkg/__init__.py": (
+            "from sentence_transformers import SentenceTransformer\n"
+            "class Encoder(SentenceTransformer): pass\n"
+        ),
+        "pkg/client.py": "from . import Encoder\nEncoder('org/model', trust_remote_code=True)\n",
+    }
+    result = scan(tmp_path, files)
+    assert {n: m.trust_remote_code for n, m in models(result).items()} == {"org/model": True}
+
+
+def test_an_importing_file_over_the_syntax_limit_produces_a_coverage_gap(tmp_path: Path):
+    files = {
+        "loaders.py": "from transformers import AutoModel\nclass Loader(AutoModel): pass\n",
+        "client.py": "from loaders import Loader\n" + "# comment\n" * 40,
+    }
+    with limits.applied(limits.resolve(["syntax-bytes=256"], {})):
+        result = scan(tmp_path, files)
+    assert not models(result)
+    assert any("client.py" in gap and "syntax-bytes" in gap for gap in result.surfaces_excluded)
+
+
 def test_a_class_is_worked_out_once_for_each_depth_it_is_reached_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -6689,6 +6873,81 @@ def test_a_name_that_is_not_the_class_of_a_class_method_is_not_read_as_the_class
     found, gaps = _loader_scan_all(tmp_path, program)
     assert found == {}
     assert gaps == []
+
+
+@pytest.mark.parametrize(
+    ("binding", "body"),
+    [
+        ("classmethod", "return cls('org/model', trust_remote_code=True)"),
+        ("classmethod", "return (lambda: cls('org/model', trust_remote_code=True))()"),
+        (
+            "alias",
+            "def make(): return cls('org/model', trust_remote_code=True)\n        return make()",
+        ),
+    ],
+)
+def test_a_bound_class_receiver_keeps_its_identity_across_annotations_and_closures(
+    tmp_path: Path, binding: str, body: str
+):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        f"alias = classmethod\nclass Model(SentenceTransformer):\n    @{binding}\n"
+        f"    def make(cls: type):\n        {body}\n",
+    )
+    assert found == {"org/model": True}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "class Model(SentenceTransformer):\n    @wrap\n    @classmethod\n"
+        + "    def make(cls: type): return cls('org/model')\n",
+        "class Model(SentenceTransformer):\n    @classmethod\n"
+        + "    def make(cls: type): return cls('org/model')\nModel.__init__ = build\n",
+        "class Other(SentenceTransformer): ...\nclass Helper(SentenceTransformer):\n"
+        + "    @staticmethod\n    def run(instance): super(Other, instance).__init__('org/model')\n",
+        "MODEL = 'org/model'\nclass Model(SentenceTransformer):\n"
+        + "    def __init__(self, n): ...\nModel(MODEL)\n",
+    ],
+)
+def test_a_loader_with_an_unread_implementation_has_no_model_record(tmp_path: Path, program: str):
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {}
+    assert any(GIVEN in gap for gap in gaps)
+
+
+@pytest.mark.parametrize(
+    ("argument", "expect_gap"),
+    [("**options", True), ("**{}", False), ("**{'batch_size': 8}", False)],
+)
+def test_an_overridden_loader_reports_an_opaque_keyword_pack(
+    tmp_path: Path, argument: str, expect_gap: bool
+):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        "class Model(AutoModel):\n    @classmethod\n"
+        "    def from_pretrained(cls, **opts): ...\n"
+        f"options = read_options()\nModel.from_pretrained({argument})\n",
+    )
+    assert found == {}
+    assert bool(gaps) is expect_gap
+    assert all(UNREAD in gap for gap in gaps)
+
+
+def test_a_nested_parameter_shadows_the_bound_class_receiver(tmp_path: Path):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        "class Model(SentenceTransformer):\n    @classmethod\n"
+        "    def make(cls: type): return (lambda cls: cls('label'))(str)\n",
+    )
+    assert found == {} and gaps == []
+
+
+def test_many_calls_of_a_name_bound_to_ordinary_factory_results_stay_within_budget(tmp_path: Path):
+    program = "fn = make()\n" * 800 + "fn()\n" * 800
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {} and gaps == []
 
 
 def test_a_class_method_of_a_class_that_changes_how_its_loader_is_built_is_a_gap(tmp_path: Path):
@@ -8302,3 +8561,40 @@ def test_an_alias_of_a_class_that_overrides_from_pretrained_gaps_whatever_its_na
     result = scan(tmp_path, {"app.py": app})
     assert models(result) == {}
     assert list(result.surfaces_excluded) == [given("app.py", 6)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "bases = (SentenceTransformer,)\nM = type('M', bases, {})\nM('org/model')",
+        "bases = (SentenceTransformer,)\nM = type('M', (*bases,), {})\nM('org/model')",
+        "class Outer:\n    class Mine(SentenceTransformer): pass\nOuter.Mine('org/model')",
+        "class Outer:\n    class Mine(AutoModel): pass\nOuter.Mine.from_pretrained('org/model')",
+        "class Mine(SentenceTransformer): pass\nreg = [Mine]\nreg[0]('org/model')",
+        "class Mine(AutoModel): pass\nreg = {'m': Mine}\nreg['m'].from_pretrained('org/model')",
+        "class Mine(SentenceTransformer):\n    @classmethod\n    def run(cls): return list(map(cls, ['org/model']))",
+        "from threading import Thread\nclass Mine(SentenceTransformer):\n    @classmethod\n    def run(cls): return Thread(target=cls, args=('org/model',))",
+        "class Mine(SentenceTransformer):\n    @classmethod\n    def run(cls): return [cls][0]('org/model')",
+    ],
+)
+def test_indirect_local_loader_forms_report_a_gap(tmp_path: Path, body: str):
+    found, gaps = _loader_scan_all(tmp_path, body + "\n")
+    assert not found
+    assert len(gaps) == 1
+    assert "not inventoried" in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Outer:\n    class Plain: pass\nOuter.Plain('org/model')",
+        "class Plain: pass\nreg = [Plain]\nreg[0]('org/model')",
+        "class Mine(SentenceTransformer): pass\nreg = (Mine, str)\nreg[1]('org/model')",
+        "class Mine(SentenceTransformer): pass\nreg = {'m': Mine, 'other': str}\nreg['other']('org/model')",
+        "class Plain:\n    @classmethod\n    def run(cls): return list(map(cls, ['org/model']))",
+        "B = (object,)\nM = type('M', B, {})\nM('org/model')",
+    ],
+)
+def test_unrelated_local_selections_remain_complete(tmp_path: Path, body: str):
+    found, gaps = _loader_scan_all(tmp_path, body + "\n")
+    assert not found and not gaps
