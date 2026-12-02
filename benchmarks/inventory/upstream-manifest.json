@@ -25,9 +25,10 @@
       "repository": "GoogleCloudPlatform/cloud-run-mcp",
       "revision": "b3628fd8fda139ffafa961c3e2889c82af01891c",
       "paths": ["constants.js", "lib", "mcp-server.js", "package.json", "prompts.js", "tools"],
-      "label_source": "README.md#tools",
+      "label_source": "tools/tools.js#registerTools and the registerTool calls in tools/register-tools.js",
+      "label_note": "README.md#tools at this revision lists seven names spelled with hyphens (deploy-file-contents, list-services, get-service, get-service-log, deploy-local-folder, list-projects, create-project) and omits deploy_container_image. None of the hyphenated names occurs in the scanned paths. The code registers all eight underscore names below in local mode and five of them, deploy_container_image included, in remote mode; create_project, deploy_local_folder and list_projects are local only, as the README says.",
       "negative_label_source": "README.md#prompts",
-      "tools": ["deploy-file-contents", "list-services", "get-service", "get-service-log", "deploy-local-folder", "list-projects", "create-project"],
+      "tools": ["deploy_file_contents", "list_services", "get_service", "get_service_log", "deploy_local_folder", "list_projects", "create_project", "deploy_container_image"],
       "decoys": ["deploy", "logs"]
     },
     {

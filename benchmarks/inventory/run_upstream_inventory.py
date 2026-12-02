@@ -1,16 +1,14 @@
-"""Measure static MCP tool recall against labels published by upstream maintainers."""
+"""Measure static MCP tool recall against labels taken from pinned upstream sources."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import platform
 import re
 import shutil
 import subprocess
-import tarfile
 import tempfile
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -31,10 +29,14 @@ MANIFEST = DIRECTORY / "upstream-manifest.json"
 COUNT_KEYS = ("tp", "fp", "tn", "fn", "unknown_positive_labels", "unknown_negative_labels")
 _HEX_REVISION = re.compile(r"^[0-9a-f]{40}$")
 _SAFE_CASE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
-MAX_ARCHIVE_MEMBERS = 4096
-MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
-# Includes tar headers and padding, in addition to the extracted source bytes.
-MAX_TAR_BYTES = 80 * 1024 * 1024
+MAX_SNAPSHOT_FILES = 4096
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024
+HARNESS = ("run_upstream_inventory.py", "run_inventory.py")
+_TREE_ENTRY = re.compile(
+    rb"(?P<mode>100644|100755) blob (?P<oid>[0-9a-f]{40}) +(?P<size>[0-9]+)\t(?P<path>.+)",
+    re.DOTALL,
+)
 
 
 def _validate_case(case: dict[str, Any]) -> tuple[str, str, list[str]]:
@@ -64,50 +66,124 @@ def _validate_case(case: dict[str, Any]) -> tuple[str, str, list[str]]:
     return case_id, revision, list(paths)
 
 
-def _extract_bounded_tar(raw: bytes, root: Path) -> None:
-    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
-        members = []
-        total_bytes = 0
-        for member in archive:
-            if len(members) == MAX_ARCHIVE_MEMBERS:
-                raise ValueError(f"Archive exceeds {MAX_ARCHIVE_MEMBERS} member limit")
-            members.append(member)
-            if member.size < 0:
-                raise ValueError(f"Negative tar member size: {member.name!r}")
-            total_bytes += member.size
-            if total_bytes > MAX_ARCHIVE_BYTES:
-                raise ValueError(f"Archive exceeds {MAX_ARCHIVE_BYTES} byte extraction limit")
-        archive.extractall(root, members=members, filter="data")
-
-
-def scan_snapshot(snapshot: Path, revision: str, paths: list[str]) -> ScanResult:
-    """Read tracked source bytes at the pinned revision without checking out or running it."""
-    if not _HEX_REVISION.fullmatch(revision):
-        raise ValueError(f"Revision must be a 40-char lowercase hex SHA: {revision!r}")
+def _git(snapshot: Path, *args: str, feed: bytes = b"", limit: int) -> bytes:
+    """Run Git on a bare snapshot without replace refs; read at most ``limit`` bytes."""
     git = shutil.which("git")
     if git is None:
         raise RuntimeError("Git is required to read the pinned snapshots")
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory) / "source"
-        root.mkdir()
-        args = [git, "--git-dir", str(snapshot), "archive", "--format=tar", revision, "--", *paths]
-        with subprocess.Popen(args, stdout=subprocess.PIPE) as process:  # noqa: S603
+    command = [git, "--no-replace-objects", "--literal-pathspecs", "--git-dir", str(snapshot)]
+    command.extend(args)
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write(feed)
+        stdin.seek(0)
+        with subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE) as process:  # noqa: S603
             assert process.stdout is not None
             deadline = Timer(60, process.kill)
             deadline.start()
             try:
-                raw = process.stdout.read(MAX_TAR_BYTES + 1)
-                if len(raw) > MAX_TAR_BYTES:
-                    raise ValueError(f"Archive exceeds {MAX_TAR_BYTES} byte staging limit")
+                raw = process.stdout.read(limit + 1)
+                if len(raw) > limit:
+                    raise ValueError(f"Git output exceeds {limit} byte staging limit")
                 if status := process.wait():
-                    raise subprocess.CalledProcessError(status, args)
+                    raise subprocess.CalledProcessError(status, command)
             finally:
                 process.kill()
                 deadline.cancel()
                 deadline.join()
-        _extract_bounded_tar(raw, root)
+    return raw
+
+
+def _listing(snapshot: Path, revision: str, paths: list[str]) -> list[tuple[str, str, int]]:
+    """List the regular files under the manifest paths as (path, blob id, size)."""
+    raw = _git(
+        snapshot,
+        "ls-tree",
+        "-r",
+        "-l",
+        "-z",
+        "--full-tree",
+        revision,
+        "--",
+        *paths,
+        limit=MAX_GIT_OUTPUT_BYTES,
+    )
+    entries: list[tuple[str, str, int]] = []
+    for record in raw.split(b"\0")[:-1]:
+        match = _TREE_ENTRY.fullmatch(record)
+        if match is None:
+            raise ValueError(f"Unsupported tree entry in snapshot: {record[:200]!r}")
+        path = match["path"].decode("utf-8")
+        if any(part in {"", ".", ".."} for part in path.split("/")):
+            raise ValueError(f"Unsafe tree path in snapshot: {path!r}")
+        entries.append((path, match["oid"].decode("ascii"), int(match["size"])))
+        if len(entries) > MAX_SNAPSHOT_FILES:
+            raise ValueError(f"Snapshot exceeds {MAX_SNAPSHOT_FILES} file limit")
+    for rel in paths:
+        if not any(path == rel or path.startswith(rel + "/") for path, _, _ in entries):
+            raise ValueError(f"Manifest path {rel!r} has no files at {revision}")
+    if sum(size for _, _, size in entries) > MAX_SNAPSHOT_BYTES:
+        raise ValueError(f"Snapshot exceeds {MAX_SNAPSHOT_BYTES} byte extraction limit")
+    return entries
+
+
+def materialize(snapshot: Path, revision: str, paths: list[str], root: Path) -> dict[str, Any]:
+    """Write the blobs under ``paths`` at ``revision`` to ``root`` and bind them.
+
+    Blobs are read with ``cat-file``, so no attributes, filters or replace refs apply,
+    and each blob must hash to its tree entry's object id.
+    """
+    if not _HEX_REVISION.fullmatch(revision):
+        raise ValueError(f"Revision must be a 40-char lowercase hex SHA: {revision!r}")
+    resolved = _git(
+        snapshot, "rev-parse", f"{revision}^{{commit}}", f"{revision}^{{tree}}", limit=128
+    ).split()
+    if len(resolved) != 2 or resolved[0].decode("ascii") != revision:
+        raise ValueError(f"Snapshot does not hold commit {revision}")
+    entries = _listing(snapshot, revision, paths)
+    feed = b"".join(oid.encode("ascii") + b"\n" for _, oid, _ in entries)
+    raw = _git(
+        snapshot,
+        "cat-file",
+        "--batch",
+        feed=feed,
+        limit=sum(size for _, _, size in entries) + 128 * len(entries),
+    )
+    digests: dict[str, str] = {}
+    offset = 0
+    for path, oid, size in entries:
+        header_end = raw.index(b"\n", offset)
+        if raw[offset:header_end] != f"{oid} blob {size}".encode("ascii"):
+            raise ValueError(f"Snapshot object for {path!r} does not match its tree entry")
+        data = raw[header_end + 1 : header_end + 1 + size]
+        offset = header_end + 2 + size
+        framed = b"blob %d\0" % len(data) + data
+        if len(data) != size or hashlib.sha1(framed, usedforsecurity=False).hexdigest() != oid:
+            raise ValueError(f"Snapshot blob for {path!r} does not hash to {oid}")
+        target = root.joinpath(*path.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        digests[path] = hashlib.sha256(data).hexdigest()
+    if offset != len(raw):
+        raise ValueError("Unexpected trailing Git output while reading the snapshot")
+    listing = json.dumps(digests, sort_keys=True, separators=(",", ":")).encode()
+    return {
+        "tree": resolved[1].decode("ascii"),
+        "files": len(digests),
+        "bytes": sum(size for _, _, size in entries),
+        "sha256": hashlib.sha256(listing).hexdigest(),
+    }
+
+
+def scan_snapshot(
+    snapshot: Path, revision: str, paths: list[str]
+) -> tuple[ScanResult, dict[str, Any]]:
+    """Scan the tracked source bytes at the pinned revision without checking out or running it."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "source"
+        root.mkdir()
+        binding = materialize(snapshot, revision, paths, root)
         with enforce(Mode.OFFLINE):
-            return MCPScanner().scan(root)
+            return MCPScanner().scan(root), binding
 
 
 def run(snapshots: Path, *, manifest_path: Path = MANIFEST) -> dict[str, Any]:
@@ -125,7 +201,7 @@ def run(snapshots: Path, *, manifest_path: Path = MANIFEST) -> dict[str, Any]:
         if case_id in case_ids:
             raise ValueError(f"Duplicate manifest case id: {case_id!r}")
         case_ids.add(case_id)
-        result = scan_snapshot(snapshots / case_id, revision, paths)
+        result, snapshot = scan_snapshot(snapshots / case_id, revision, paths)
         predicted = {item.name for item in result.components if isinstance(item, ToolComponent)}
         failures = sorted(result.scan_failures)
         exclusions = sorted(result.surfaces_excluded)
@@ -140,6 +216,7 @@ def run(snapshots: Path, *, manifest_path: Path = MANIFEST) -> dict[str, Any]:
             {
                 "case": case_id,
                 "revision": revision,
+                "snapshot": snapshot,
                 "expected_not_found": sorted(set(case["tools"]) - predicted),
                 "explicit_decoys_reported": sorted(set(case["decoys"]) & predicted),
                 "counts": counts,
@@ -152,8 +229,11 @@ def run(snapshots: Path, *, manifest_path: Path = MANIFEST) -> dict[str, Any]:
         key: value for key, value in materials().items() if key.startswith("package/")
     }
     return {
-        "scope": "documented names in four pinned MCP tool surfaces",
+        "scope": "labelled tool names in four pinned MCP tool surfaces",
         "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        "harness_sha256": {
+            name: hashlib.sha256((DIRECTORY / name).read_bytes()).hexdigest() for name in HARNESS
+        },
         "scanner_version": nexus_symbiote.__version__,
         "scanner_materials_sha256": hashlib.sha256(
             json.dumps(package_materials, sort_keys=True).encode()
