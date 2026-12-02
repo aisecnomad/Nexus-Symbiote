@@ -241,6 +241,30 @@ def test_reader_time_never_overrides_native_time_or_accepts_malformed_time():
         CycloneDXGenerator.recover(document, allow_reader_timestamp=True)
 
 
+def test_a_time_a_reader_added_is_a_conflict_unless_the_caller_asks_to_discard_it():
+    original = fixture_bom()
+    original.metadata.timestamp = None
+    document = CycloneDXGenerator().generate(original)
+    assert "timestamp" not in document["metadata"]
+    document["metadata"]["timestamp"] = "2026-01-01T00:00:00Z"
+    with pytest.raises(ValueError, match="conflicts"):
+        CycloneDXGenerator.recover(document)
+    with pytest.raises(ValueError, match="conflicts"):
+        CycloneDXGenerator.recover(document, allow_reader_timestamp=False)
+    recovered = CycloneDXGenerator.recover(document, allow_reader_timestamp=True)
+    assert recovered.metadata.timestamp is None
+    assert native_document(recovered) == native_document(original)
+
+
+def test_the_option_leaves_the_time_of_an_export_that_has_one_as_it_was():
+    original = fixture_bom()
+    assert original.metadata.timestamp is not None
+    document = CycloneDXGenerator().generate(original)
+    recovered = CycloneDXGenerator.recover(document, allow_reader_timestamp=True)
+    assert recovered.metadata.timestamp == original.metadata.timestamp
+    assert native_document(recovered) == native_document(original)
+
+
 @pytest.mark.parametrize("generator", [CycloneDXGenerator, SPDXGenerator])
 def test_invalid_hash_and_reference_fail_closed(generator):
     bom = fixture_bom()
