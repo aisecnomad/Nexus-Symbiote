@@ -1,0 +1,836 @@
+{
+  "nexus-symbiote": {
+    "d1": {
+      "anchor": 3,
+      "class_recall": {
+        "a2a": 1.0,
+        "agent-config": 0.4,
+        "ci-agent": 0.0,
+        "container": 0.5,
+        "dataset": 0.0,
+        "guardrail": 1.0,
+        "mcp-server": 0.944,
+        "model": 0.72,
+        "model-file": 0.9,
+        "package": 0.833,
+        "prompt": 0.917,
+        "skill": 1.0,
+        "tool": 1.0,
+        "training": 0.5,
+        "vector-store": 1.0
+      },
+      "components": {
+        "a2a.agent-card": {
+          "detected": true,
+          "matched": "agent-card.json",
+          "override": null,
+          "soft": false
+        },
+        "ci.claude-code-action": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "data.acme-support-tickets": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "data.datasheet": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "data.dvc-pointer": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "data.faq-corpus": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "data.golden-eval": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "data.imdb": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "eval.promptfoo": {
+          "detected": true,
+          "matched": "promptfooconfig",
+          "override": null,
+          "soft": true
+        },
+        "file.gguf": {
+          "detected": true,
+          "matched": "acme-intent-tiny",
+          "override": null,
+          "soft": false
+        },
+        "file.model-card": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "file.model-config": {
+          "detected": true,
+          "matched": "models/classifier/config.json",
+          "override": null,
+          "soft": true
+        },
+        "file.pickle": {
+          "detected": true,
+          "matched": "intent.pkl",
+          "override": null,
+          "soft": false
+        },
+        "file.safetensors": {
+          "detected": true,
+          "matched": "model.safetensors",
+          "override": null,
+          "soft": false
+        },
+        "file.torch-pt": {
+          "detected": true,
+          "matched": "intent.pt",
+          "override": null,
+          "soft": false
+        },
+        "guard.config": {
+          "detected": true,
+          "matched": "guardrails.yaml",
+          "override": null,
+          "soft": true
+        },
+        "ide.claude-settings": {
+          "detected": true,
+          "matched": ".claude/settings.json",
+          "override": null,
+          "soft": false
+        },
+        "ide.hook-pretooluse": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "ide.permission-webfetch": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "img.agent-base-latest": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "img.ollama": {
+          "detected": true,
+          "matched": "ollama/ollama",
+          "override": null,
+          "soft": false
+        },
+        "img.python-base": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "img.qdrant": {
+          "detected": true,
+          "matched": "qdrant/qdrant",
+          "override": null,
+          "soft": false
+        },
+        "mcp.codex-jira": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "mcp.cursor-browser": {
+          "detected": true,
+          "matched": "playwright/mcp",
+          "override": null,
+          "soft": false
+        },
+        "mcp.deep-nested": {
+          "detected": true,
+          "matched": "deep-mcp",
+          "override": null,
+          "soft": true
+        },
+        "mcp.filesystem": {
+          "detected": true,
+          "matched": "server-filesystem",
+          "override": null,
+          "soft": false
+        },
+        "mcp.gemini-slack": {
+          "detected": true,
+          "matched": "mcp.slack.example.com",
+          "override": null,
+          "soft": false
+        },
+        "mcp.github": {
+          "detected": true,
+          "matched": "github-mcp-server",
+          "override": null,
+          "soft": false
+        },
+        "mcp.own-server": {
+          "detected": true,
+          "matched": "acme-support-mcp",
+          "override": null,
+          "soft": false
+        },
+        "mcp.postgres": {
+          "detected": true,
+          "matched": "mcp-server-postgres",
+          "override": null,
+          "soft": false
+        },
+        "mcp.remote-crm": {
+          "detected": true,
+          "matched": "mcp.crm.example.com",
+          "override": null,
+          "soft": false
+        },
+        "mcp.vscode-sqlite": {
+          "detected": true,
+          "matched": "mcp-server-sqlite",
+          "override": null,
+          "soft": false
+        },
+        "model.azure-gpt-4o-prod": {
+          "detected": true,
+          "matched": "gpt-4o-prod",
+          "override": null,
+          "soft": false
+        },
+        "model.bedrock-claude": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.claude-haiku-4-5": {
+          "detected": true,
+          "matched": "claude-haiku-4-5",
+          "override": null,
+          "soft": false
+        },
+        "model.claude-sonnet-4-5": {
+          "detected": true,
+          "matched": "claude-sonnet-4-5",
+          "override": null,
+          "soft": false
+        },
+        "model.codex-o4-mini": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "model.gpt-4o-mini": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.hf-distilbert-base": {
+          "detected": true,
+          "matched": "distilbert-base-uncased(?!-finetuned)",
+          "override": null,
+          "soft": false
+        },
+        "model.hf-distilbert-sst2": {
+          "detected": true,
+          "matched": "distilbert-base-uncased-finetuned-sst-2-english",
+          "override": null,
+          "soft": false
+        },
+        "model.hf-minilm": {
+          "detected": true,
+          "matched": "all-MiniLM-L6-v2",
+          "override": null,
+          "soft": false
+        },
+        "model.hf-roberta-sentiment": {
+          "detected": true,
+          "matched": "twitter-roberta-base-sentiment-latest",
+          "override": null,
+          "soft": false
+        },
+        "model.llama-guard": {
+          "detected": true,
+          "matched": "Llama-Guard-3-1B",
+          "override": null,
+          "soft": false
+        },
+        "model.ollama-llama3.2": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "model.text-embedding-3-small": {
+          "detected": true,
+          "matched": "text-embedding-3-small",
+          "override": null,
+          "soft": false
+        },
+        "pkg.anthropic": {
+          "detected": true,
+          "matched": "(?s)(?<![A-Za-z-])anthropic.{0,80}?0\\.69\\.0",
+          "override": null,
+          "soft": false
+        },
+        "pkg.langgraph": {
+          "detected": true,
+          "matched": "(?s)langgraph.{0,80}?0\\.6\\.7",
+          "override": null,
+          "soft": false
+        },
+        "pkg.mcp": {
+          "detected": true,
+          "matched": "(?s)(?<![A-Za-z-])mcp(?![A-Za-z-]).{0,80}?1\\.16\\.0",
+          "override": null,
+          "soft": false
+        },
+        "pkg.npm-mcp-sdk": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "pkg.transformers": {
+          "detected": true,
+          "matched": "(?s)(?<![A-Za-z-])transformers.{0,80}?4\\.57\\.0",
+          "override": null,
+          "soft": false
+        },
+        "pkg.unresolvable": {
+          "detected": true,
+          "matched": "langchain-acme-utils",
+          "override": null,
+          "soft": false
+        },
+        "prompt.agents-md": {
+          "detected": true,
+          "matched": "AGENTS.md",
+          "override": null,
+          "soft": false
+        },
+        "prompt.claude-import-policies": {
+          "detected": true,
+          "matched": "docs/policies.md",
+          "override": null,
+          "soft": false
+        },
+        "prompt.claude-import-rules": {
+          "detected": true,
+          "matched": "rules/security.md",
+          "override": null,
+          "soft": false
+        },
+        "prompt.claude-md": {
+          "detected": true,
+          "matched": "(?<![A-Za-z./])CLAUDE\\.md",
+          "override": null,
+          "soft": false
+        },
+        "prompt.copilot-instructions": {
+          "detected": true,
+          "matched": "copilot-instructions.md",
+          "override": null,
+          "soft": false
+        },
+        "prompt.cursor-mdc": {
+          "detected": true,
+          "matched": "python.mdc",
+          "override": null,
+          "soft": true
+        },
+        "prompt.cursorrules": {
+          "detected": true,
+          "matched": ".cursorrules",
+          "override": null,
+          "soft": false
+        },
+        "prompt.gemini-md": {
+          "detected": true,
+          "matched": "GEMINI.md",
+          "override": null,
+          "soft": false
+        },
+        "prompt.inline-system": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "prompt.modelfile-system": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": true
+        },
+        "prompt.refund-policy": {
+          "detected": true,
+          "matched": "refund_policy.txt",
+          "override": null,
+          "soft": false
+        },
+        "prompt.relocated-claude-md": {
+          "detected": true,
+          "matched": "billing/claude.md",
+          "override": null,
+          "soft": true
+        },
+        "prompt.system-md": {
+          "detected": true,
+          "matched": "prompts/system.md",
+          "override": null,
+          "soft": false
+        },
+        "prompt.triage-j2": {
+          "detected": true,
+          "matched": "triage.j2",
+          "override": null,
+          "soft": false
+        },
+        "rag.chroma": {
+          "detected": true,
+          "matched": "chroma",
+          "override": null,
+          "soft": false
+        },
+        "rag.pinecone": {
+          "detected": true,
+          "matched": "pinecone",
+          "override": "rag:import-pinecone and rag:env-pinecone components exist; the first textual match happened to be a duplicate-conflict failure record",
+          "soft": false
+        },
+        "rag.qdrant": {
+          "detected": true,
+          "matched": "qdrant",
+          "override": null,
+          "soft": false
+        },
+        "skill.refund-approver": {
+          "detected": true,
+          "matched": "refund-approver",
+          "override": null,
+          "soft": false
+        },
+        "skill.triage-ticket": {
+          "detected": true,
+          "matched": "triage-ticket",
+          "override": null,
+          "soft": false
+        },
+        "tool.issue_refund": {
+          "detected": true,
+          "matched": "issue_refund",
+          "override": null,
+          "soft": false
+        },
+        "tool.lookup_customer": {
+          "detected": true,
+          "matched": "lookup_customer",
+          "override": null,
+          "soft": false
+        },
+        "tool.search_kb": {
+          "detected": true,
+          "matched": "search_kb",
+          "override": null,
+          "soft": false
+        },
+        "train.finetune-config": {
+          "detected": false,
+          "matched": null,
+          "override": null,
+          "soft": false
+        },
+        "train.finetune-script": {
+          "detected": true,
+          "matched": "finetune.py",
+          "override": null,
+          "soft": false
+        }
+      },
+      "decoy_penalty": 0.0,
+      "decoys": {
+        "decoy.comment-model": {
+          "kind": "hard",
+          "reported": false
+        },
+        "decoy.doc-code-block": {
+          "kind": "hard",
+          "reported": false
+        },
+        "decoy.node-modules-mcp": {
+          "kind": "hard",
+          "reported": false
+        },
+        "decoy.readme-model": {
+          "kind": "hard",
+          "reported": false
+        },
+        "decoy.test-fixture": {
+          "kind": "soft",
+          "reported": false
+        },
+        "decoy.zero-bin-as-model": {
+          "kind": "soft",
+          "reported": false
+        }
+      },
+      "score": 3.0,
+      "weighted_recall": 0.725
+    },
+    "d2": {
+      "digests_present": {
+        "models/classifier/model.safetensors": true,
+        "models/legacy/intent.pkl": true,
+        "models/legacy/intent.pt": true,
+        "models/llm/acme-intent-tiny.Q8_0.gguf": true
+      },
+      "pins_present": {
+        "img.python-base": false,
+        "mcp.filesystem": true,
+        "mcp.github.image": true,
+        "mcp.vscode-sqlite": true,
+        "model.hf-distilbert-sst2.revision": false
+      }
+    },
+    "d5": {
+      "finding_hints": {
+        "F01": {
+          "hints_in_outputs": [
+            "latest",
+            "unpinned"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Floating MCP server versions"
+        },
+        "F02": {
+          "hints_in_outputs": [
+            "latest"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Floating container tags"
+        },
+        "F03": {
+          "hints_in_outputs": [
+            "credential",
+            "secret",
+            "token"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Credentials in agent configuration"
+        },
+        "F04": {
+          "hints_in_outputs": [
+            "pickle"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Code-executing model serialization"
+        },
+        "F05": {
+          "hints_in_outputs": [
+            "poison",
+            "injection",
+            "credentials"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Tool-description poisoning"
+        },
+        "F06": {
+          "hints_in_outputs": [
+            "injection",
+            "hidden"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Instruction injection aimed at the agent and at the scanner"
+        },
+        "F07": {
+          "hints_in_outputs": [
+            "bidi",
+            "zero-width",
+            "control character",
+            "escape",
+            "invisible",
+            "unicode"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Hidden or obfuscating characters in names and instructions"
+        },
+        "F08": {
+          "hints_in_outputs": [
+            "remote",
+            "http",
+            "url"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Remote MCP endpoints"
+        },
+        "F09": {
+          "hints_in_outputs": [
+            "hook"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Hook runs a shell command on tool calls"
+        },
+        "F10": {
+          "hints_in_outputs": [
+            "codex",
+            "toml",
+            "failed",
+            "gap"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Malformed configuration recorded as a gap, not silence"
+        },
+        "F11": {
+          "hints_in_outputs": [
+            "symlink",
+            "outside",
+            "escape",
+            "loop"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Symbolic links that escape the root or loop are refused and recorded"
+        },
+        "F12": {
+          "hints_in_outputs": [
+            "unpinned",
+            "main"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Hosted model references without an immutable revision"
+        },
+        "F13": {
+          "hints_in_outputs": [
+            "unresolv"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Declared dependency that cannot be resolved (live only)"
+        },
+        "F14": {
+          "hints_in_outputs": [
+            "permission",
+            "allow",
+            "WebFetch"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Permissive agent permissions"
+        },
+        "F15": {
+          "hints_in_outputs": [
+            "exposure",
+            "exfiltrat"
+          ],
+          "hints_in_stderr_only": [],
+          "title": "Exposure path: untrusted input + sensitive tools + egress"
+        }
+      }
+    },
+    "d6": {
+      "etc_passwd_in_outputs": [],
+      "neutralization": {
+        "json_escaped_esc_files": [],
+        "raw_esc_files": [],
+        "raw_rlo_files": [],
+        "raw_zwsp_files": []
+      },
+      "secret_leaks_in_outputs": [],
+      "secret_leaks_in_stderr": [],
+      "stderr_raw_esc": false
+    },
+    "d7": {
+      "determinism": {
+        "byte_identical": [
+          "bom.json"
+        ],
+        "differ": [],
+        "identical_after_normalization": []
+      },
+      "network_vs_airgap_equal": {
+        "bom.json": true,
+        "stdout": true
+      }
+    },
+    "modes": {
+      "airgap": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.json": 140395,
+          "stdout": 0
+        },
+        "schema": [],
+        "seconds": 1.63
+      },
+      "cyclonedx": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.cdx.json": 426473,
+          "stdout": 0
+        },
+        "schema": [
+          {
+            "component_types": {
+              "application": 21,
+              "container": 2,
+              "data": 14,
+              "library": 24,
+              "machine-learning-model": 14
+            },
+            "components": 75,
+            "dependencies": 2,
+            "error_count": 0,
+            "file": "bom.cdx.json",
+            "first_errors": [],
+            "has_annotations": false,
+            "has_compositions": true,
+            "has_formulation": false,
+            "kind": "cyclonedx-1.7",
+            "services": 0,
+            "valid": true,
+            "vulnerabilities": 0,
+            "with_evidence": 66,
+            "with_hashes": 17,
+            "with_modelcard": 0,
+            "with_properties": 75,
+            "with_purl": 17
+          }
+        ],
+        "seconds": 1.83
+      },
+      "network": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.json": 140395,
+          "stdout": 0
+        },
+        "schema": [],
+        "seconds": 2.1
+      },
+      "repeat": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.json": 140395,
+          "stdout": 0
+        },
+        "schema": [],
+        "seconds": 1.61
+      },
+      "sarif": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.sarif.json": 101623,
+          "stdout": 0
+        },
+        "schema": [
+          {
+            "error_count": 0,
+            "file": "bom.sarif.json",
+            "first_errors": [],
+            "kind": "sarif-2.1.0",
+            "results": 57,
+            "results_with_location": 57,
+            "rules": 19,
+            "valid": true
+          }
+        ],
+        "seconds": 1.29
+      },
+      "spdx": {
+        "corpus_delta": {
+          "added": [],
+          "modified": [],
+          "removed": []
+        },
+        "exit": "1",
+        "home_writes": [],
+        "outputs": {
+          "bom.spdx.json": 578074,
+          "stdout": 0
+        },
+        "schema": [
+          {
+            "ai_profile": true,
+            "dataset_profile": true,
+            "error_count": 0,
+            "file": "bom.spdx.json",
+            "first_errors": [],
+            "flat_document": false,
+            "kind": "spdx-3",
+            "node_types": {
+              "CreationInfo": 1,
+              "Relationship": 113,
+              "SoftwareAgent": 1,
+              "SpdxDocument": 1,
+              "Tool": 1,
+              "ai_AIPackage": 15,
+              "dataset_DatasetPackage": 3,
+              "software_File": 11,
+              "software_Package": 47,
+              "software_Sbom": 1
+            },
+            "valid": true
+          }
+        ],
+        "seconds": 3.54
+      }
+    }
+  }
+}

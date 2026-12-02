@@ -23,10 +23,19 @@ The corpus is intentionally finite. Blind spots include real signed provider bun
 `aibom-bench/` is a separate, tool-agnostic benchmark for AI bill-of-materials
 tools: a generated ground-truth corpus of an agentic project, a scored
 specification ([SPEC.md](aibom-bench/SPEC.md)), a runner that traces each
-tool, and a graded report of ten tools ([REPORT.md](aibom-bench/REPORT.md)).
+tool, a graded report of ten tools ([REPORT.md](aibom-bench/REPORT.md)), and
+a dated `--strict` dual-corpus re-run on `main` (`3a73328b`) in
+[RERUN_2026-12-02.md](aibom-bench/RERUN_2026-12-02.md).
 Unlike the corpus above, it does compare tools, and its report says for every
 score whether it was verified by a run, read from source, or taken from
 documentation.
+
+## AgentBOM-Bench v2.0
+
+`agentbom-bench/` holds the two-tier AgentBOM-Bench v2.0 specification,
+11-tool Tier 1 grading matrix ([REPORT.md](agentbom-bench/REPORT.md)), and the
+offline 46-case Tier 2 adversarial and capabilities lab
+([README.md](agentbom-bench/README.md), [`run_tier2_lab.py`](agentbom-bench/run_tier2_lab.py)).
 
 ## Agent BOM regression fixture
 
