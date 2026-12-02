@@ -306,7 +306,24 @@ def test_the_last_line_of_a_wrapped_value_is_not_exported_as_a_key(tmp_path: Pat
 @pytest.mark.parametrize("prefix", ["", "export "])
 @pytest.mark.parametrize(
     "comment",
-    [" # note", "\t#note", " #", "\v#", "\f#", "\u00a0#", "\u2003#", "\u200b#", "=\u2060 # note"],
+    [
+        " # note",
+        "\t#note",
+        " #",
+        "\v#",
+        "\f#",
+        "\u00a0#",
+        "\u2003#",
+        "\u200b#",
+        "=\u2060 # note",
+        "\u3164#",
+        "\uffa0#",
+        "\u115f#",
+        "\u1160#",
+        "\u2800#",
+        "=\u3164 # note",
+        "=\u2800#note",
+    ],
 )
 def test_a_bare_name_followed_only_by_a_comment_is_not_exported_as_a_key(
     tmp_path: Path, prefix: str, comment: str
@@ -332,14 +349,14 @@ def test_a_bare_name_followed_only_by_a_comment_is_not_exported_as_a_key(
 
 
 def test_visible_or_quoted_value_before_hash_keeps_its_key_label(tmp_path: Path) -> None:
-    # A visible character before the "#", a value that is only a format character and a padding
+    # A visible character before the "#", a value that is only an invisible character and a padding
     # run before a non-ASCII text each read as a value, so their names stay.
     (tmp_path / ".env").write_text(
         'REAL=value\u200b#text\nQUOTED="\u200b#text"\nPLAIN==#text\nNONASCII==#\u00e9\nBARE=\u200b\n'
-        "SPACED= x#note\n"
+        "SPACED= x#note\nVISIBLE=\u00e9#note\nBARE_FILLER=\u3164\nBARE_BRAILLE=\u2800\n"
     )
     notes = _bom(tmp_path)
-    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 6
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 9
     assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
         ".env:1: REAL",
         ".env:2: QUOTED",
@@ -347,12 +364,25 @@ def test_visible_or_quoted_value_before_hash_keeps_its_key_label(tmp_path: Path)
         ".env:4: NONASCII",
         ".env:5: BARE",
         ".env:6: SPACED",
+        ".env:7: VISIBLE",
+        ".env:8: BARE_FILLER",
+        ".env:9: BARE_BRAILLE",
     ]
 
 
 @pytest.mark.parametrize(
     "padding",
-    ["\u00a0\u200b", "\u200b\u00a0", "\x0c\u200b", "\u200b\x0c", "\u2003\u2060", "\t\ufeff"],
+    [
+        "\u00a0\u200b",
+        "\u200b\u00a0",
+        "\x0c\u200b",
+        "\u200b\x0c",
+        "\u2003\u2060",
+        "\t\ufeff",
+        "\u00a0\u3164",
+        "\u2800\u00a0",
+        "\t\u1160",
+    ],
 )
 def test_a_space_of_any_kind_and_a_format_character_before_a_hash_withhold_the_label(
     tmp_path: Path, padding: str

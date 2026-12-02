@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import io
 import re
-import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from itertools import chain
@@ -30,7 +29,7 @@ from nexus_symbiote.scanners.base import KnownValues, declared_server_name
 from nexus_symbiote.scanners.mcp_credentials import CredentialScrubber
 from nexus_symbiote.utils.confined import ConfinedCollection, LimitExceededError
 from nexus_symbiote.utils.secrets import TOKEN_SHAPE, normalize_credential, redact_text
-from nexus_symbiote.utils.terminal import neutralize
+from nexus_symbiote.utils.terminal import UNSAFE_TEXT, neutralize
 
 MAX_ENV_BYTES = 1_048_576
 MAX_ENV_LINES = 10_000
@@ -190,14 +189,15 @@ def _padding_before_comment(value: str) -> bool:
     prefix, marker, _ = value.partition("#")
     if not marker:
         return False
-    has_format = False
+    has_blank = False
     for char in prefix:
         if char == "=" or char.isspace():
             continue
-        if unicodedata.category(char) != "Cf":
+        # Cover every Cf/Default_Ignorable code point (including Hangul fillers) plus U+2800.
+        if char != "\u2800" and UNSAFE_TEXT.fullmatch(char) is None:
             return False
-        has_format = True
-    return has_format
+        has_blank = True
+    return has_blank
 
 
 def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | None:
