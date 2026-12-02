@@ -149,9 +149,10 @@ second positional argument. A project class that extends a weights loader, four 
 at most, is read as that loader when no class on the way has a metaclass, a decorator, an
 `__init__` or `__new__` of its own (in a nested `if`, `try` or loop of its body too), or, for a
 call of `Mine.from_pretrained`, a `from_pretrained` of its own, and each base is a class of the
-file, an SDK class, `object` or one of `typing`, `typing_extensions` or `abc`; one that does, or
-has a base the reader cannot see into (another module's class, a call's result, a starred base),
-is not read as the loader, nor is an alias of a project class, a class of another module or one
+file (not a name the file also imports, and not in a file with a star import), an SDK class,
+`object` or one of `typing`, `typing_extensions` or `abc`; one that does, or has a base the reader
+cannot see into (another module's class, a name the file also imports, a call's result, a starred
+base), is not read as the loader, nor is an alias of a project class, a class of another module or one
 made with `type()`. Without it, the model collector reads a `./` or `../` path, a
 weight file and a weight loader's directory of recorded weights.
 

@@ -5938,6 +5938,10 @@ def test_a_base_that_changes_no_construction_leaves_the_class_read_as_the_loader
         ),
         "class Mine(SentenceTransformer):\n    pick = lambda: [__init__ for __init__ in ()]",
         "class Mine(SentenceTransformer):\n    class Inner:\n        def __init__(self): ...",
+        # A comprehension is a scope of its own, and a name that is read is not one that is bound.
+        "class Mine(SentenceTransformer):\n    xs = [__init__ for __init__ in range(1)]",
+        "class Mine(SentenceTransformer):\n    ys = {__new__: 1 for __new__ in ()}",
+        "class Mine(SentenceTransformer):\n    default = dict.fromkeys((__init__,))",
     ],
 )
 def test_a_name_a_method_binds_is_no_constructor_of_the_class(tmp_path: Path, body: str):
@@ -5990,6 +5994,155 @@ def test_a_class_is_read_for_its_constructor_and_not_for_the_loader_method_it_ov
         "        return super().from_pretrained(name)\n"
         + "\n".join(calls[call] for call in order)
         + "\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A name the file imports and also defines may be either one when it runs.
+        "\n".join(
+            (
+                "try:",
+                "    from mixmod import Mix",
+                "except ImportError:",
+                "    class Mix: ...",
+                "class Mine(Mix, SentenceTransformer): ...",
+            )
+        ),
+        "\n".join(
+            (
+                "from typing import TYPE_CHECKING",
+                "if TYPE_CHECKING:",
+                "    from mixmod import Mix",
+                "else:",
+                "    class Mix: ...",
+                "class Mine(Mix, SentenceTransformer): ...",
+            )
+        ),
+        "from mixmod import Mix\nclass Mix: ...\nclass Mine(Mix, SentenceTransformer): ...",
+        "class Mix: ...\nfrom mixmod import Mix\nclass Mine(Mix, SentenceTransformer): ...",
+        "import mixmod as Mix\nclass Mix: ...\nclass Mine(Mix, SentenceTransformer): ...",
+        # A star import may bind any name, so a class the file defines may not be the one used.
+        "from mixmod import *\nclass Mix: ...\nclass Mine(Mix, SentenceTransformer): ...",
+        # The class that is called is the one that is both imported and defined.
+        "from mixmod import Mine\nclass Mine(SentenceTransformer): ...",
+        "class Mine(SentenceTransformer): ...\nfrom mixmod import Mine",
+    ],
+)
+def test_a_name_the_file_imports_and_also_defines_is_not_read_as_the_class_it_defines(
+    tmp_path: Path, body: str
+):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(("bases", "remote"), [("A, B", True), ("B, A", None)])
+def test_a_class_with_two_arms_is_read_as_the_loader_of_the_first_arm(
+    tmp_path: Path, bases: str, remote: bool | None
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class A(SentenceTransformer): ...\nclass B(CrossEncoder): ...\n"
+        + f"class Mine({bases}): ...\n"
+        + "Mine('org/model', None, None, None, None, None, None, True)\n",
+    )
+    assert found == {"org/model": remote}
+    assert gaps == []
+
+
+def test_the_lineages_of_a_file_are_not_kept_for_the_next_file():
+    found = Declarations(ScanResult(scanner_name="source"))
+    reader = source_python.PythonReader(found, frozenset({"a.py", "b.py"}))
+    reader.add("a.py", LOADERS + "class Mine(SentenceTransformer): ...\nMine('org/model')\n")
+    assert reader._lineages == {}
+
+
+@pytest.mark.parametrize("base", ["Exception", "dict", "int", "type", "BaseException"])
+def test_of_the_builtins_only_object_is_a_base_that_changes_nothing(tmp_path: Path, base: str):
+    found, gaps = _loader_scan(
+        tmp_path,
+        f"class Mine({base}, SentenceTransformer): ...\nMine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_class_defined_twice_is_not_read_as_either_definition(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "\n".join(
+            (
+                "import random",
+                "if random.random():",
+                "    class Mine(SentenceTransformer): ...",
+                "else:",
+                "    class Mine(SentenceTransformer):",
+                "        def __init__(self, name): ...",
+                "Mine('org/model', trust_remote_code=True)",
+                "",
+            )
+        ),
+    )
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_base_subscripted_twice_is_read_through_both_subscripts(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "\n".join(
+            (
+                "from typing import Generic, TypeVar",
+                "T = TypeVar('T')",
+                "class Plain(Generic[T]): ...",
+                "class Mine(Plain[int][str], SentenceTransformer): ...",
+                "Mine('org/model', trust_remote_code=True)",
+                "",
+            )
+        ),
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mine(SentenceTransformer):\n    class __init__: ...",
+        "class Mine(SentenceTransformer):\n    from mixmod import init as __init__",
+        "class Mine(SentenceTransformer):\n    import mixmod as __init__",
+        "class Mine(SentenceTransformer):\n    from mixmod import __new__",
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer):",
+                "    try:",
+                "        pass",
+                "    except Exception as __init__:",
+                "        pass",
+            )
+        ),
+        "class Mine(SentenceTransformer):\n    match 1:\n        case __init__:\n            pass",
+        "class Mine(SentenceTransformer):\n    match [1]:\n        case [*__init__]:\n            pass",
+        "class Mine(SentenceTransformer):\n    match {}:\n        case {**__init__}:\n            pass",
+        "class Mine(SentenceTransformer):\n    with open('f') as __init__:\n        pass",
+        "class Mine(SentenceTransformer):\n    (__init__ := print)",
+    ],
+)
+def test_every_way_a_class_body_binds_a_constructor_is_one(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_class_with_its_own_constructor_is_still_the_loader_for_a_loader_method(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mine(AutoModel):\n    def __init__(self, config): ...\n"
+        + "Mine.from_pretrained('org/model', trust_remote_code=True)\n",
     )
     assert found == {"org/model": True}
     assert gaps == []

@@ -270,26 +270,38 @@ def _loads_weights(origin: str) -> bool:
     return loads and "(" not in origin
 
 
+# What binds its own names: a body that is another scope than the class's.
+_SCOPES = (*_FUNCTIONS, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
 def _own(owner: ast.ClassDef) -> Iterator[ast.AST]:
     """The nodes a class body runs as the class is made, those of a nested ``if``, ``try`` or
-    loop too, but not what a method, a lambda or a nested class holds."""
+    loop too, but not what a method, a lambda, a comprehension or a nested class holds."""
     stack: list[ast.AST] = list(owner.body)
     while stack:
         node = stack.pop()
         yield node
-        if not isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+        if not isinstance(node, _SCOPES):
             stack.extend(ast.iter_child_nodes(node))
+
+
+def _binds(node: ast.AST) -> str | None:
+    """The name a node of a class body binds by name, if it binds one."""
+    if isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return getattr(node, "name", None)
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        return node.id
+    if isinstance(node, ast.alias):
+        return node.asname or node.name.split(".")[0]
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
 
 
 def _adds(owner: ast.ClassDef, method: str | None) -> bool:
     """Whether a class defines its own constructor, or the method called on it."""
     names = {"__init__", "__new__"} if method is None else {method}
-    for node in _own(owner):
-        if isinstance(node, (*_FUNCTIONS, ast.ClassDef)) and getattr(node, "name", None) in names:
-            return True
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in names:
-            return True
-    return False
+    return any(_binds(node) in names for node in _own(owner))
 
 
 # Bases that change no construction: what a class is without one, and what a type hint makes.
@@ -1379,7 +1391,11 @@ class PythonReader:
         """The weights loader a class extends, and whether every class on the way,
         ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, decorator, constructor or
         ``method`` of its own. A class the reader cannot see into may add one: it is not plain."""
-        resolved = self._resolve(module, node.id, node) if isinstance(node, ast.Name) else None
+        if not isinstance(node, ast.Name) or node.id in module.imports or module.starred:
+            # A name the file also imports may be the import when it runs, as a fallback or a
+            # branch for type checking makes it, and a star import may bind any name.
+            return None, False
+        resolved = self._resolve(module, node.id, node)
         owner = resolved[1][0].node if resolved is not None and len(resolved[1]) == 1 else None
         if not isinstance(owner, ast.ClassDef) or depth >= MAX_INHERITANCE:
             return None, False
@@ -1393,7 +1409,6 @@ class PythonReader:
     def _extends(
         self, module: Module, owner: ast.ClassDef, method: str | None, depth: int
     ) -> tuple[str | None, bool]:
-        self._steps -= len(owner.bases)
         plain = not (owner.keywords or owner.decorator_list or _adds(owner, method))
         found = None
         for base in owner.bases:
