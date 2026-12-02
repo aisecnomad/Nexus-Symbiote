@@ -6956,6 +6956,56 @@ def test_the_parent_call_of_a_class_of_the_project_with_a_starred_first_argument
     assert gaps == [unread("app.py", 7)]
 
 
+REBASED = {
+    "__bases__ stored with setattr": "setattr(W, '__bases__', (Evil,))\n",
+    "__bases__ stored": "W.__bases__ = (Evil,)\n",
+    "exec": "exec('W.__bases__ = (Evil,)')\n",
+    "a name the file also imports": "from mixmod import W\n",
+}
+
+
+@pytest.mark.parametrize("rewrite", REBASED.values(), ids=list(REBASED))
+@pytest.mark.parametrize(
+    "call",
+    [
+        "super().__init__('org/model')",
+        "super().__init__('org/model', trust_remote_code=True)",
+    ],
+)
+def test_a_parent_call_is_not_read_in_a_file_that_may_change_the_bases_of_its_class(
+    tmp_path: Path, rewrite: str, call: str
+):
+    # The class may have other bases when it runs: what its constructor calls is not the
+    # loader's, so it is no record, and the model written out is given to a callee not followed.
+    program = (
+        rewrite + "class W(SentenceTransformer):\n    def __init__(self):\n        " + call + "\n"
+    )
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {}
+    assert gaps == [given("app.py", _ends_at(program))]
+
+
+def test_a_parent_loader_method_is_not_read_in_a_file_that_may_change_the_bases_of_its_class(
+    tmp_path: Path,
+):
+    program = (
+        "exec('W.__bases__ = (Evil,)')\nclass W(AutoModel):\n    @classmethod\n"
+        "    def from_pretrained(cls, *a, **k):\n        return super().from_pretrained('org/model')\n"
+    )
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {}
+    assert gaps == [given("app.py", _ends_at(program))]
+
+
+def test_a_parent_call_in_a_static_method_is_no_read(tmp_path: Path):
+    program = (
+        "class W(SentenceTransformer):\n    @staticmethod\n    def make():\n"
+        "        super().__init__('org/model', trust_remote_code=True)\n"
+    )
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {} and gaps == []
+
+
 NOT_THE_SUPER_CALL = {
     "a class that extends nothing": (
         "class W:\n    def __init__(self):\n        super().__init__('org/model')\n"

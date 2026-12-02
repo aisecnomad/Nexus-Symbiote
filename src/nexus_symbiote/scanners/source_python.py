@@ -1696,13 +1696,7 @@ class PythonReader:
         # for type checking makes it, and a star import may bind any name. A file that changes a
         # class by a hook, a store or a namespace is read no further: the loader its bases name
         # is known, and the class is not plain.
-        read = not (
-            module.loud
-            or node.id in module.stored
-            or node.id in module.imports
-            or node.id in module.unfollowed
-            or module.starred
-        )
+        read = self._readable(module, node.id)
         if len(made) == 1:
             return made[0][0], made[0][1] and read
         # A name bound more than once is the class only if each binding makes the same loader
@@ -1710,6 +1704,19 @@ class PythonReader:
         loaders = [loader for loader, _ in made if loader is not None]
         same = len(loaders) == len(made) and len(set(loaders)) == 1
         return (loaders[0] if loaders else None), same and read and all(plain for _, plain in made)
+
+    @staticmethod
+    def _readable(module: Module, name: str) -> bool:
+        """Whether the bases a class of the file names are the ones it has when it runs: not in a
+        file that changes a class by a hook, a store or a namespace, nor for a name the file also
+        imports, stores or binds by a star import."""
+        return not (
+            module.loud
+            or name in module.stored
+            or name in module.imports
+            or name in module.unfollowed
+            or module.starred
+        )
 
     def _made(
         self, module: Module, bound: ast.AST, method: str | None, depth: int
@@ -1900,7 +1907,7 @@ class PythonReader:
             found, plain = self._bases(module, owner.bases, method, 0)
             if found is None:
                 return origin, arguments, False, False
-            if not plain:
+            if not (plain and self._readable(module, owner.name)):
                 return f"{LOCAL}.{owner.name}", arguments, False, True
             # A base that is a class of the project is read in this file only, as for a call of it.
             through = not self._direct(module, owner.bases)
@@ -1958,6 +1965,8 @@ class PythonReader:
         if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return None
         owner = module.scopes.get(scope)
+        if any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in scope.decorator_list):
+            return None  # no instance, no class: ``super()`` raises when it runs
         return owner if isinstance(owner, ast.ClassDef) else None
 
     @staticmethod
