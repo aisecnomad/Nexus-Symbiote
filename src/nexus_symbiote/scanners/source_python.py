@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import ast
 import builtins
-import re
 import sys
-import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -108,6 +106,10 @@ _NODES = "Python source has more syntax nodes than the python-nodes limit; not r
 _PREFIXES = "Python source imports dotted names of more parts than the collector reads; not read"
 _UNREAD = "bound to a value the collector cannot read as a model"
 _GIVEN = "given to a callee the project defines, which is not followed"
+_THROUGH = (
+    "given to a class of the project that is read through its bases in this file only, and "
+    "another module may change it"
+)
 _ELSEWHERE = (
     "model argument is bound in another module of the project, which the collector does "
     "not follow; not inventoried"
@@ -331,36 +333,6 @@ _RISKY_ATTRIBUTES = frozenset(
 _RISKY_MODULES = frozenset({"builtins", "importlib"})
 
 
-# What the files of a project store by name, as an attribute of anything but ``self`` or in a
-# namespace (``module.Mine = x``, ``setattr(module, "Mine", x)``, ``module.__dict__["Mine"] = x``,
-# ``update(Mine=x)``): any of them may bind the name of a class another file defines anew. The
-# text is searched, strings and comments included, so that code built from a string is met too.
-_STORED = re.compile(
-    r"""
-    (?<!\bself)\.[ \t]*([^\W\d]\w*)[ \t]*(?::[^=\n]{1,100})?(?:[-+*/%&|^@]|//|>>|<<|\*\*)?=(?!=)
-    | \b(?:setattr|delattr)\s*\([^,()]*,\s*(?P<q1>["'])([^\W\d]\w*)(?P=q1)
-    | \.\s*(?:update|setdefault)\s*\(\s*\{?\s*(?:(?P<q2>["'])([^\W\d]\w*)(?P=q2)|([^\W\d]\w*)\s*=)
-    | (?<!\bself)\.[ \t]*([^\W\d]\w*)[ \t]*[),\]][^=\n#]{0,100}=(?!=)
-    | (?<!\bself)\.[ \t]*([^\W\d]\w*)[ \t]+in\b
-    | \[[ \t]*(?P<q3>["'])([^\W\d]\w*)(?P=q3)[ \t]*\][ \t]*(?:[-+*/%&|^@]|//|>>|<<|\*\*)?=(?!=)
-    """,
-    re.VERBOSE,
-)
-# The targets of a ``del`` or an ``as``, which may be attributes: ``del m.Mine``, ``with f as (a, m.Mine)``.
-_TARGETS = re.compile(r"\b(?:del|as)\b([^\n:;=]*)")
-_ATTRIBUTE = re.compile(r"\.[ \t]*([^\W\d]\w*)")
-# What stores by a name the file does not spell, which may rebind any name of another file.
-_WILD = re.compile(
-    r"""
-    \b(?:setattr|delattr)\s*\((?!\s*self\s*,)[^,()]*,\s*+(?!["'])
-    | (?<!self\.)\b__dict__\b
-    | \bvars\s*\(\s*[^)\s]
-    | (?<![.\w])(?:exec|eval)\s*\(
-    """,
-    re.VERBOSE,
-)
-
-
 def _itself(node: ast.AST) -> bool:
     """``self`` or ``super()``, which stand for an instance, not for a class of the file."""
     return (isinstance(node, ast.Name) and node.id == "self") or (
@@ -551,30 +523,16 @@ class PythonReader:
         self._reads: dict[int, tuple[str, ast.expr | None] | None] = {}
         self._lineages: dict[tuple[int, str | None, int], tuple[str | None, bool]] = {}
         self._owned: dict[int, frozenset[str]] = {}
-        # What every file of the project stores by name, noted before any is read.
-        self._stores: set[str] = set()
-        self._wild = False
         self._spelled: dict[int, _Spelling] = {}
         # Whether every call a name is given to as options is an SDK's, by name.
         self._sdk_options: dict[str, bool] = {}
         self._pending: set[int] = set()
         self._unread: set[tuple[int, int]] = set()
         self._given: set[tuple[int, int]] = set()
+        self._through: set[tuple[int, int]] = set()
         self._steps = 0
         self._cut = False
         self._shallow = False
-
-    def observe(self, text: str) -> None:
-        """Note what a file of the project stores by name, whatever it names: another file of the
-        project may rebind, so, a class the files read here define. Call it for every file before
-        ``add`` is called for any."""
-        if not text.isascii():
-            text = unicodedata.normalize("NFKC", text)
-        for found in _STORED.finditer(text):
-            self._stores.update(name for name in found.groups() if name and name.isidentifier())
-        for found in _TARGETS.finditer(text):
-            self._stores.update(_ATTRIBUTE.findall(found[1]))
-        self._wild = self._wild or _WILD.search(text) is not None
 
     def add(self, path: str, text: str) -> None:
         """Analyse one file that may import a known SDK; files come one at a time, in order."""
@@ -1460,6 +1418,7 @@ class PythonReader:
                 self._replaced(module, node)
         self._summarise(module, self._unread, _UNREAD)
         self._summarise(module, self._given, _GIVEN)
+        self._summarise(module, self._through, _THROUGH)
 
     def _summarise(self, module: Module, points: set[tuple[int, int]], what: str) -> None:
         if points:
@@ -1535,10 +1494,8 @@ class PythonReader:
         ``method`` of its own. A class the reader cannot see into may add one: it is not plain."""
         if (
             module.loud
-            or self._wild
             or not isinstance(node, ast.Name)
             or node.id in module.stored
-            or node.id in self._stores
             or node.id in module.imports
             or node.id in module.unfollowed
             or module.starred
@@ -1646,11 +1603,6 @@ class PythonReader:
         for key in MODEL_KEYWORDS:
             if key in keywords and (key != "repo_id" or symbol in REPO_ID_CLASSES):
                 found.append((keywords[key], embedding or key in EMBEDDING_KEYWORDS))
-        if through:
-            # The bases a file names are read in that file only, and another module of the
-            # project may change the class: a model given to it by keyword stays the gap it is
-            # on ``main``, whatever the file says, though the model is recorded as read.
-            self._given.update((value.lineno, value.col_offset) for value, _ in found)
         position = (
             _row(base, POSITIONAL_MODELS) if origin is not None and "(" not in origin else None
         )
@@ -1660,6 +1612,11 @@ class PythonReader:
                 unread.append(arguments[0])
             elif len(arguments) > position:
                 found.append((arguments[position], embedding))
+        if through:
+            # The bases a file names are read in that file only, and another module of the
+            # project, or the data of a program, may change the class: the model is recorded as
+            # read, and a gap says so, whether the model is given by keyword or by position.
+            self._through.update((value.lineno, value.col_offset) for value, _ in found)
         if "id" in keywords and any(_under(base, root) for root in ("agno.models", "phi.model")):
             found.append((keywords["id"], False))
         named = None
