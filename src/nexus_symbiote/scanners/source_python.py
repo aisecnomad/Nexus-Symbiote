@@ -173,6 +173,7 @@ class Module:
     imported: dict[ast.alias, str] = field(default_factory=dict)
     # The modules its import statements name, and the names they import from them.
     modules: set[str] = field(default_factory=set)
+    imports_weights: bool = False
     members: set[str] = field(default_factory=set)
     scopes: dict[ast.AST, ast.AST | None] = field(default_factory=dict)
     # Names a scope declares ``global`` or ``nonlocal``, which bind in another scope.
@@ -1468,11 +1469,17 @@ class PythonReader:
         return given
 
     def _analyse(self, module: Module) -> None:
+        module.imports_weights = any(
+            _loads_weights(name) and not self._in_project(name, module)
+            for name in (*module.modules, *module.members)
+        )
         for node in module.nodes:
             if isinstance(node, ast.Call):
                 self._reflected(module, node)
                 self._passed(module, node)
                 self._models(module, node)
+            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+                self._dictionary_lookup(module, node.value, node.slice, node.lineno)
             elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 self._replaced(module, node)
         self._summarise(module, self._unread, _UNREAD)
@@ -1508,29 +1515,42 @@ class PythonReader:
             return None
         return target
 
+    @staticmethod
+    def _loader_member(target: str, name: ast.expr | None) -> bool:
+        if not isinstance(name, ast.Constant):
+            return True
+        value = name.value
+        return isinstance(value, str) and (
+            value in _LOADING
+            or value[:1].isupper()
+            or _row(f"{target}.{value}", POSITIONAL_MODELS) is not None
+        )
+
+    def _dictionary_lookup(
+        self, module: Module, table: ast.expr, name: ast.expr | None, line: int
+    ) -> None:
+        if isinstance(table, ast.Attribute) and table.attr == "__dict__":
+            owner = table.value
+        elif (
+            isinstance(table, ast.Call)
+            and table.args
+            and self.origin(module, table.func) == "builtins.vars"
+        ):
+            owner = table.args[0]
+        else:
+            return
+        target = self._sdk_origin(module, owner)
+        if target is not None and self._loader_member(target, name):
+            self._found.gap(module.path, line, _REFLECTED)
+
     def _reflected(self, module: Module, call: ast.Call) -> None:
         """A gap where an SDK class or module is reached by name, or changed, as ``getattr``,
         ``setattr``, ``type.__setattr__``, ``operator.attrgetter`` and ``vars(Class)[name]`` do:
         the call that follows is not one the reader sees."""
-        function = call.func
-        while isinstance(function, ast.Attribute) and function.attr.startswith("__"):
-            function = function.value  # ``vars(C)["m"].__func__(C, ...)``
-        if isinstance(function, ast.Subscript):
-            table = function.value
-            if isinstance(table, ast.Call) and self.origin(module, table.func) == "builtins.vars":
-                table = table.args[0] if table.args else table
-            elif isinstance(table, ast.Attribute) and table.attr == "__dict__":
-                table = table.value
-            if table is not function.value and self._sdk_origin(module, table) is not None:
-                self._found.gap(module.path, call.lineno, _REFLECTED)
-            return
+        if isinstance(call.func, ast.Attribute) and call.func.attr == "get" and call.args:
+            self._dictionary_lookup(module, call.func.value, call.args[0], call.lineno)
         callee = self.origin(module, call.func)
-        if callee in _GETTERS:
-            # The name an ``attrgetter`` was made with is no longer in sight at its call.
-            if call.args and self._sdk_origin(module, call.args[0]) is not None:
-                self._found.gap(module.path, call.lineno, _REFLECTED)
-            return
-        if not call.args or callee not in _REFLECTORS:
+        if not call.args or (callee not in _REFLECTORS and callee not in _GETTERS):
             return
         args = call.args
         if isinstance(args[0], ast.Starred):
@@ -1557,14 +1577,8 @@ class PythonReader:
         # What is stored on a loader's own method, as its ``__defaults__``, changes the loader.
         member = callee != "builtins.getattr" and _class_member(target) and _loads_weights(target)
         named = args[1] if len(args) > 1 else None
-        if not member and isinstance(named, ast.Constant):
-            attribute = named.value
-            # ``getattr`` and ``setattr`` raise for a name that is no string; and a name that is no
-            # class, loader or call of an SDK's, such as ``get_num_gpus``, is no model to load.
-            if not isinstance(attribute, str) or not (
-                attribute in _LOADING or attribute[:1].isupper()
-            ):
-                return
+        if callee not in _GETTERS and not member and not self._loader_member(target, named):
+            return
         self._found.gap(module.path, call.lineno, _REFLECTED)
 
     def _passed(self, module: Module, call: ast.Call) -> None:
@@ -1595,7 +1609,7 @@ class PythonReader:
         receiver = self.origin(module, function.value)
         if receiver is not None and "(" not in receiver:
             return
-        if not any(_loads_weights(dotted) for dotted in module.imports.values()):
+        if not module.imports_weights:
             return
         text = call.args[:1] + [k.value for k in call.keywords if k.arg in MODEL_KEYWORDS]
         flag = _keywords(call).get("trust_remote_code")

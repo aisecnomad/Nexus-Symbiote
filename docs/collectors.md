@@ -189,12 +189,14 @@ What the reader knows is there and cannot read is a coverage gap:
   holds more syntax nodes than `python-nodes`;
 - a file that imports an SDK by a name a module of the project also has;
 - a model argument bound in another module of the project;
-- an SDK class or module reached or changed by name, by `getattr`, `setattr`, `delattr`,
-  `type.__setattr__`, `object.__setattr__`, `operator.attrgetter` or `methodcaller`, `vars(Class)[name]`
-  or `Class.__dict__[name]`: by the name of a loader, a model call or a class, by a name that
-  is no constant, or with a starred argument, and by any name when what is changed is a method
-  of a weights loader (`setattr(SentenceTransformer.__init__, "__defaults__", ...)`); an
-  attribute that loads a model (`from_pretrained`, a model call, `__new__`) of a weights
+- a reflective read or change to an SDK class or module using `getattr`, `setattr`, `delattr`,
+  `type.__setattr__`, `object.__setattr__`, `operator.attrgetter` or `operator.methodcaller`.
+  The reader reports access to a loader, a model call, a class, or an attribute with a dynamic
+  name. It also checks lookups through `vars(Class)` or `Class.__dict__`, including `.get(name)`
+  and values saved for later. A starred argument pack with an unknown receiver can produce
+  a gap in ordinary application code. Changing a method of a weights loader counts for any
+  attribute name, including `__defaults__`.
+- an attribute that loads a model (`from_pretrained`, a model call, `__new__`) of a weights
   loader, or an attribute of one of them, assigned, deleted or bound by a `for`, `with` or
   comprehension target (`AutoModel.from_pretrained = ...`,
   `SentenceTransformer.__init__.__defaults__ = ...`); a weights loader bound with
