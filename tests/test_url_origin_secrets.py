@@ -53,6 +53,7 @@ TOKEN_HOSTS = [
     "https://svc-sk-Ab12Cd34Ef56Gh78Ij90.example.com/a",
     "https://xsk-proj-abcdefghijklmnopqrstuv.example.com/a",
     f"https://x{AWS}.example.com/x",
+    f"https://{AWS}x.example.com/x",
     "https://AKIA%49OSFODNN7EXAMPLE.example.com/x",
     f"https://[fe80::1%25{AWS}]/x",
     "https://" + "".join(chr(ord(c) + 0xFEE0) for c in AWS) + ".example.com/x",
@@ -73,6 +74,12 @@ KEPT = {
     "https://xn--bcher-kva.example/x": "https://xn--bcher-kva.example",
     "https://d1234abcd5678ef.cloudfront.net/x": "https://d1234abcd5678ef.cloudfront.net",
     "https://batch-sk-20241201.example.com/x": "https://batch-sk-20241201.example.com",
+    "https://dask-scheduler-2024-01-15.example.com/x": (
+        "https://dask-scheduler-2024-01-15.example.com"
+    ),
+    "https://msk-broker-1-2024-11-05-01.kafka.us-east-1.amazonaws.com/x": (
+        "https://msk-broker-1-2024-11-05-01.kafka.us-east-1.amazonaws.com"
+    ),
     "https://whisk-service-prod-v2-01-cluster.example.com/x": (
         "https://whisk-service-prod-v2-01-cluster.example.com"
     ),

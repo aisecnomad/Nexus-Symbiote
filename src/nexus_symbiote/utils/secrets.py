@@ -130,7 +130,7 @@ _NAMED_TOKEN = re.compile(rf"(?<![\w-]){_JWT}|(?<![A-Za-z0-9])(?:{_DISTINCT_SHAP
 # The same shapes with no boundary before them: a credential glued to a prefix, as in
 # "prod-sk-ant-...", "1ghp_..." or "xAKIA...". The sk- form also needs two digits, so a
 # plain name such as disk-management-service-v2 does not read as one.
-_HOST_EMBEDDED_TOKEN = re.compile(_OTHER_DISTINCT_SHAPES)
+_HOST_EMBEDDED_TOKEN = re.compile(rf"{_AWS_KEY_ID}(?![A-Z0-9])|(?:{_OTHER_DISTINCT_SHAPES})")
 _EMBEDDED_TOKEN = re.compile(rf"{_AWS_KEY_ID}|(?:{_OTHER_DISTINCT_SHAPES})")
 _EMBEDDED_SK = re.compile(rf"sk-(?:{_SK_BODY})")
 _DISTINCT_SK_BODY = re.compile(_SK_BODY)
@@ -139,8 +139,8 @@ _TOKEN_SEGMENT = re.compile(r"[\w-]++")
 # Treat that lexical component as a unit. A specific provider marker with an
 # opaque body still supplies independent evidence, even after one of these words.
 _REGISTRY_SK_START = re.compile(
-    r"(?P<word>(?<![A-Za-z0-9])(?i:ask|asterisk|brisk|cask|desk|disk|dusk|flask|harddisk|"
-    r"husk|kiosk|mask|multitask|mydisk|netdisk|obelisk|ramdisk|risk|subtask|task|tusk|"
+    r"(?P<word>(?<![A-Za-z0-9])(?i:ask|asterisk|brisk|cask|dask|desk|disk|dusk|flask|harddisk|"
+    r"husk|kiosk|mask|msk|multitask|mydisk|netdisk|obelisk|ramdisk|risk|subtask|task|tusk|"
     r"vdisk|whisk)-)|sk-"
 )
 _PROVIDER_SK_BODY = re.compile(
