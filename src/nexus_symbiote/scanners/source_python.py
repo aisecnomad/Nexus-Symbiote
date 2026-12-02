@@ -1901,7 +1901,7 @@ class PythonReader:
         if (
             isinstance(target, ast.Call)
             and self.origin(module, target.func) == "builtins.super"
-            and (owner := self._enclosing_class(module, call)) is not None
+            and (owner := self._enclosing_class(module, call, not target.args)) is not None
         ):
             method = None if function.attr == "__init__" else function.attr
             found, plain = self._bases(module, owner.bases, method, 0)
@@ -1909,9 +1909,8 @@ class PythonReader:
                 return origin, arguments, False, False
             if not (plain and self._readable(module, owner.name)):
                 return f"{LOCAL}.{owner.name}", arguments, False, True
-            # A base that is a class of the project is read in this file only, as for a call of it.
-            through = not self._direct(module, owner.bases)
-            return (found if method is None else f"{found}.{method}"), arguments, through, False
+            # The class is read in this file only, as for a call of it: another module may rebase it.
+            return (found if method is None else f"{found}.{method}"), arguments, True, False
         if function.attr == "__init__" and arguments:
             # ``Base.__init__(self, ...)`` of a class of the project, ``cls.__init__(obj, ...)``.
             receiver = function.value
@@ -1948,25 +1947,17 @@ class PythonReader:
             return origin[: -len(".__init__")], rest, False, False
         return origin, arguments, False, False
 
-    def _direct(self, module: Module, bases: Sequence[ast.expr]) -> bool:
-        """Whether every base of a class is an SDK's or one that changes nothing, none a class of
-        the project that another module may change."""
-        for base in bases:
-            while isinstance(base, ast.Subscript):
-                base = base.value
-            origin = self.origin(module, base)
-            if origin is None or origin.startswith(LOCAL):
-                return False
-        return True
-
-    def _enclosing_class(self, module: Module, node: ast.AST) -> ast.ClassDef | None:
-        """The class whose method holds ``node``."""
+    def _enclosing_class(self, module: Module, node: ast.AST, bare: bool) -> ast.ClassDef | None:
+        """The class whose method holds ``node``; ``bare`` for ``super()`` without arguments,
+        which raises in a static method, where there is no instance."""
         scope = self._outside(module, module.scopes.get(node))
         if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return None
         owner = module.scopes.get(scope)
-        if any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in scope.decorator_list):
-            return None  # no instance, no class: ``super()`` raises when it runs
+        if bare and any(
+            isinstance(d, ast.Name) and d.id == "staticmethod" for d in scope.decorator_list
+        ):
+            return None
         return owner if isinstance(owner, ast.ClassDef) else None
 
     @staticmethod
@@ -2081,6 +2072,9 @@ class PythonReader:
             unread.extend([*spread, *held])
         if local:
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
+            if unfollowed:
+                # ``super().__init__(**kw)``: a dict a name holds, or spread, may hold the model.
+                self._unread.update((value.lineno, value.col_offset) for value in unread)
             if unfollowed and not found and arguments and _written(arguments[0]):
                 # A model written out, given by position to a class that extends a loader and
                 # changes how it is made: what the class passes on is not read.

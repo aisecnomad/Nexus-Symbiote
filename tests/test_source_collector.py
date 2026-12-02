@@ -6742,9 +6742,13 @@ SUPER_CALLS = {
 def test_a_constructor_that_calls_the_loader_it_extends_is_a_call_of_it(
     tmp_path: Path, program: str
 ):
+    # A record, and the gap of a class read in its file only: another module may rebase it.
     found, gaps = _loader_scan_all(tmp_path, program)
     assert found == {"org/model": True}
-    assert gaps == []
+    if "super(" in program:
+        assert len(gaps) == 1 and THROUGH in gaps[0]
+    else:
+        assert gaps == []  # the SDK's own class, called by name: no class of the project
 
 
 @pytest.mark.parametrize(
@@ -7006,6 +7010,38 @@ def test_a_parent_call_in_a_static_method_is_no_read(tmp_path: Path):
     assert found == {} and gaps == []
 
 
+@pytest.mark.parametrize(
+    "program",
+    [
+        "class Mixin:\n    def __init__(self, *a, **k): ...\nclass M(Mixin, SentenceTransformer):\n"
+        "    def __init__(self, **kw):\n        super().__init__(**kw)\n",
+        "exec('pass')\nclass M(SentenceTransformer):\n    def __init__(self, **kw):\n"
+        "        super().__init__(**kw)\n",
+        "exec('pass')\nclass M(AutoModel):\n    @classmethod\n    def from_pretrained(cls, **kw):\n"
+        "        return super().from_pretrained(**kw)\n",
+        "class M(SentenceTransformer):\n    def __init__(self, held):\n        opts = {'a': 1}\n"
+        "        exec('pass')\n        super().__init__(**opts)\n",
+    ],
+)
+def test_a_dict_spread_in_the_parent_call_of_an_unfollowed_class_is_still_a_gap(
+    tmp_path: Path, program: str
+):
+    # What a dict may hold is the model: ``main`` gave the gap, and a class not read keeps it.
+    found, gaps = _loader_scan(tmp_path, program)
+    assert found == {}
+    assert gaps and all(UNREAD in gap for gap in gaps)
+
+
+def test_the_explicit_form_of_super_in_a_static_method_is_a_call(tmp_path: Path):
+    program = (
+        "class M(SentenceTransformer):\n    @staticmethod\n    def make(self):\n"
+        "        super(M, self).__init__('org/model', trust_remote_code=True)\n"
+    )
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {"org/model": True}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
+
+
 NOT_THE_SUPER_CALL = {
     "a class that extends nothing": (
         "class W:\n    def __init__(self):\n        super().__init__('org/model')\n"
@@ -7093,7 +7129,7 @@ def test_a_model_written_out_and_given_to_a_class_that_changes_its_loader_is_a_g
 ):
     # What the class passes on is a parameter where it calls the loader, and the model it is
     # given is written out: both are gaps, and neither is a record.
-    found, gaps = _loader_scan_all(tmp_path, program)
+    found, gaps = _loader_scan(tmp_path, program)
     assert found == {}
     expected = [] if line is None else [unread("app.py", line)]
     assert gaps == [*expected, given("app.py", _ends_at(program))]
