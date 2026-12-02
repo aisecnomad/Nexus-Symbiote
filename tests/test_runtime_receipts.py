@@ -585,14 +585,18 @@ def test_previous_v1_wire_format_and_signer_assurance(tmp_path: Path) -> None:
 
 
 def _without_signatures(path: Path) -> str:
-    """The receipt file as written, with each record's signature value cut out.
+    """Compare withheld labels with every field except the checked signature.
 
     A signature is random base64, so it holds a four-letter label such as ``acme`` or
     ``prod`` in about one run in seven thousand (#499). The chain verification accepts only
     a canonical 64-byte signature in that field, so cutting it out hides no label text.
     """
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return "\n".join(line.replace(json.loads(line)["signature"] or "", "") for line in lines)
+    records = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        del record["signature"]
+        records.append(record)
+    return json.dumps(records, ensure_ascii=False)
 
 
 def test_the_label_check_skips_signatures_and_reads_every_other_field(tmp_path: Path) -> None:
@@ -602,6 +606,8 @@ def test_the_label_check_skips_signatures_and_reads_every_other_field(tmp_path: 
     assert "acme" in path.read_text(encoding="utf-8")
     assert "acme" not in _without_signatures(path)
     path.write_text(json.dumps(record | {"tenant": "acme"}) + "\n", encoding="utf-8")
+    assert "acme" in _without_signatures(path)
+    path.write_text(json.dumps(record | {"tenant": record["signature"]}) + "\n", encoding="utf-8")
     assert "acme" in _without_signatures(path)
 
 
