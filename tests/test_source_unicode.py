@@ -323,7 +323,7 @@ def test_ordinary_persian_and_hindi_joiners_pass_while_non_contextual_joiners_fa
     assert chillu_srv.risks == []
 
 
-def test_pep263_python_encoding_succeeds_and_non_utf8_is_read_with_replacement(
+def test_pep263_python_encoding_is_read_with_replacement_but_fails_the_literal_gate(
     tmp_path: Path,
 ) -> None:
     project = tmp_path / "pep263"
@@ -337,10 +337,19 @@ def test_pep263_python_encoding_succeeds_and_non_utf8_is_read_with_replacement(
     )
     target = tmp_path / "cp1251.json"
     runner = CliRunner()
+    # The unicode module reads the cp1251 file with replacement, but the literal
+    # module cannot read non-UTF-8 at all and fails the gate: literal fail-closed
+    # wins on the merged tree, so both the scan and the check fail.
     res = runner.invoke(main, ["scan", "--no-project-policy", str(project), "-o", str(target)])
-    assert res.exit_code == 0, res.output
+    assert res.exit_code == 1, res.output
+    assert "server.py: literal credentials were not read (not UTF-8)" in res.output
+    loaded = AIBOM.load(target)
+    assert loaded.metadata.completeness is not None
+    assert loaded.metadata.completeness.scan_failures == [
+        "server.py: literal credentials were not read (not UTF-8)"
+    ]
     assert (
-        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 0
+        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 1
     )
 
     # Bytes no encoding reads become U+FFFD, as the prompt collector reads a skill's
@@ -516,7 +525,11 @@ def test_cli_surfaces_source_unicode_failures_exclusions_and_ts_has_error(tmp_pa
     assert excl_scan.exit_code == 0, excl_scan.output
     check_excl = runner.invoke(main, ["scan", "--check", "--no-project-policy", str(excl_proj)])
     assert check_excl.exit_code == 1
-    assert "(from source_unicode)" in check_excl.output
+    # The literal applier runs first and records the identical alias.py exclusion;
+    # the shared surfaces_excluded list dedups the unicode copy, so the CLI
+    # attributes the exclusion to literal_credentials, not source_unicode.
+    assert "(from literal_credentials)" in check_excl.output
+    assert "(from source_unicode)" not in check_excl.output
     excl_loaded = AIBOM.load(excl_bom)
     assert excl_loaded.metadata.completeness is not None
     assert excl_loaded.metadata.completeness.scan_failures == []
@@ -943,7 +956,7 @@ def test_a_joiner_after_a_virama_is_ordinary_only_before_the_viramas_own_script(
         assert server.risks[0].severity == RiskSeverity.HIGH
 
 
-def test_a_latin1_skill_script_passes_the_gates_as_on_main_and_keeps_its_hidden_characters(
+def test_a_latin1_skill_script_fails_the_literal_gate_but_keeps_its_hidden_characters(
     tmp_path: Path,
 ) -> None:
     project = tmp_path / "skill_proj"
@@ -959,16 +972,40 @@ def test_a_latin1_skill_script_passes_the_gates_as_on_main_and_keeps_its_hidden_
     assert scan.exit_code == 0, scan.output
     loaded = AIBOM.load(target)
     assert loaded.metadata.completeness is not None
+    # The latin-1 script is not an exclusion (the unicode module reads it with
+    # replacement), but the literal module cannot read it, so it is a collection
+    # failure and the gate fails: literal fail-closed wins.
     assert not any("helper.sh" in msg for msg in loaded.metadata.completeness.surfaces_excluded)
+    assert loaded.metadata.completeness.scan_failures == [
+        ".claude/skills/demo/scripts/helper.sh: literal credentials were not read (not UTF-8)"
+    ]
+    check = runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)])
+    assert check.exit_code == 1
     assert (
-        runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 0
+        ".claude/skills/demo/scripts/helper.sh: literal credentials were not read (not UTF-8)"
+        in check.output
     )
     risk = runner.invoke(
         main, ["risk", "--no-project-policy", "--project", str(project), str(target)]
     )
-    assert risk.exit_code == 0, risk.output
+    assert risk.exit_code == 1, risk.output
+    assert (
+        ".claude/skills/demo/scripts/helper.sh: literal credentials were not read (not UTF-8)"
+        in risk.output
+    )
 
+    # The hidden characters are still found: the unicode module reads the script
+    # with replacement and records the bidi override even though the gate fails.
     helper.write_bytes(b"#!/bin/sh\necho caf\xe9 \xe2\x80\xae\n")
+    scan = runner.invoke(
+        main, ["scan", "--report-only", "--no-project-policy", str(project), "-o", str(target)]
+    )
+    assert scan.exit_code == 0, scan.output
+    loaded = AIBOM.load(target)
+    script = next(c for c in loaded.components if c.bom_ref.endswith("helper.sh"))
+    assert [(r.category, r.severity) for r in script.risks] == [
+        ("bidi_override", RiskSeverity.CRITICAL)
+    ]
     assert (
         runner.invoke(main, ["scan", "--check", "--no-project-policy", str(project)]).exit_code == 1
     )
