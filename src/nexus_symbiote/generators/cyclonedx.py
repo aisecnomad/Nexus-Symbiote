@@ -8,6 +8,7 @@ namespaces. docs/standard-exports.md describes the mapping and the property name
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -103,6 +104,20 @@ CREDENTIAL_CRYPTO_PROPERTIES: dict[str, Any] = {
 # Package registries hold libraries; image registries hold containers. Any other
 # registry keeps the neutral "library" type.
 REGISTRY_COMPONENT_TYPES = {"docker-hub": "container", "docker": "container", "oci": "container"}
+_BARE_SECRET_SEGMENT = re.compile(r"[A-Za-z0-9_~-]{24,}")
+
+
+def _has_bare_secret_segment(text: str) -> bool:
+    """Whether an authority holds a long mixed-case alphanumeric secret-like run."""
+    for match in _BARE_SECRET_SEGMENT.finditer(text):
+        segment = match.group()
+        if (
+            any(char.isdigit() for char in segment)
+            and any(char.islower() for char in segment)
+            and any(char.isupper() for char in segment)
+        ):
+            return True
+    return False
 
 
 def component_type(comp: AnyComponent) -> str:
@@ -269,7 +284,14 @@ class CycloneDXGenerator(Generator):
 
     @staticmethod
     def _service_endpoint(url: str) -> str | None:
-        from nexus_symbiote.utils.secrets import holds_token_shape
+        from nexus_symbiote.utils.secrets import (
+            _secret_path,
+            glued_token,
+            holds_token_shape,
+            normalize_credential,
+            origin_hides_secret,
+            redact_text,
+        )
 
         if not _is_iri_reference(url):
             return None
@@ -277,12 +299,37 @@ class CycloneDXGenerator(Generator):
             parts = urlsplit(url)
         except ValueError:
             return None
-        if not parts.scheme or not parts.netloc:
-            return None if holds_token_shape(url, require_sk_boundary=True) else url
+        if not parts.netloc:
+            opaque = url.partition(":")[2]
+            allowed_opaque = parts.scheme in {"urn", "tel"} or (
+                parts.scheme == "mailto" and ":" not in opaque.partition("@")[0]
+            )
+            if not allowed_opaque:
+                return None
+            return None if redact_text(url) != url or _secret_path(url) else url
         hostport = parts.netloc.rpartition("@")[2]
-        if not hostport:
+        try:
+            valid_authority = bool(parts.hostname) and (parts.port is None or parts.port >= 0)
+        except ValueError:
+            valid_authority = False
+        hidden = not parts.scheme and holds_token_shape(hostport, require_sk_boundary=True)
+        if (
+            not valid_authority
+            or "\\" in parts.netloc
+            or hidden
+            or _has_bare_secret_segment(normalize_credential(hostport))
+            or origin_hides_secret(url, parts)
+        ):
             return None
-        path = "" if holds_token_shape(parts.path, require_sk_boundary=True) else parts.path
+        path = parts.path
+        if (
+            "%" in path
+            or holds_token_shape(path, require_sk_boundary=True)
+            or glued_token(normalize_credential(path))
+            or _secret_path(path)
+            or redact_text(path) != path
+        ):
+            path = ""
         cleaned = urlunsplit((parts.scheme, hostport, path, "", ""))
         return cleaned if _is_iri_reference(cleaned) else None
 

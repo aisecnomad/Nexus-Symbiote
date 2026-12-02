@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import ast
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -45,7 +45,7 @@ from nexus_symbiote.scanners.source_binding import (
     whatwg_form,
 )
 from nexus_symbiote.utils.confined import ConfinedCollection, fold_name
-from nexus_symbiote.utils.secrets import redact_text, redact_url
+from nexus_symbiote.utils.secrets import glued_token, redact_text, redact_url
 from nexus_symbiote.utils.terminal import neutralize
 
 RAG_CONFIG_PATTERNS = {
@@ -147,7 +147,7 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9_@][A-Za-z0-9_./+ ()-]{0,255}")
 # A plain path names a file or directory, so it holds a "/" or a "."; a bare run of
 # letters and digits may be a credential.
 _PLAIN_PATH = re.compile(r"[A-Za-z0-9_~-]{0,4095}[/.][A-Za-z0-9_.~/-]{0,4095}")
-_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}):")
+_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
 _TOKEN_SHAPE = re.compile(
     r"(?<![\w-])(?:eyJ[\w-]{8,}\.[\w-]{8,}"
     r"|(?:gh[oprsu]_|github_pat_|glpat-|xox[abeoprs]-|sk-|[rs]k_live_|AKIA|ASIA|AIza)"
@@ -214,6 +214,7 @@ def _identifier(value: Any, field: str) -> str | None:
     if (
         "://" in text
         or _TOKEN_SHAPE.search(text)
+        or glued_token(text)
         or _has_bare_secret_segment(text)
         or not _IDENTIFIER.fullmatch(text)
         or redact_text(text) != text
@@ -237,8 +238,10 @@ def _exported_uri(raw: str) -> tuple[str, bool]:
     value = raw.strip()
     if _SCHEME.match(value) and "://" in value:
         try:
-            # WHATWG parsers end the host at a backslash; urlsplit does not.
-            odd = "\\" in urlsplit(value).netloc
+            # WHATWG parsers end the host at a backslash; urlsplit does not. A host
+            # with a long run that mixes cases and digits is withheld, as for datasets.
+            netloc = urlsplit(value).netloc
+            odd = "\\" in netloc or _has_bare_secret_segment(netloc.rpartition("@")[2])
         except ValueError:
             odd = True
         exported = "[redacted-url]" if odd else redact_url(value)
@@ -248,6 +251,7 @@ def _exported_uri(raw: str) -> tuple[str, bool]:
     if (
         _PLAIN_PATH.fullmatch(value)
         and not _TOKEN_SHAPE.search(value)
+        and not glued_token(value)
         and not _has_bare_secret_segment(value)
         and redact_text(value) == value
     ):
@@ -509,19 +513,31 @@ class RAGScanner(Scanner):
                 result.scan_failures.append(f"{relative}: {where} is not a static identifier")
                 continue
             raw = raw.strip()
+            scheme_match = _SCHEME.match(raw) if manifest else None
+            is_url = scheme_match is not None and raw[scheme_match.end() :].startswith("//")
             if not manifest:
-                output = Path(raw)
+                output = PurePosixPath(raw)
                 if not _TABULAR_OUTPUT.fullmatch(output.suffix.lower()):
                     continue
-                if output.is_absolute() or ".." in output.parts or ":" in raw or "\\" in raw:
+                if (
+                    raw.startswith("/")
+                    or output.is_absolute()
+                    or ".." in output.parts
+                    or ":" in raw
+                    or "\\" in raw
+                ):
                     result.scan_failures.append(f"{relative}: {where} is not a local output path")
                     continue
-                value, unbound = _exported_uri((path.parent / output).as_posix())
-            elif "://" in raw:
+                value, unbound = _exported_uri((PurePosixPath(relative).parent / output).as_posix())
+                if value != _REDACTED and len(value) > _MAX_NAME:
+                    value, unbound = _REDACTED, True
+            elif is_url:
                 value = origin(raw)
                 unbound = beyond_origin(raw, ORIGIN_PATHS)
-                if value != _REDACTED and _has_bare_secret_segment(
-                    urlsplit(raw).netloc.rpartition("@")[2]
+                if value != _REDACTED and (
+                    len(value) > _MAX_NAME
+                    or _has_bare_secret_segment(urlsplit(raw).netloc.rpartition("@")[2])
+                    or redact_text(value) != value
                 ):
                     value, unbound = _REDACTED, True
             else:
@@ -536,7 +552,7 @@ class RAGScanner(Scanner):
                 DataSourceComponent(
                     bom_ref=f"dataset:{reference_text(relative)}#{where}",
                     name=value,
-                    source_uri=value if (not manifest or "://" in raw) else None,
+                    source_uri=value if (not manifest or is_url) else None,
                     source_path=relative,
                     properties={"collection_mode": "static-config", "declaration": where},
                 )
@@ -898,8 +914,11 @@ class RAGScanner(Scanner):
             raise _SourceError("invalid RAG source name")
         elif len(declared_name) > _MAX_NAME:
             raise _SourceError(f"RAG source name exceeds {_MAX_NAME} characters")
+        elif glued_token(name := redact_text(declared_name)):
+            # redact_text takes a token only where a word starts; one glued to a word
+            # before it withholds the whole name.
+            name, bom_ref = _REDACTED, f"rag:{relative}#{index}"
         else:
-            name = redact_text(declared_name)
             # "import-" and "env-" are reserved for this collector's own evidence
             # components; a declared name must not take their place, or the genuine
             # evidence component would be dropped as a conflicting duplicate.

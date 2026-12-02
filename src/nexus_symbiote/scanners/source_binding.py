@@ -109,7 +109,7 @@ def authority(url: str) -> str:
 
 def origin(url: str) -> str:
     """Export scheme, host and port; a URL without a scheme keeps "//host:port"."""
-    from nexus_symbiote.utils.secrets import TOKEN_SHAPE
+    from nexus_symbiote.utils.secrets import origin_hides_secret
 
     url = authority(url)
     if odd_host(url):
@@ -118,11 +118,10 @@ def origin(url: str) -> str:
         return sanitized_origin(url)
     try:
         parsed = urlsplit(url)
-        raw_host = parsed.netloc.rpartition("@")[2]
         host, port = parsed.hostname, parsed.port
     except ValueError:
         return "[redacted]"
-    if not host or TOKEN_SHAPE.search(raw_host):
+    if not host or origin_hides_secret(url, parsed):
         return "[redacted]"
     host = f"[{host}]" if ":" in host else host
     return f"//{host}" + (f":{port}" if port is not None else "")

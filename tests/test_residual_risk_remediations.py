@@ -62,7 +62,8 @@ def test_a124_01_redacts_credentialed_noslash_urls_without_breaking_safe_forms(t
     assert _url_origin(r"C:\Users\dev\pkg") == r"C:\Users\dev\pkg"
 
 
-def test_a279_01_cyclonedx_services_strip_userinfo_query_fragment_and_token_paths():
+@pytest.mark.parametrize("scheme", ["https:", ""])
+def test_a279_01_cyclonedx_services_strip_userinfo_query_fragment_and_token_paths(scheme):
     cred = "TOKEN1234567890SECRET"
     gh_tok = "ghp_" + "A" * 36
     bom = AIBOM(
@@ -70,23 +71,23 @@ def test_a279_01_cyclonedx_services_strip_userinfo_query_fragment_and_token_path
             MCPServerComponent(
                 bom_ref="mcp:cred",
                 name="cred-mcp",
-                endpoint_url=f"https://alice:{cred}@mcp.example.com/sse?api_key={cred}#frag",
+                endpoint_url=f"{scheme}//alice:{cred}@mcp.example.com/sse?api_key={cred}#frag",
             ),
             A2AServerComponent(
                 bom_ref="a2a:srv",
                 name="cred-a2a",
-                endpoint_url=f"https://bob:{cred}@agent.example.com/rpc?k={cred}",
+                endpoint_url=f"{scheme}//bob:{cred}@agent.example.com/rpc?k={cred}",
             ),
             A2AClientComponent(
                 bom_ref="a2a:cli",
                 name="cred-client",
-                agent_card_url=f"https://carol:{cred}@card.example.com/.well-known/agent.json#s",
+                agent_card_url=f"{scheme}//carol:{cred}@card.example.com/.well-known/agent.json#s",
             ),
             ToolComponent(
                 bom_ref="tool:hosted",
                 name="hosted-tool",
                 properties={
-                    "hosted_tool_origin": f"https://dave:{cred}@tools.example.com/{gh_tok}?x=1"
+                    "hosted_tool_origin": f"{scheme}//dave:{cred}@tools.example.com/{gh_tok}?x=1"
                 },
             ),
         ]
@@ -98,10 +99,10 @@ def test_a279_01_cyclonedx_services_strip_userinfo_query_fragment_and_token_path
     assert gh_tok not in rendered
     assert "alice" not in rendered
     assert endpoints == {
-        "https://mcp.example.com/sse",
-        "https://agent.example.com/rpc",
-        "https://card.example.com/.well-known/agent.json",
-        "https://tools.example.com",
+        f"{scheme}//mcp.example.com/sse",
+        f"{scheme}//agent.example.com/rpc",
+        f"{scheme}//card.example.com/.well-known/agent.json",
+        f"{scheme}//tools.example.com",
     }
 
 
