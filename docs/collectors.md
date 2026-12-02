@@ -292,10 +292,13 @@ Every settings file `ide_agents` recognizes is bound by a digest of its redacted
 The `rag` collector records a `data-source` for each literal `datasets[].id` in
 `data/datasets.yaml` or `data/datasets.yml`. A DVC pointer under `data/` or
 `datasets/` can also declare a dataset through an `outs[].path` ending in
-`.arrow`, `.avro`, `.csv`, `.feather`, `.ndjson`, `.orc`, `.parquet`, or `.tsv`.
+`.arrow`, `.avro`, `.csv`, `.feather`, `.jsonl`, `.ndjson`, `.orc`, `.parquet`, or `.tsv`.
 The pointer supplies a path relative to its directory. A non-default DVC working
 directory is a coverage gap. Ordinary data files and untyped directory outputs
-do not establish a dataset declaration.
+do not establish a dataset declaration. Only these exact spellings are read: a
+path that matches one only when case is ignored, such as `Data/datasets.yaml` or
+`data/t.DVC`, is a collection failure, and so is a directory symlink at or below
+`data/` or `datasets/`, whose files the walk reads under the target's name.
 
 Each component identifies the declaration file and list position. The collector
 reads no data payloads and fetches no URLs. Its assurance is `declared`; a DVC

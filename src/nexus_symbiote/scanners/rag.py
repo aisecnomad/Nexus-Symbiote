@@ -136,7 +136,9 @@ _MAX_NAME = 256
 _MAX_URI = 4096
 _MAX_PYTHON_CHARACTERS = 262_144
 _DATASET_MANIFESTS = {Path("data/datasets.yaml"), Path("data/datasets.yml")}
-_TABULAR_OUTPUTS = {".arrow", ".avro", ".csv", ".feather", ".ndjson", ".orc", ".parquet", ".tsv"}
+_DATASET_DIRECTORIES = {"data", "datasets"}
+_WITHHELD = "dataset declaration: source file name withheld"
+_TABULAR_OUTPUT = re.compile(r"\.(?:arrow|avro|csv|feather|jsonl|ndjson|orc|parquet|tsv)")
 _DATASET_ID = re.compile(r"[\w.-]+(?:/[\w.-]+)*", re.ASCII)
 # Identifiers such as store types, embedding models and collection names; anything
 # else may be a locator with credentials and is exported only as a redaction marker.
@@ -251,6 +253,21 @@ def _exported_uri(raw: str) -> tuple[str, bool]:
     ):
         return value, False
     return _REDACTED, True
+
+
+def _publishable(*paths: Path) -> bool:
+    """Whether a dataset coverage gap may name these paths (see ``_exported_uri``)."""
+    return all(_exported_uri(path.as_posix())[0] == path.as_posix() for path in paths)
+
+
+def _dataset_variant(path: Path) -> Path | None:
+    """The dataset declaration that ``path`` names only when case is ignored."""
+    top, name = fold_name(path.parts[0]), fold_name(path.name)
+    if Path(top, name) in _DATASET_MANIFESTS and len(path.parts) == 2:
+        return Path(top, name)
+    if top in _DATASET_DIRECTORIES and Path(name).suffix == ".dvc":
+        return Path(top, *path.parts[1:-1], name)
+    return None
 
 
 def _scheme(raw: str) -> str | None:
@@ -414,14 +431,20 @@ class RAGScanner(Scanner):
         python_sources: list[Path] = []
         guardrails: list[Path] = []
         rails: dict[Path, list[Path]] = {}
+        links: list[Path] = []
         with self._collection(project_root, result) as files:
-            for path in files.iter_files():
+            for path in files.iter_files(directory_links=links):
                 if path.name in RAG_CONFIG_PATTERNS:
                     result.components.extend(self._scan_rag_config(path, files, result))
                 elif path in _DATASET_MANIFESTS or (
-                    path.parts[0] in {"data", "datasets"} and path.suffix == ".dvc"
+                    path.parts[0] in _DATASET_DIRECTORIES and path.suffix == ".dvc"
                 ):
                     self._scan_datasets(path, files, result)
+                elif (canonical := _dataset_variant(path)) is not None:
+                    if _publishable(path, canonical):
+                        files.report_case_variant(path, canonical)
+                    else:
+                        result.scan_failures.append(_WITHHELD)
                 elif fold_name(path.name) in _FOLDED_CONFIG_NAMES:
                     self._config_variant(path, files, result)
                 elif fold_name(path.name) in _FOLDED_GUARDRAIL_NAMES:
@@ -437,6 +460,13 @@ class RAGScanner(Scanner):
                         result.components.extend(self._scan_env(content, path))
                 elif path.suffix == ".py":
                     python_sources.append(path)
+            # The walk reads a linked directory under its target's name, where declarations
+            # are not recognised. A top-level link's name folds to "data" or "datasets".
+            for link in links:
+                if fold_name(link.parts[0]) in _DATASET_DIRECTORIES:
+                    shown = len(link.parts) == 1 or _publishable(link)
+                    name = link.as_posix() if shown else "dataset declaration"
+                    result.scan_failures.append(f"{name}: directory symlink is not followed")
             result.components.extend(self._scan_guardrails(guardrails, rails, files, result))
             result.components.extend(self._scan_imports(files.root, python_sources, result))
         result.surfaces_scanned.append("rag: Python vector-store imports (heuristic)")
@@ -447,8 +477,8 @@ class RAGScanner(Scanner):
     def _scan_datasets(self, path: Path, files: ConfinedCollection, result: ScanResult) -> None:
         """Collect explicit manifest IDs and DVC output paths without opening the datasets."""
         relative = path.as_posix()
-        if _exported_uri(relative)[0] != relative:
-            result.scan_failures.append("dataset declaration: source file name withheld")
+        if not _publishable(path):
+            result.scan_failures.append(_WITHHELD)
             return
         data = self._read_config(path, files, result)
         if data is None:
@@ -457,7 +487,7 @@ class RAGScanner(Scanner):
         key, field = ("datasets", "id") if manifest else ("outs", "path")
         result.surfaces_scanned.append(relative)
         if not isinstance(data, dict) or key not in data:
-            result.scan_failures.append(f"{relative}: expected a {key} list")
+            result.scan_failures.append(f"{relative}: expected a list under {key}")
             return
         if not manifest and data.get("wdir", ".") != ".":
             result.scan_failures.append(f"{relative}: DVC working directory is unsupported")
@@ -481,7 +511,7 @@ class RAGScanner(Scanner):
             raw = raw.strip()
             if not manifest:
                 output = Path(raw)
-                if output.suffix.lower() not in _TABULAR_OUTPUTS:
+                if not _TABULAR_OUTPUT.fullmatch(output.suffix.lower()):
                     continue
                 if output.is_absolute() or ".." in output.parts or ":" in raw or "\\" in raw:
                     result.scan_failures.append(f"{relative}: {where} is not a local output path")

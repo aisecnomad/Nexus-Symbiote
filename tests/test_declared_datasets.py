@@ -87,6 +87,9 @@ def test_credential_shaped_dataset_origin_is_withheld(tmp_path):
         ("data/table.dvc", "outs: [{path: /elsewhere.csv}]"),
         ("data/table.dvc", "outs: [{path: a.csv}]\nwdir: ../elsewhere"),
         ("data/table.dvc", "outs: [{path: x.csv}, {path: y.csv}]\nouts: []"),
+        ("data/table.dvc", "md5: 0"),
+        ("data/datasets.yaml", "datasets: [acme/tickets]"),
+        ("data/table.dvc", "outs: [events.csv]"),
     ],
 )
 def test_unreadable_or_dynamic_declaration_fails_without_inventing_datasets(
@@ -115,3 +118,59 @@ def test_dataset_declaration_uses_confined_reader(tmp_path):
     assert not result.components
     assert result.scan_failures or result.surfaces_excluded
     assert "private/canary" not in repr(result)
+
+
+@pytest.mark.parametrize(
+    ("name", "canonical"),
+    [
+        ("Data/datasets.yaml", "data/datasets.yaml"),
+        ("data/Datasets.yaml", "data/datasets.yaml"),
+        ("data/datasets.YAML", "data/datasets.yaml"),
+        ("DATA/datasets.yml", "data/datasets.yml"),
+        ("DATA/t.dvc", "data/t.dvc"),
+        ("data/t.DVC", "data/t.dvc"),
+        ("Datasets/batch/t.Dvc", "datasets/batch/t.dvc"),
+        ("data/x.csv.DVC", "data/x.csv.dvc"),
+    ],
+)
+def test_case_variants_of_declarations_fail_without_being_read(tmp_path, name, canonical):
+    write(tmp_path, name, "datasets: [{id: acme/tickets}]\nouts: [{path: t.csv}]\n")
+    result = RAGScanner().scan(tmp_path)
+    assert not result.components
+    assert result.scan_failures == [
+        f"{name}: case variant of {canonical} is the active file on case-insensitive "
+        "file systems and is not inventoried"
+    ]
+
+
+def test_exact_spellings_and_other_directories_need_no_gap(tmp_path):
+    write(tmp_path, "datasets/Batch/t.dvc", "outs: [{path: t.jsonl}]")
+    for name in ["pkg/data/datasets.yaml", "pkg/Data/t.DVC", "vendor/Datasets.yaml"]:
+        write(tmp_path, name, "datasets: [{id: acme/tickets}]\nouts: [{path: t.csv}]\n")
+    result = RAGScanner().scan(tmp_path)
+    assert [c.name for c in result.components] == ["datasets/Batch/t.jsonl"]
+    assert not result.scan_failures
+
+
+def test_token_named_case_variant_is_withheld(tmp_path):
+    token = "ghp_" + "Ab1" * 12
+    write(tmp_path, f"data/{token}.DVC", "outs: [{path: t.csv}]")
+    result = RAGScanner().scan(tmp_path)
+    assert not result.components
+    assert result.scan_failures == ["dataset declaration: source file name withheld"]
+    assert token.lower() not in repr(result).lower()
+
+
+def test_directory_symlink_to_declarations_is_a_gap(tmp_path):
+    token = "ghp_" + "Ab1" * 12
+    write(tmp_path, "shared/datasets.yaml", "datasets: [{id: acme/tickets}]")
+    write(tmp_path, "datasets/v1/t.dvc", "outs: [{path: t.csv}]")
+    (tmp_path / "data").symlink_to("shared")
+    (tmp_path / "datasets" / token).symlink_to("v1")
+    (tmp_path / "models").symlink_to("shared")
+    result = RAGScanner().scan(tmp_path)
+    assert [c.name for c in result.components] == ["datasets/v1/t.csv"]
+    assert sorted(result.scan_failures) == [
+        "data: directory symlink is not followed",
+        "dataset declaration: directory symlink is not followed",
+    ]
