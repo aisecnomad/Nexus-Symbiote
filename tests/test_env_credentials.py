@@ -332,13 +332,31 @@ def test_a_bare_name_followed_only_by_a_comment_is_not_exported_as_a_key(
 
 
 def test_visible_or_quoted_value_before_hash_keeps_its_key_label(tmp_path: Path) -> None:
-    (tmp_path / ".env").write_text('REAL=value\u200b#text\nQUOTED="\u200b#text"\nPLAIN==#text\n')
+    # A visible character before the "#", a value that is only a format character and a padding
+    # run before a non-ASCII text each read as a value, so their names stay.
+    (tmp_path / ".env").write_text(
+        'REAL=value\u200b#text\nQUOTED="\u200b#text"\nPLAIN==#text\nNONASCII==#\u00e9\nBARE=\u200b\n'
+    )
     notes = _bom(tmp_path)
-    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 3
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 5
     assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
         ".env:1: REAL",
         ".env:2: QUOTED",
         ".env:3: PLAIN",
+        ".env:4: NONASCII",
+        ".env:5: BARE",
+    ]
+
+
+def test_a_format_character_before_the_first_hash_withholds_the_label_whatever_follows(
+    tmp_path: Path,
+) -> None:
+    # The first "#" decides: a later one, with text between, is no part of the prefix.
+    (tmp_path / ".env").write_text("FRAG=\u200b# note # more\n")
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 1
+    assert [risk.detail for risk in notes.risks] == [
+        ".env:1: a key name holds an unspecified credential."
     ]
 
 
