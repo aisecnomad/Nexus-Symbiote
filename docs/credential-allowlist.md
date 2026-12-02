@@ -91,10 +91,11 @@ underscores. Any other is shown as `a key name`, and so is a name with nothing a
 the `=`, or only a comment: that is how the last line of a wrapped value reads. An
 unquoted `EMPTY=` therefore loses its name, and `EMPTY=""` keeps it. For this privacy
 check, any leading whitespace before `#` counts, including non-breaking spaces and form
-feeds, and so does a prefix of whitespace, `=` padding and at least one invisible Unicode
-format character (a zero-width space, say) before the first `#`, whatever follows it. A
-value with a visible character before its `#`, or with a format character and no `#`, keeps
-its name, as loaders read it as a value. A later line of a
+feeds, and so does a value that holds only whitespace, `=` padding and at least one
+character that shows as nothing (a control, a zero-width or other format character, a Hangul
+filler, the blank Braille pattern), up to its first `#` or, when it has none, to its end, whatever
+follows the `#`. A value with a visible character before its `#`, a quoted value and a
+value that starts with a literal `#` keep their names, as loaders read them as a value. A later line of a
 wrapped value that has text after an `=` (`name=value` inside a value) still shows `name`,
 never the value; base32 and base64 pad only at the end, so wrapped encodings do not reach
 that case, but a secret with an `=` inside it can show up to 15 characters of one case

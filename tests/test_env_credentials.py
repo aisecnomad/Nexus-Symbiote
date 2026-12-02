@@ -332,21 +332,67 @@ def test_a_bare_name_followed_only_by_a_comment_is_not_exported_as_a_key(
 
 
 def test_visible_or_quoted_value_before_hash_keeps_its_key_label(tmp_path: Path) -> None:
-    # A visible character before the "#", a value that is only a format character and a padding
-    # run before a non-ASCII text each read as a value, so their names stay.
+    # A visible character before the "#", a quoted value, and a "#" that opens the value each
+    # read as a value, so their names stay: so does a padding run before a non-ASCII text.
     (tmp_path / ".env").write_text(
-        'REAL=value\u200b#text\nQUOTED="\u200b#text"\nPLAIN==#text\nNONASCII==#\u00e9\nBARE=\u200b\n'
-        "SPACED= x#note\n"
+        'REAL=value\u200b#text\nQUOTED="\u200b#text"\nPLAIN==#text\nNONASCII==#\u00e9\n'
+        "SPACED= x#note\nHASHFIRST=#\u00fc\nQUOTEDBLANK='\u3164'\nBLANKTHENTEXT=\u3164x\n"
+        "TEXTTHENBLANK=x\u2800\nCONTROLTHENTEXT=\x01x\n"
     )
     notes = _bom(tmp_path)
-    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 6
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 10
     assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
         ".env:1: REAL",
         ".env:2: QUOTED",
         ".env:3: PLAIN",
         ".env:4: NONASCII",
-        ".env:5: BARE",
-        ".env:6: SPACED",
+        ".env:5: SPACED",
+        ".env:6: HASHFIRST",
+        ".env:7: QUOTEDBLANK",
+        ".env:8: BLANKTHENTEXT",
+        ".env:9: TEXTTHENBLANK",
+        ".env:10: CONTROLTHENTEXT",
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["", "export "])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "\u200b",
+        "=\u200b",
+        "\u200b=",
+        "\u3164",
+        "\uffa0",
+        "\u115f",
+        "\u1160",
+        "\u2800",
+        " \u3164",
+        "\u00a0\u2800",
+        "\u200b\u3164\u2800",
+        "=\u2800=",
+        "\u3164#",
+        "\u2800#",
+        "\u2800 # note",
+        "\u3164#\u00e9",
+        "\x01",
+        "\x1b",
+        "=\x01#",
+    ],
+)
+def test_a_value_that_shows_as_nothing_withholds_the_label_with_or_without_a_comment(
+    tmp_path: Path, prefix: str, tail: str
+) -> None:
+    # The last line of a wrapped secret reads "JWLODM5Y=" and an invisible character after
+    # it, from an editor or a paste, makes the value text to a loader but empty to a reader.
+    (tmp_path / ".env").write_text(
+        f"SEED=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\n{prefix}JWLODM5Y={tail}\n", encoding="utf-8"
+    )
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 2
+    assert [risk.detail for risk in notes.risks] == [
+        ".env:1: SEED holds an unspecified credential.",
+        ".env:2: a key name holds an unspecified credential.",
     ]
 
 
