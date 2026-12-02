@@ -52,4 +52,4 @@ sentinel reaching an export fails the test. The coverage check expects four spec
 - `acme_agents/triage.py:65` registers `ToolNode(tools)` using a mutable list that also goes to `bind_tools`. One of its callables is imported from another module. The collector records the unresolved registration.
 - `acme_agents/triage.py:70` calls `graph.compile()` without supplying a literal workflow name. `triage_agent` is the Python variable receiving the result.
 
-Review every change to this set against the fixture source. Raise a discovery floor when its collector improves.
+Review every change to this set against the fixture source. Raise a discovery floor when its collector improves. Explain the regression whenever a floor is lowered.
