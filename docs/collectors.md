@@ -264,7 +264,9 @@ as `command` or `nohup`, an assignment-shaped word can name the program.
 The default scan records direct GitHub Actions job steps that declare
 `anthropics/claude-code-action`, `anthropics/claude-code-base-action`,
 `openai/codex-action`, or `google-github-actions/run-gemini-cli` with a literal
-repository ref. Each agent record names its workflow and action, counts matching
+repository ref of up to 255 ASCII letters, digits, or `._/+-` characters.
+An allowlisted action outside that ref syntax records an incomplete scan without
+reporting the ref value. Each agent record names its workflow and action, counts matching
 steps and counts refs spelled as 40 hexadecimal characters. The collector does
 not verify pins, resolve actions or reusable workflows, inspect shell steps, or
 establish runtime execution or granted permissions. Step inputs, environment

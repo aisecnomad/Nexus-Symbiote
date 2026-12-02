@@ -76,7 +76,7 @@ _CI_AGENT_ACTIONS = frozenset(
         "openai/codex-action",
     }
 )
-_LITERAL_ACTION_REF = re.compile(r"[A-Za-z0-9._/-]{1,255}")
+_LITERAL_ACTION_REF = re.compile(r"[A-Za-z0-9._/+-]{1,255}")
 _COMMIT_PIN = re.compile(r"[0-9a-fA-F]{40}")
 
 IDE_AGENT_CONFIGS: dict[str, dict[str, Any]] = {
@@ -3718,14 +3718,25 @@ class IDEAgentScanner(Scanner):
         if doc is None:
             return
         uses_by_action: dict[str, dict[str, dict[str, str]]] = {}
+        unsupported_ref = False
         for job, index, step in workflow_steps(doc):
             uses = step.get("uses")
-            if not isinstance(uses, str) or not uses.isascii():
+            if not isinstance(uses, str):
                 continue
             slug, _, ref = uses.partition("@")
+            if not slug.isascii():
+                continue
             slug = slug.lower()
-            if slug in _CI_AGENT_ACTIONS and _LITERAL_ACTION_REF.fullmatch(ref):
-                uses_by_action.setdefault(slug, {}).setdefault(job, {})[str(index)] = ref
+            if slug not in _CI_AGENT_ACTIONS:
+                continue
+            if not _LITERAL_ACTION_REF.fullmatch(ref):
+                unsupported_ref = True
+                continue
+            uses_by_action.setdefault(slug, {}).setdefault(job, {})[str(index)] = ref
+        if unsupported_ref:
+            result.scan_failures.append(
+                f"{source}: allowlisted CI agent action has an unsupported ref"
+            )
         result.surfaces_scanned.append(source)
         for slug, positions in sorted(uses_by_action.items()):
             refs = [ref for steps in positions.values() for ref in steps.values()]

@@ -36,7 +36,6 @@ jobs:
     - uses: unrelated/codex-action@v1
     - uses: openai/codex-action/sub-action@v1
     - uses: ./openai/codex-action
-    - uses: openai/codex-action@
     - run: echo openai/codex-action@v1
   reusable:
     uses: elsewhere/automation/.github/workflows/codex-action.yml@main
@@ -78,6 +77,24 @@ def test_unsupported_or_oversize_workflow_records_a_gap(tmp_path, workflow):
     result = IDEAgentScanner().scan(tmp_path)
     assert not result.components
     assert any(WORKFLOW in failure for failure in result.scan_failures)
+
+
+@pytest.mark.parametrize("ref", ["v1.2.3+build5", "v" * 255])
+def test_bounded_literal_agent_refs_are_inventoried(tmp_path, ref):
+    write_workflow(tmp_path, f"jobs: {{ci: {{steps: [{{uses: openai/codex-action@{ref}}}]}}}}")
+    result = IDEAgentScanner().scan(tmp_path)
+    assert [c.name for c in result.components] == ["openai/codex-action"]
+    assert not result.scan_failures
+
+
+@pytest.mark.parametrize("ref", ["", "test " + "x", "révision", "v" * 256])
+def test_unsupported_agent_refs_report_a_gap_without_exporting_the_ref(tmp_path, ref):
+    write_workflow(tmp_path, f"jobs: {{ci: {{steps: [{{uses: 'openai/codex-action@{ref}'}}]}}}}")
+    result = IDEAgentScanner().scan(tmp_path)
+    assert not result.components
+    assert result.scan_failures == [
+        f"{WORKFLOW}: allowlisted CI agent action has an unsupported ref"
+    ]
 
 
 def test_flow_style_workflow_and_approved_file_exclusion(tmp_path):
