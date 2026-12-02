@@ -117,18 +117,21 @@ _DISTINCT_SHAPES = rf"{_OTHER_DISTINCT_SHAPES}|sk-(?:{_SK_BODY})"
 _JWT = r"eyJ[\w-]{8,}+\.[\w-]{8,}+(?:\.[\w-]++)?"
 # Credential formats with a fixed prefix. sk- also names ordinary things
 # (sk-learn-classifier), so it counts only at a word boundary.
-TOKEN_SHAPE = re.compile(
-    rf"(?<![\w-])(?:{_JWT}|sk-[\w-]{{20,}}+|(?:AKIA|ASIA)[A-Z0-9]{{16}}(?![A-Za-z0-9]))"
+_AWS_KEY_ID = r"(?:AKIA|ASIA)[A-Z0-9]{16}"
+_HOST_TOKEN_SHAPE = re.compile(
+    rf"(?<![\w-])(?:{_JWT}|sk-[\w-]{{20,}}+)"
     rf"|(?<![A-Za-z0-9])(?:{_DISTINCT_SHAPES})"
 )
+# Host labels can contain an ordinary region name longer than a key ID. Other
+# metadata can concatenate a real ID with unrelated letters on either side.
+TOKEN_SHAPE = re.compile(rf"{_HOST_TOKEN_SHAPE.pattern}|(?<![\w-]){_AWS_KEY_ID}")
 # Names matched against other evidence keep sk-... forms; a distinct token is redacted.
 _NAMED_TOKEN = re.compile(rf"(?<![\w-]){_JWT}|(?<![A-Za-z0-9])(?:{_DISTINCT_SHAPES})")
 # The same shapes with no boundary before them: a credential glued to a prefix, as in
 # "prod-sk-ant-...", "1ghp_..." or "xAKIA...". The sk- form also needs two digits, so a
 # plain name such as disk-management-service-v2 does not read as one.
-_EMBEDDED_TOKEN = re.compile(
-    rf"(?:AKIA|ASIA)[A-Z0-9]{{16}}(?![A-Za-z0-9])|(?:{_OTHER_DISTINCT_SHAPES})"
-)
+_HOST_EMBEDDED_TOKEN = re.compile(_OTHER_DISTINCT_SHAPES)
+_EMBEDDED_TOKEN = re.compile(rf"{_AWS_KEY_ID}|(?:{_OTHER_DISTINCT_SHAPES})")
 _EMBEDDED_SK = re.compile(rf"sk-(?:{_SK_BODY})")
 _DISTINCT_SK_BODY = re.compile(_SK_BODY)
 _TOKEN_SEGMENT = re.compile(r"[\w-]++")
@@ -165,9 +168,10 @@ def normalize_credential(value: str) -> str:
     return "".join(char for char in text if not ignored_credential_char(char))
 
 
-def holds_token_shape(text: str, *, require_sk_boundary: bool = False) -> bool:
+def holds_token_shape(text: str, *, require_sk_boundary: bool = False, host: bool = False) -> bool:
     """Find token shapes, optionally distinguishing a generic sk- prefix from a word suffix."""
-    if _EMBEDDED_TOKEN.search(text) or (not require_sk_boundary and _EMBEDDED_SK.search(text)):
+    embedded = _HOST_EMBEDDED_TOKEN if host else _EMBEDDED_TOKEN
+    if embedded.search(text) or (not require_sk_boundary and _EMBEDDED_SK.search(text)):
         return True
     if "sk-" not in text and "eyJ" not in text:
         return False
@@ -285,7 +289,7 @@ def _mixed_case_run(text: str) -> bool:
     return len(text) >= 16 and text != text.lower() and text != text.upper()
 
 
-def glued_token(text: str) -> bool:
+def glued_token(text: str, *, host: bool = False) -> bool:
     """Whether ``text`` holds a credential format, even glued to a word before it.
 
     A word such as task- or disk- ends in the key prefix's letters, so after one only a
@@ -295,7 +299,9 @@ def glued_token(text: str) -> bool:
     ``_secret_path`` reads as a credential, as prod-sk-<20 digits> does and
     whisk-service-prod-v2-01 does not. Each word is read once, in linear time.
     """
-    if TOKEN_SHAPE.search(text) or _EMBEDDED_TOKEN.search(text):
+    token = _HOST_TOKEN_SHAPE if host else TOKEN_SHAPE
+    embedded = _HOST_EMBEDDED_TOKEN if host else _EMBEDDED_TOKEN
+    if token.search(text) or embedded.search(text):
         return True
     if "sk-" not in text and "eyJ" not in text:
         return False
@@ -349,7 +355,7 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
         ):
             return True
     host = parts.netloc.rpartition("@")[2]
-    return "%" in host or glued_token(normalize_credential(host))
+    return "%" in host or glued_token(normalize_credential(host), host=True)
 
 
 def redact_url(value: str) -> str:

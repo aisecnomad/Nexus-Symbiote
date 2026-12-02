@@ -208,6 +208,18 @@ def test_a_rag_source_name_with_a_glued_token_is_withheld_by_index(tmp_path: Pat
     assert any(name.startswith("docs ") for name in by_ref.values())
 
 
+@pytest.mark.parametrize("prefix", ["AKIA", "ASIA"])
+def test_rag_name_with_an_embedded_access_key_uses_an_index_reference(
+    tmp_path: Path, prefix: str
+) -> None:
+    name = f"docs env{prefix}{AWS[4:]}x"
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": [{"name": name}]}))
+    components = RAGScanner().scan(tmp_path).components
+    assert [(component.bom_ref, component.name) for component in components] == [
+        ("rag:rag_config.json#0", "[redacted]")
+    ]
+
+
 def test_a_percent_encoded_token_in_a_rag_source_name_is_withheld_by_index(
     tmp_path: Path,
 ) -> None:
@@ -288,6 +300,10 @@ def test_cyclonedx_rejects_opaque_malformed_and_secret_endpoints() -> None:
     assert all(CycloneDXGenerator._service_endpoint(value) is None for value in rejected)
     assert CycloneDXGenerator._service_endpoint("//api.example.com:443/v1") == (
         "//api.example.com:443/v1"
+    )
+    assert (
+        CycloneDXGenerator._service_endpoint("//REGION-ASIAPACIFICSOUTHEAST1.example.com/v1")
+        == "//REGION-ASIAPACIFICSOUTHEAST1.example.com/v1"
     )
 
 
