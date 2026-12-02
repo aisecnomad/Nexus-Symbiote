@@ -456,6 +456,8 @@ def _write_binding(tmp_path, extra, artifact=".shadowscan/report.json"):
     [
         ({"expected_repository": "unknown"}, "expected_repository"),
         ({"expected_commit": "abc"}, "expected_commit"),
+        ({"expected_commit": "abcdef1"}, "expected_commit"),
+        ({"expected_commit": "a" * 41}, "expected_commit"),
         ({"expected_commit": None}, "cannot be null"),
         ({"max_report_age_seconds": True}, "positive integer"),
         ({"max_report_age_seconds": 0}, "positive integer"),

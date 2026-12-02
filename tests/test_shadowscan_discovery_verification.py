@@ -716,6 +716,7 @@ def test_bound_signed_import_and_verify(tmp_path, monkeypatch, report_format):
         ("repository", REPO, None, False),
         ("commit", COMMIT, COMMIT.upper(), True),
         ("commit", COMMIT, "1" * 40, False),
+        ("commit", COMMIT, None, False),
     ],
 )
 def test_signed_cdx_discovery_requires_consistent_bound_field(
