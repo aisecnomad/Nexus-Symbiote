@@ -7032,6 +7032,29 @@ def test_a_dict_spread_in_the_parent_call_of_an_unfollowed_class_is_still_a_gap(
     assert gaps and all(UNREAD in gap for gap in gaps)
 
 
+@pytest.mark.parametrize(
+    ("base", "gap"),
+    [
+        ("LLM", True),
+        ("SentenceTransformer", True),
+        ("TrainerCallback", False),
+        ("PushToHubMixin", False),
+    ],
+)
+def test_the_spread_gap_of_an_unfollowed_parent_call_is_for_a_class_that_takes_a_model_name(
+    tmp_path: Path, base: str, gap: bool
+):
+    # A trainer callback or a mixin of transformers takes no model identifier: no gap for it.
+    program = (
+        "from transformers import TrainerCallback\nfrom transformers.utils import PushToHubMixin\n"
+        f"exec('pass')\nclass M({base}):\n    def __init__(self, **kw):\n"
+        "        super().__init__(**kw)\n"
+    )
+    found, gaps = _loader_scan(tmp_path, program)
+    assert found == {}
+    assert (len(gaps) == 1 and UNREAD in gaps[0]) if gap else gaps == []
+
+
 def test_the_explicit_form_of_super_in_a_static_method_is_a_call(tmp_path: Path):
     program = (
         "class M(SentenceTransformer):\n    @staticmethod\n    def make(self):\n"
