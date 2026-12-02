@@ -19,7 +19,8 @@ from hypothesis import strategies as st
 from nexus_symbiote import limits
 from nexus_symbiote.core.hashing import hash_bytes
 from nexus_symbiote.core.models import MCPClientComponent, ToolComponent
-from nexus_symbiote.scanners.mcp import MCPScanner, without_js_comments
+from nexus_symbiote.scanners.js_comments import without_js_comments
+from nexus_symbiote.scanners.mcp import MCPScanner
 from nexus_symbiote.utils.confined import MAX_LISTED_FAILURES
 from tests.support import scaling_ratio
 

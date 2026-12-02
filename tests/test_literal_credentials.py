@@ -40,16 +40,37 @@ def test_a_vendor_shape_in_source_is_a_fingerprint_finding(tmp_path: Path) -> No
     assert _TOKEN not in (risk.recommendation or "")
 
 
-def test_a_placeholder_shape_and_a_config_file_raise_nothing(tmp_path: Path) -> None:
-    (tmp_path / "docs.md").write_text(f"example key {_EXAMPLE}\n", encoding="utf-8")
+def test_an_example_looking_vendor_shape_is_still_a_finding(tmp_path: Path) -> None:
+    (tmp_path / "docs.md").write_text(f'key = "{_EXAMPLE}"\n', encoding="utf-8")
+    docs = PromptComponent(bom_ref="prompt:docs", name="docs", source_path="docs.md")
+    added = apply_literal_credential_findings(AIBOM(components=[docs]), tmp_path)
+    assert added == 1
+    assert _EXAMPLE not in docs.risks[0].detail
+    assert "value unbound" in docs.risks[0].detail
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "set KEY=<YOUR_API_KEY>\n",
+        "the docs say sk-...\n",
+        "padding xxxx is not a token\n",
+        "sk-short\n",
+    ],
+)
+def test_a_pure_placeholder_that_is_not_a_token_stays_quiet(tmp_path: Path, text: str) -> None:
+    (tmp_path / "docs.md").write_text(text, encoding="utf-8")
+    docs = PromptComponent(bom_ref="prompt:docs", name="docs", source_path="docs.md")
+    assert apply_literal_credential_findings(AIBOM(components=[docs]), tmp_path) == 0
+
+
+def test_a_config_file_and_env_are_not_read_here(tmp_path: Path) -> None:
     (tmp_path / "mcp.json").write_text('{"env": {"TOKEN": "' + _TOKEN + '"}}\n', encoding="utf-8")
     (tmp_path / ".env").write_text(f"OPENAI_API_KEY={_TOKEN}\n", encoding="utf-8")
-    docs = PromptComponent(bom_ref="prompt:docs", name="docs", source_path="docs.md")
     config = _server("mcp.json", "mcp:cfg")
     env = _server(".env", "mcp:env")
-    added = apply_literal_credential_findings(AIBOM(components=[docs, config, env]), tmp_path)
+    added = apply_literal_credential_findings(AIBOM(components=[config, env]), tmp_path)
     assert added == 0
-    assert docs.risks == []
     assert config.risks == []
     assert env.risks == []
 
@@ -1451,27 +1472,6 @@ def test_a_token_repeated_after_the_copy_a_join_glued_is_its_own_finding(tmp_pat
     token = "ghp_" + hashlib.sha256(b"tail").hexdigest()[:36]
     text = head + "\\\n-" + token + " and again \\n" + token + "\n"
     assert _finding_lines(tmp_path, "notes.md", text.splitlines()) == [1, 2]
-
-
-def test_a_repeated_hidden_prefix_checks_its_spelling_for_a_placeholder_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from nexus_symbiote import literal_credentials as literals
-
-    calls = 0
-    original = literals.placeholder
-
-    def counted(value: str) -> bool:
-        nonlocal calls
-        calls += 1
-        return original(value)
-
-    monkeypatch.setattr(literals, "placeholder", counted)
-    # Every "ATATT3" after "=" walks to the same five-piece spelling.
-    (tmp_path / "app.py").write_text('X = "' + "9=ATATT3 " * 2_000 + '"\n', encoding="utf-8")
-    server = _server("app.py")
-    assert apply_literal_credential_findings(AIBOM(components=[server]), tmp_path) == 1
-    assert calls <= 4
 
 
 @pytest.mark.parametrize(

@@ -448,6 +448,7 @@ nexus-symbiote baseline [OPTIONS] [PROJECT_PATH]
 | `--no-project-policy` | Ignore the checkout policy without opening it. |
 | `--accept-project-policy` | Accept reviewed checkout relaxations within the operator policy. Tightening settings apply automatically, including in mixed files. |
 | `--signature-policy` `FILE` | Explicit operator signer policy JSON, kept outside the project, as for scan; also verifies any merged ShadowScan discovery report. |
+| `--credential-allowlist` `FILE` | Operator's [credential allowlist](credential-allowlist.md#an-operators-list) YAML outside the scanned checkout, as for `scan`. It applies before the built-in gate, and each entry's use is recorded in the baseline's `policy_weakened`. The checkout's own list is never applied here. |
 | `--fail-on-unsigned-discovery` | Exit with status 1 when the snapshot merges unverified ShadowScan discovery evidence. |
 | `--allow-unsigned-discovery` | Accept unverified ShadowScan discovery evidence explicitly (still warns); required in CI when no `--signature-policy` verifies the report. |
 
@@ -827,6 +828,7 @@ nexus-symbiote risk [OPTIONS] AIBOM_PATH
 | `--operator-policy-key` `FILE` | Trusted Ed25519 public key for `--operator-policy-attestation` (repeatable). |
 | `--allow-unsigned-operator-policy` | Accept `--operator-policy` without a verified DSSE signature envelope. |
 | `--operator-policy-max-age-days` `INT` | Maximum attestation age in days when `--operator-policy-attestation` is verified (default: `90`; `0` disables). |
+| `--credential-allowlist` `FILE` | Operator's [credential allowlist](credential-allowlist.md#an-operators-list) YAML outside the scanned checkout. It replaces the checkout's list, applies with `--no-project-policy`, and each entry's use is recorded in `policy_weakened`; requires `--project`. |
 | `--require-attestation` `ENVELOPE` | Require a verified DSSE inventory attestation envelope for `AIBOM_PATH`; requires at least one `--trusted-key`. |
 | `--trusted-key` `FILE` | Trusted Ed25519 public key PEM for `--require-attestation`; must lie outside every git working tree holding `AIBOM_PATH`, the envelope, `--project` or the current directory (repeatable). |
 | `--attestation-purpose` `generated\|reviewed` | Purpose the attestation must have been signed for (default: `reviewed`). |
@@ -1051,6 +1053,7 @@ nexus-symbiote scan [OPTIONS] [PROJECT_PATH]
 | `--operator-policy-key` `FILE` | Trusted Ed25519 public key for `--operator-policy-attestation` (repeatable). |
 | `--allow-unsigned-operator-policy` | Accept `--operator-policy` without a verified DSSE signature envelope. |
 | `--operator-policy-max-age-days` `INT` | Maximum attestation age in days when `--operator-policy-attestation` is verified (default: `90`; `0` disables). |
+| `--credential-allowlist` `FILE` | Operator's [credential allowlist](credential-allowlist.md#an-operators-list) YAML outside the scanned checkout. It replaces the checkout's list, applies with `--no-project-policy`, and each entry's use is recorded in the inventory's `policy_weakened`. |
 | `--detailed-exit-codes` | Use distinct exit codes (`0` passed, `2` usage, `3` gate failed, `4` collection/input failure). |
 | `--legacy-exit-codes` | Use legacy exit codes (`0` passed, `1` gate/input failed, `2` usage). |
 
@@ -1196,6 +1199,7 @@ nexus-symbiote validate [OPTIONS] AIBOM_PATH
 | `--operator-policy-key` `FILE` | Trusted Ed25519 public key for `--operator-policy-attestation` (repeatable). |
 | `--allow-unsigned-operator-policy` | Accept `--operator-policy` without a verified DSSE signature envelope. |
 | `--operator-policy-max-age-days` `INT` | Maximum attestation age in days when `--operator-policy-attestation` is verified (default: `90`; `0` disables). |
+| `--credential-allowlist` `FILE` | Operator's [credential allowlist](credential-allowlist.md#an-operators-list) YAML outside the scanned checkout. It replaces the checkout's list, applies with `--no-project-policy`, and each entry's use is recorded in `policy_weakened`; requires `--project`. |
 | `--require-attestation` `ENVELOPE` | Require a verified DSSE inventory attestation envelope for `AIBOM_PATH`; requires at least one `--trusted-key`. |
 | `--trusted-key` `FILE` | Trusted Ed25519 public key PEM for `--require-attestation`; must lie outside every git working tree holding `AIBOM_PATH`, the envelope, `--project` or the current directory (repeatable). |
 | `--attestation-purpose` `generated\|reviewed` | Purpose the attestation must have been signed for (default: `reviewed`). |

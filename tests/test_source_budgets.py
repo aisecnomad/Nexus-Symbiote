@@ -16,7 +16,8 @@ from nexus_symbiote.cli import main
 from nexus_symbiote.scanners import a2a, mcp, rag
 from nexus_symbiote.scanners.a2a import A2AScanner
 from nexus_symbiote.scanners.base import ScanResult, SourceBudget
-from nexus_symbiote.scanners.mcp import MCPScanner, without_js_comments
+from nexus_symbiote.scanners.js_comments import without_js_comments
+from nexus_symbiote.scanners.mcp import MCPScanner
 from nexus_symbiote.scanners.rag import RAGScanner
 from tests.support import scaling_ratio
 
