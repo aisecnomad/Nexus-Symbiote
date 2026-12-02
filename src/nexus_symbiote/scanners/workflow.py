@@ -243,7 +243,9 @@ class WorkflowReader:
             return True
         fn = self._helper_function(call.func)
         if fn is None:
-            return False
+            # An ambiguous local callable can change the object we pass it. Only direct
+            # definitions have a parameter-mutation summary.
+            return self._unresolved_helper(call.func)
         if fn not in self.parameter_writes:
             writes: set[str] = set()
             pending: list[ast.AST] = list(fn.body)
@@ -272,13 +274,28 @@ class WorkflowReader:
                     writes.add(target.id)
             self.parameter_writes[fn] = writes
         writes = self.parameter_writes[fn]
+        if not writes:
+            return False
         if isinstance(parent, ast.keyword):
-            return parent.arg in writes
+            for parameter in (*fn.args.args, *fn.args.kwonlyargs):
+                self._step()
+                if parameter.arg == parent.arg:
+                    return parameter.arg in writes
+            return fn.args.kwarg is not None and fn.args.kwarg.arg in writes
         params = fn.args.posonlyargs + fn.args.args
-        return any(
-            arg is value and param.arg in writes
-            for arg, param in zip(call.args, params, strict=False)
-        )
+        variadic = fn.args.vararg
+        spread_before = False
+        for index, argument in enumerate(call.args):
+            self._step()
+            if argument is value:
+                if spread_before:
+                    return any(param.arg in writes for param in params) or (
+                        variadic is not None and variadic.arg in writes
+                    )
+                bound = params[index] if index < len(params) else variadic
+                return bound is not None and bound.arg in writes
+            spread_before |= isinstance(argument, ast.Starred)
+        return False
 
     def _is_rewritten(self, target: ast.AST) -> bool:
         """True when a bound function or tool has its attributes or internals mutated."""

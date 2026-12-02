@@ -768,12 +768,29 @@ def test_empty_path_read_text_emits_no_spurious_prompt_candidate(tmp_path: Path)
         "def patch(cls):\n    cls.invoke = print\npatch(ChatOpenAI)",
         "def patch(f):\n    f.__code__ = extra.__code__\npatch(f=route)",
         'def patch(graph):\n    graph.nodes["route"].bound = extra\npatch(app)',
+        "def patch(*targets):\n    targets[0].invoke = print\npatch(ChatOpenAI)",
+        'def patch(**targets):\n    targets["target"].invoke = print\npatch(target=ChatOpenAI)',
+        'patch = lambda target: setattr(target, "invoke", print)\npatch(ChatOpenAI)',
+        "def patch(target): pass\ndef patch(target):\n    target.invoke = print\npatch(ChatOpenAI)",
+        "def patch(*handlers):\n    handlers[0].__code__ = extra.__code__\npatch(route)",
+        'def patch(**graphs):\n    graphs["wf"].nodes["route"].bound = extra\npatch(wf=app)',
+        "class P:\n    def patch(self, target):\n        target.invoke = print\nP().patch(ChatOpenAI)",
+        "class P:\n    def patch(self, target):\n        target.invoke = print\np = P()\np.patch(ChatOpenAI)",
     ],
 )
 def test_indirect_workflow_mutations_withhold_edges(tmp_path: Path, tail: str) -> None:
     owned, gaps = _read(tmp_path, _program(tail='app = g.compile(name="wf")\n' + tail + "\n"))
     assert owned == {"wf": set()}
     assert any("workflow" in gap for gap in gaps), gaps
+
+
+def test_passing_a_compiled_graph_to_a_direct_read_only_helper_keeps_edges(tmp_path: Path) -> None:
+    source = _program(
+        tail='app = g.compile(name="wf")\ndef run(*graphs):\n    return graphs[0].invoke({})\nrun(app)\n'
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
 
 
 def test_indirect_tool_rename_withholds_edge(tmp_path: Path) -> None:
