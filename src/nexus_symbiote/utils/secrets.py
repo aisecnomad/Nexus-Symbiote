@@ -265,20 +265,41 @@ _URL_LEADING = "".join(map(chr, range(0x21)))
 _URL_TABS = str.maketrans("", "", "\t\r\n")
 
 
+# Eight digits in a row: a glued generic sk- body that reads as key material.
+_KEY_DIGITS = re.compile(r"\d{8}")
+
+
 def glued_token(text: str) -> bool:
-    """Whether ``text`` holds a distinct credential format, even glued to a word before it.
+    """Whether ``text`` holds a credential format, even glued to a word before it.
 
     A word such as task- or disk- ends in the key prefix's letters, so after one only a
     provider marker (sk-ant-, sk-proj-, ...) counts, as in ``holds_token_shape``: a name
-    like task-<32 hex> is an identifier, not a key.
+    like task-<32 hex> is an identifier, not a key. A JWT counts glued, and so does any
+    other sk- whose 20 or more characters hold eight digits in a row or a run that
+    ``_secret_path`` reads as a credential, as prod-sk-<20 digits> does and
+    whisk-service-prod-v2-01 does not. Each word is read once, in linear time.
     """
     if TOKEN_SHAPE.search(text) or _EMBEDDED_TOKEN.search(text):
         return True
-    if "sk-" not in text:
+    if "sk-" not in text and "eyJ" not in text:
         return False
-    for match in _REGISTRY_SK_START.finditer(text):
-        body = _PROVIDER_SK_BODY if match.lastgroup == "word" else _DISTINCT_SK_BODY
-        if body.match(text, match.end()):
+    for segment in _TOKEN_SEGMENT.finditer(text):
+        start, end = segment.span()
+        key = -1
+        for match in _REGISTRY_SK_START.finditer(text, start, end):
+            if match.lastgroup == "word":
+                if _PROVIDER_SK_BODY.match(text, match.end(), end):
+                    return True
+                continue
+            if _DISTINCT_SK_BODY.match(text, match.end(), end):
+                return True
+            if key < 0:
+                key = match.end()
+        if key >= 0 and end - key >= 20:
+            if _KEY_DIGITS.search(text, key, end) or _secret_path(text[key:end]):
+                return True
+        jwt = text.find("eyJ", start, end)
+        if jwt >= 0 and end - jwt >= 11 and _JWT_PAYLOAD_START.match(text, end):
             return True
     return False
 
@@ -299,6 +320,7 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
             typed.lower() != parts.scheme
             or not _SCHEME_WORD.fullmatch(typed)
             or glued_token(typed)
+            or holds_token_shape(typed)
             or _secret_path(typed)
         ):
             return True

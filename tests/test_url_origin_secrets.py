@@ -1,4 +1,4 @@
-"""A credential typed where a URL's scheme goes, or hidden in its host, is never exported (#505)."""
+"""A credential typed where a URL's scheme goes, or hidden in its host, is never exported (#504)."""
 
 import json
 from collections.abc import Callable
@@ -39,8 +39,15 @@ TOKEN_SCHEMES = [
     "AK\tIAIOSFODNN7EXAMPLE://h.example.com",
     "sk-abcdefghij-klmnopqrst://h.example.com",
     "xsk-proj-abcdefghijklmnopqrstuv://h.example.com",
+    "xeyJhbGciOiJ.eyJzdWIiOiIx://catalog.example/a",
+    "disk-1234567890-1234567890-12://h.example.com",
 ]
 TOKEN_HOSTS = [
+    "https://xeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.example.com/a",
+    "https://prod-sk-12345678901234567890.example.com/a",
+    "https://xsk-12345678-901234567890.example.com/a",
+    "https://svc-sk-Ab12Cd34Ef56Gh78Ij90.example.com/a",
+    "https://xsk-proj-abcdefghijklmnopqrstuv.example.com/a",
     f"https://x{AWS}.example.com/x",
     "https://AKIA%49OSFODNN7EXAMPLE.example.com/x",
     f"https://[fe80::1%25{AWS}]/x",
@@ -56,6 +63,7 @@ KEPT = {
     "HTTPS://Example.COM/x": "https://example.com",
     "https://xn--bcher-kva.example/x": "https://xn--bcher-kva.example",
     "https://d1234abcd5678ef.cloudfront.net/x": "https://d1234abcd5678ef.cloudfront.net",
+    "https://batch-sk-20241201.example.com/x": "https://batch-sk-20241201.example.com",
     "https://whisk-service-prod-v2-01-cluster.example.com/x": (
         "https://whisk-service-prod-v2-01-cluster.example.com"
     ),
