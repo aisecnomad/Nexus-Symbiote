@@ -33,6 +33,7 @@ from typing import Any
 
 from nexus_symbiote.core.enums import RiskSeverity, TrustTier
 from nexus_symbiote.core.hashing import canonical_json, hash_canonical, parse_json_strict
+from nexus_symbiote.core.identifiers import reference_text
 from nexus_symbiote.core.models import (
     UNBOUND_VALUES_DETAIL,
     AgentComponent,
@@ -3705,7 +3706,12 @@ class IDEAgentScanner(Scanner):
 
     def _workflow_agents(self, files: ConfinedCollection, path: Path, result: ScanResult) -> None:
         """Inventory exact agent action declarations without persisting step inputs or refs."""
-        raw = files.read_bytes(path, target_gap=credential_gap)
+        raw = files.read_bytes(
+            path,
+            target_gap=lambda requested, opened: (
+                credential_gap(requested, opened) if requested != opened else None
+            ),
+        )
         if raw is None:
             return
         source = path.as_posix()
@@ -3762,7 +3768,7 @@ class IDEAgentScanner(Scanner):
             )
             result.components.append(
                 AgentComponent(
-                    bom_ref=f"ci-agent:{slug}@{source}",
+                    bom_ref=f"ci-agent:{slug}@{reference_text(source)}",
                     name=slug,
                     source_path=source,
                     deployment_status="declared",

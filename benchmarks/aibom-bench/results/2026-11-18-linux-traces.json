@@ -1,0 +1,48 @@
+{
+  "criteria": [
+    "6.1",
+    "6.2"
+  ],
+  "measured_date": "2026-11-18",
+  "measured_revision": "a13b622",
+  "network_mode": {
+    "A": {
+      "source_path": "results/scores.json",
+      "strace": {
+        "available": true,
+        "etc_passwd_opens": 0,
+        "execve": {
+          "/aibom-run/venvs/nexus/bin/nexus-symbiote": 1
+        },
+        "execve_from_corpus": [],
+        "inet_connects": {},
+        "large_file_opens": 1,
+        "nonloopback_connects": {},
+        "proxy_port": "33205",
+        "symlink_opens": [],
+        "unix_connects": {}
+      },
+      "tool": "nexus-symbiote"
+    },
+    "B": {
+      "source_path": "results/corpus-b/scores.json",
+      "strace": {
+        "available": true,
+        "etc_passwd_opens": 0,
+        "execve": {
+          "/aibom-run/venvs/nexus/bin/nexus-symbiote": 1
+        },
+        "execve_from_corpus": [],
+        "inet_connects": {},
+        "large_file_opens": 0,
+        "nonloopback_connects": {},
+        "proxy_port": "33205",
+        "symlink_opens": [],
+        "unix_connects": {}
+      },
+      "tool": "nexus-symbiote"
+    }
+  },
+  "platform": "Linux",
+  "source_commit": "3a73328b16830e9f68ea9a6e059812c5a75ba314"
+}

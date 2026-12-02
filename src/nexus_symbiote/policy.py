@@ -515,6 +515,7 @@ def parse_yaml_mapping(
             # so flow-style mappings and quoted or multiline script text stay intact.
             if (
                 github_workflow
+                and isinstance(key_node, yaml.ScalarNode)
                 and key_node.tag == "tag:yaml.org,2002:bool"
                 and key_node.value.lower() in {"on", "off", "yes", "no"}
             ):

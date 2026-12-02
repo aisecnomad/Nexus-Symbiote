@@ -1,6 +1,9 @@
 """Keep upstream benchmark labels independent of scanner implementation details."""
 
+import hashlib
 import importlib
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -44,6 +47,41 @@ def test_upstream_snapshot_integrity(pilot):
         source, inputs = pilot.fixture(application)
         assert len(source["revision"]) == 40
         assert "langgraph.json" in inputs
+
+
+def test_receipt_binds_the_labels_used_to_score_each_manifest(pilot, monkeypatch, capsys):
+    monkeypatch.setattr(pilot, "_scan", lambda *_: json.dumps(document()).encode())
+    assert pilot.main([]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["evaluation_version"] == 2
+    original = receipt["cases"][0]
+    encoded = json.dumps(original["labels"], separators=(",", ":"), sort_keys=True).encode()
+    assert original["labels_sha256"] == hashlib.sha256(encoded).hexdigest()
+    changed = replace(pilot.APPLICATIONS[0], tool_line=99)
+    monkeypatch.setattr(pilot, "APPLICATIONS", (changed,))
+    assert pilot.main([]) == 0
+    updated = json.loads(capsys.readouterr().out)["cases"][0]
+    assert updated["source"] == original["source"]
+    assert updated["labels_sha256"] != original["labels_sha256"]
+    assert updated["components"]["registered_tool"] == "fn"
+
+
+@pytest.mark.parametrize("field", ["scan_failures", "surfaces_excluded"])
+def test_partial_evidence_and_unrelated_edge_types_do_not_imply_ownership(pilot, field):
+    doc = document()
+    owner, target = doc["components"]
+    doc["dependencies"] = [
+        {
+            "source_ref": owner["bom_ref"],
+            "target_ref": target["bom_ref"],
+            "relationship": "uses-model",
+        }
+    ]
+    doc["metadata"]["completeness"][field] = ["unavailable"]
+    assert (
+        pilot.score(pilot.APPLICATIONS[0], doc)["workflow_tool_edges"]["registered_tool"]
+        == "unknown_positive"
+    )
 
 
 @pytest.mark.parametrize("representation", ["dependency", "tool_refs"])

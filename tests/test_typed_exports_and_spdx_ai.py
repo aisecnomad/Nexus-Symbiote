@@ -436,13 +436,15 @@ def test_dataset_claim_is_rejected_for_new_exports_and_recoverable_on_legacy_pro
     with pytest.raises(ValueError, match="conflicts with the embedded native document"):
         SPDXGenerator.recover(document)
 
-    marker = next(
-        prop
-        for prop in header["extension"][0]["extension_cdxProperty"]
-        if prop["extension_cdxPropName"] == "nexus-symbiote:projection"
-    )
-    marker["extension_cdxPropValue"] = PROJECTION_V4
-    assert len(SPDXGenerator.recover(document).components) == len(bom.components)
+    legacy = SPDXGenerator(projection_version=4)._projection(bom, legacy_v4=True)
+    legacy_header = next(node for node in legacy["@graph"] if node["type"] == "SpdxDocument")
+    assert "dataset" in legacy_header["profileConformance"]
+    assert PROJECTION_V4 in json.dumps(legacy_header["extension"])
+    assert len(SPDXGenerator.recover(legacy).components) == len(bom.components)
+    result = SPDXGenerator(projection_version=5).generate_with_report(bom)
+    assert any("Dataset profile withheld" in note for note in result.loss_report["normalizations"])
+    assert "Dataset profile withheld" in json.dumps(result.document)
+    assert "Dataset profile withheld" not in json.dumps(legacy)
 
 
 def test_dataset_profile_follows_collection_membership_and_stops_at_unrelated_packages() -> None:
@@ -474,6 +476,24 @@ def test_dataset_profile_follows_collection_membership_and_stops_at_unrelated_pa
         software_primaryPurpose="data",
     )
     assert spdx_errors(document) == []
+    for field in (
+        "builtTime",
+        "releaseTime",
+        "software_downloadLocation",
+        "software_primaryPurpose",
+    ):
+        value = first.pop(field)
+        assert any(field in error for error in spdx_errors(document))
+        first[field] = value
+    originator = first["originatedBy"][0]
+    second_person = dict(
+        next(node for node in graph if node["type"] == "Person"), spdxId="urn:example:second-person"
+    )
+    graph.append(second_person)
+    first["originatedBy"] = [originator, second_person["spdxId"]]
+    assert any("one originatedBy" in error for error in spdx_errors(document))
+    first["originatedBy"] = ["urn:example:unlisted-originator"]
+    assert any("unresolved SPDX originatedBy" in error for error in spdx_errors(document))
 
 
 def test_observed_fields_and_autonomy_never_overridden_by_declarations(tmp_path: Path) -> None:

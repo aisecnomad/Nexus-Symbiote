@@ -26,7 +26,7 @@ def test_committed_aibom_rerun_scores_and_grades_are_reproducible() -> None:
     grade_script = ROOT / "benchmarks" / "aibom-bench" / "grade.py"
     for filename, expected_score in (
         ("grades_conservative.json", "78.0"),
-        ("grades_verified.json", "79.6"),
+        ("grades_author_assessed.json", "77.5"),
     ):
         proc = subprocess.run(  # noqa: S603
             [sys.executable, str(grade_script), str(AIBOM_RERUN_DIR / filename)],

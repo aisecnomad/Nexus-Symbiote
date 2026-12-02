@@ -173,5 +173,43 @@ def test_ref_drift_with_and_without_operator_key(tmp_path, monkeypatch):
     assert runner.invoke(main, ["diff", first, same, "--fail-on-alert"]).exit_code == 0
     second = snapshot("second", "private-branch-two")
     change = runner.invoke(main, ["diff", first, second, "--fail-on-alert"])
-    assert change.exit_code == 1 and "static_value_binding changed" in change.output
+    assert runner.invoke(main, ["diff", first, second, "--fail-on-alert"]).exit_code == 1
+    assert "static_value_binding changed" in change.output
     assert "private-branch" not in change.output
+
+
+def test_parse_yaml_mapping_rejects_non_scalar_bool_key_in_workflow_mode():
+    from nexus_symbiote.policy import PolicyError, parse_yaml_mapping
+
+    with pytest.raises(PolicyError):
+        parse_yaml_mapping("!!bool [a]: 1\n", github_workflow=True)
+
+
+def test_workflow_bom_ref_neutralizes_escape_sequences_and_allows_secret_named_workflows(tmp_path):
+    root = tmp_path / "repo"
+    # Direct workflow file with "secret" in its filename is not withheld as a credential file.
+    write_workflow(
+        root,
+        "on: push\njobs: {ci: {steps: [{uses: openai/codex-action@v1}]}}\n",
+        ".github/workflows/secret-scan.yml",
+    )
+    # Workflow filename carrying a raw ANSI escape sequence is neutralized in bom_ref.
+    write_workflow(
+        root,
+        "on: push\njobs: {ci: {steps: [{uses: anthropics/claude-code-action@v1}]}}\n",
+        ".github/workflows/ci\x1b[2K.yml",
+    )
+    result = IDEAgentScanner().scan(root)
+    assert not result.surfaces_excluded
+    assert not result.scan_failures
+    by_name = {c.name: c for c in result.components}
+    assert "openai/codex-action" in by_name
+    assert "anthropics/claude-code-action" in by_name
+    assert "\x1b" not in by_name["anthropics/claude-code-action"].bom_ref
+    for fmt, ext in (("json", "json"), ("cyclonedx", "cdx.json"), ("sarif", "sarif.json")):
+        out = tmp_path / f"bom.{ext}"
+        res = CliRunner().invoke(
+            main, ["scan", str(root), "--report-only", "-f", fmt, "-o", str(out)]
+        )
+        assert res.exit_code == 0, res.output
+        assert "\x1b" not in out.read_text(encoding="utf-8")

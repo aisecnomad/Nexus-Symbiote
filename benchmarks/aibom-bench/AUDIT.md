@@ -111,10 +111,13 @@ byte-identical on corpus B as on A; Trusera, Cisco and cdxgen were not.
 (`3a73328b`) across corpus A, `alt/depth64` and corpus B with the same isolated
 `HOME`, `SOURCE_DATE_EPOCH=1700000000` and `/aibom-run` path rewrite, and
 re-scored its entries in `results/scores.json`, `results/alt/scores.json` and
-`results/corpus-b/scores.json` in normal and `--strict` modes (which agree on
-every class recall). All competing tools' raw outputs and `strace` summaries are
+`results/corpus-b/scores.json` in normal mode. Corpus A and B reproduce the recorded D1 scores under `--strict`.
+For `alt/depth64` the recorded normal-mode weighted recall is 0.725. Strict mode
+excludes the relocated prompt match and yields 0.721. All competing tools' raw outputs and `strace` summaries are
 untouched; the Darwin re-run carries no `strace` block (the Linux
-network-denied offline invariant runs in CI). On corpus A, weighted recall
+network-denied offline invariant runs in CI). The D6.1 and D6.2 ratings retain
+the [November Linux trace summaries](results/2026-11-18-linux-traces.json) at
+`a13b622`. No December trace measurement is available for either criterion. On corpus A, weighted recall
 rises from `0.555` to `0.725` (`55` of `76` items, `53` by own record type:
 `mcp-server` `0.778` to `0.944`, `model` `0.000` to `0.720` via the `source`
 collector, `prompt` `0.667` to `0.917`, `training` `0.000` to `0.500`,
