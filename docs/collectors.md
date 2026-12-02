@@ -266,10 +266,11 @@ The default scan records direct GitHub Actions job steps that declare
 `openai/codex-action`, or `google-github-actions/run-gemini-cli` with a literal
 repository ref of up to 255 ASCII letters, digits, or `._/+-` characters.
 A `uses` value is split as GitHub splits it: names before the `@` are separated by `/`
-or `\`, empty names are dropped and the repository matches in any case, so
-`Anthropics//claude-code-action/@v1` is recorded as `anthropics/claude-code-action`.
-Any other directory in these repositories, such as `base-action` in another case, records
-an incomplete scan; `agent-approval-check` runs no agent and is not recorded.
+or `\` with empty names dropped, the first two name the repository in any case and the
+rest a directory in it, so `Anthropics//claude-code-action/@v1` is recorded as
+`anthropics/claude-code-action`. Any other directory in these repositories, such as
+`base-action` in another case, records an incomplete scan; `agent-approval-check` runs no
+agent and is not recorded. Local (`./`) and `docker://` actions are not read.
 An allowlisted action outside that ref syntax records an incomplete scan without
 reporting the ref value. Each agent record names its workflow and action, counts matching
 steps and counts refs spelled as 40 hexadecimal characters. The collector does
