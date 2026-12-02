@@ -34,3 +34,47 @@ python -m pytest -q benchmarks/aibom-bench/workflow-ownership/test_replay.py
 This is a manual acceptance check for the source collector. Nexus SymBiote 0.2.0 is
 the released control and scores 0/4 on this fixture. The four checks remain separate
 from the published leaderboard scores.
+
+## Upstream workflow pilot
+
+Run the offline pilot with the scanner build under evaluation installed. It stages
+the two applications' exact Python sources and LangGraph manifests, invokes
+only the selected scanner and prints a JSON receipt. No upstream dependencies
+or credentials are needed. A successful command means the measurement finished.
+The pilot has no minimum detection score.
+
+```sh
+python benchmarks/aibom-bench/workflow-ownership/upstream_pilot.py --nexus nexus-symbiote
+```
+
+The convenience sample covers two public templates from one organization.
+The labels below were selected by reading the pinned upstream declarations
+before running this pilot. The sample has no independent human adjudication.
+Re-use as a regression fixture consumes its value as a future holdout.
+
+| Pinned application | Positive component and ownership labels | Explicit negative |
+| --- | --- | --- |
+| [ReAct Agent](https://github.com/langchain-ai/react-agent/tree/1aed783f714f37ede61c78101438775e2203a191) | The named graph is compiled at `src/react_agent/graph.py:116`. Its tool node at line 73 takes `TOOLS`, whose sole callable is `search` at `tools.py:17,29`. | `utils.py:8` defines the `get_message_text` helper. The tool list excludes it. |
+| [Memory Agent](https://github.com/langchain-ai/memory-agent/tree/d825fc518761b53f62faf7605d205df22a380b24) | `src/memory_agent/graph.py:113–114` compiles and names `MemoryAgent`. At line 54 its model binds `upsert_memory`, declared at `tools.py:10`. | `utils.py:7` defines the `load_chat_model` helper. The tool binding excludes it. |
+
+Both projects publish under MIT. The source slices, licenses, revision pins and
+SHA-256 manifests are under `upstream/`. Inputs exclude dependencies, tests and
+deployment environments. Each case scores three component labels (workflow, tool,
+helper-as-tool) and two directed ownership labels (workflow to tool, workflow to
+helper). Component matches require the expected type, name and declaration site.
+An edge needs unique endpoints and a typed `invokes`, `configured-with` or owner
+`tool_refs` link. Repository-wide associations do not qualify. Unlabelled
+components and edges are outside the denominator. The pilot reports per-label
+outcomes and both confusion matrices, retaining unknown positive and negative
+counts. If source collection is partial or a surface was excluded, every
+unobserved label remains unknown. Duplicate plausible endpoints also make the
+edge unknown.
+
+Against scanner commit `3a73328b16830e9f68ea9a6e059812c5a75ba314`, two
+successive runs returned identical receipts. Neither run observed any of the
+four positive components or the two positive edges. Each application reported
+partial source collection for a dynamically configured model in `utils.py`.
+The four positive and two negative component labels and the two positive and
+two negative edge labels consequently remained unknown. The scored denominator
+was zero for both dimensions. The receipts expose each coverage reason and bind
+each source slice and scanned inventory by digest.
