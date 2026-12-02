@@ -20,11 +20,12 @@ Function = ast.FunctionDef | ast.AsyncFunctionDef
 Target = tuple[Relationship, str]
 _METHODS = {"invoke", "ainvoke", "stream", "astream", "batch", "abatch"}
 _LABEL = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_WORKFLOW_NAME = re.compile(r"[A-Za-z0-9_.-](?:[A-Za-z0-9_. -]{0,126}[A-Za-z0-9_.-])?")
 
 
-def _label(node: ast.AST | None) -> str | None:
+def _label(node: ast.AST | None, *, pattern: re.Pattern[str] = _LABEL) -> str | None:
     value = node.value if isinstance(node, ast.Constant) else None
-    if isinstance(value, str) and _LABEL.fullmatch(value) and unchanged_by_redaction(value):
+    if isinstance(value, str) and pattern.fullmatch(value) and unchanged_by_redaction(value):
         return value
     return None
 
@@ -320,7 +321,7 @@ class WorkflowReader:
                         f"{self.path}:{call.lineno}: workflow node ownership unresolved"
                     )
                 continue
-            name = _label(_keyword(call, "name"))
+            name = _label(_keyword(call, "name"), pattern=_WORKFLOW_NAME)
             if name is None or any(kw.arg is None for kw in call.keywords):
                 self.result.surfaces_excluded.append(
                     f"{self.path}:{call.lineno}: compiled workflow name unresolved"

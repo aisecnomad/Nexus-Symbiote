@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from nexus_symbiote.cli import main
@@ -156,11 +157,12 @@ def test_shadowed_import_and_replaced_registration_method(tmp_path: Path) -> Non
     )
 
 
-def test_a_line_shift_preserves_workflow_identity(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["atlas_order_router", "ReAct Agent"])
+def test_a_line_shift_preserves_workflow_identity(tmp_path: Path, name: str) -> None:
     root = tmp_path / "project"
     root.mkdir()
     path = root / "agent.py"
-    source = (FIXTURE / "agent.py").read_text()
+    source = (FIXTURE / "agent.py").read_text().replace("atlas_order_router", name)
     path.write_text(source)
     before = _scan(root, tmp_path / "a.json")
     path.write_text("# Update to the module description.\n" + source)
@@ -168,6 +170,7 @@ def test_a_line_shift_preserves_workflow_identity(tmp_path: Path) -> None:
 
     def identity(bom: AIBOM) -> tuple[str, int]:
         (workflow,) = [c for c in bom.components if c.bom_ref.startswith("agent:langgraph:")]
+        assert workflow.name == name
         return workflow.bom_ref, workflow.properties["declaration_line"]
 
     ref, line = identity(before)
