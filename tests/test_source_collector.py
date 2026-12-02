@@ -6718,13 +6718,13 @@ def test_a_bound_class_receiver_keeps_its_identity_across_annotations_and_closur
     "program",
     [
         "class Model(SentenceTransformer):\n    @wrap\n    @classmethod\n"
-        "    def make(cls: type): return cls('org/model')\n",
+        + "    def make(cls: type): return cls('org/model')\n",
         "class Model(SentenceTransformer):\n    @classmethod\n"
-        "    def make(cls: type): return cls('org/model')\nModel.__init__ = build\n",
+        + "    def make(cls: type): return cls('org/model')\nModel.__init__ = build\n",
         "class Other(SentenceTransformer): ...\nclass Helper(SentenceTransformer):\n"
-        "    @staticmethod\n    def run(instance): super(Other, instance).__init__('org/model')\n",
+        + "    @staticmethod\n    def run(instance): super(Other, instance).__init__('org/model')\n",
         "MODEL = 'org/model'\nclass Model(SentenceTransformer):\n"
-        "    def __init__(self, n): ...\nModel(MODEL)\n",
+        + "    def __init__(self, n): ...\nModel(MODEL)\n",
     ],
 )
 def test_a_loader_with_an_unread_implementation_has_no_model_record(tmp_path: Path, program: str):
