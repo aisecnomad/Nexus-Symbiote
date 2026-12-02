@@ -746,6 +746,7 @@ class PythonReader:
                         if isinstance(n, ast.expr) and self._plain(module, n)
                         else None
                     ),
+                    lambda n: self.origin(module, n),
                     binding,
                     self._workflow_models,
                     self._found.result,
