@@ -79,6 +79,8 @@ _TRANSFORMS: dict[str, Callable[[str], str]] = {
 _BUILTINS = frozenset(dir(builtins))
 _ANYTHING = frozenset({"builtins.object", "typing.Any", "typing_extensions.Any"})
 MAX_INHERITANCE = 4
+# The origin of a name that ``type(name, bases, namespace)`` made a class of.
+_TYPED = "builtins.type()"
 # What reads an attribute by its name, or changes or deletes one, and what a getter or setter
 # object gives a class or module to: the attribute they reach is not one the reader sees.
 _REFLECTORS = frozenset(
@@ -204,6 +206,10 @@ class Module:
     # Each parameter's default, and the innermost class around each scope, once worked out.
     defaults: dict[ast.arg, ast.expr] = field(default_factory=dict)
     classes: dict[ast.AST, ast.ClassDef | None] = field(default_factory=dict)
+    # Names bound to a class, to another name or to a call's result, which a call may construct,
+    # and the scope around each comprehension that is none, once worked out.
+    classy: set[str] = field(default_factory=set)
+    around: dict[ast.AST, ast.AST | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, eq=False)
@@ -252,6 +258,11 @@ def _keywords(call: ast.Call) -> dict[str, ast.expr]:
 
 def _constant(node: ast.AST | None) -> object:
     return node.value if isinstance(node, ast.Constant) else None
+
+
+def _written(node: ast.AST) -> bool:
+    """Whether an argument is a text written out: a model name or a path."""
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and bool(node.value)
 
 
 def _unset(node: ast.AST) -> bool:
@@ -805,6 +816,8 @@ class PythonReader:
             module.nonlocal_writes.setdefault((scope, name), []).append(value)
             return
         module.bindings.setdefault(scope, {}).setdefault(name, []).append(value)
+        if isinstance(value, (ast.ClassDef, ast.Name, ast.Call)):
+            module.classy.add(name)
 
     def _bind_target(
         self, module: Module, target: ast.expr, value: ast.AST, statement: ast.AST
@@ -1636,42 +1649,85 @@ class PythonReader:
                         return
             target = target.value
 
-    def _inherited(
-        self, module: Module, function: ast.expr, method: str | None = None
-    ) -> str | None:
-        """The weights loader a project's class takes its constructor from, or the ``method``
-        called on it, when no class on the way changes either."""
-        found, plain = self._lineage(module, function, method, 0)
-        return found if plain else None
-
     def _lineage(
         self, module: Module, node: ast.expr, method: str | None, depth: int
     ) -> tuple[str | None, bool]:
         """The weights loader a class extends, and whether every class on the way,
         ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, decorator, constructor or
         ``method`` of its own. A class the reader cannot see into may add one: it is not plain."""
-        if (
+        if not isinstance(node, ast.Name):
+            return None, False
+        resolved = self._resolve(module, node.id, node)
+        if resolved is None or depth >= MAX_INHERITANCE:
+            return None, False
+        self._steps -= len(resolved[1])
+        if self._steps <= 0:
+            return None, False
+        made = [self._made(module, value.node, method, depth) for value in resolved[1]]
+        # A name the file also imports may be the import when it runs, as a fallback or a branch
+        # for type checking makes it, and a star import may bind any name. A file that changes a
+        # class by a hook, a store or a namespace is read no further: the loader its bases name
+        # is known, and the class is not plain.
+        read = not (
             module.loud
-            or not isinstance(node, ast.Name)
             or node.id in module.stored
             or node.id in module.imports
             or node.id in module.unfollowed
             or module.starred
-        ):
-            # A name the file also imports may be the import when it runs, as a fallback or a
-            # branch for type checking makes it, and a star import may bind any name. A file
-            # that changes a class by a hook, a store or a namespace is read no further.
-            return None, False
-        resolved = self._resolve(module, node.id, node)
-        owner = resolved[1][0].node if resolved is not None and len(resolved[1]) == 1 else None
-        if not isinstance(owner, ast.ClassDef) or depth >= MAX_INHERITANCE:
-            return None, False
-        # A class is worked out once for each depth it is reached at, so a wide hierarchy costs
-        # no more than its size, and one that extends itself ends at the bound on its depth.
-        key = (id(owner), method, depth)
+        )
+        if len(made) == 1:
+            return made[0][0], made[0][1] and read
+        # A name bound more than once is the class only if each binding makes the same loader
+        # and adds nothing: the class of one branch may differ from the other's.
+        loaders = [loader for loader, _ in made if loader is not None]
+        same = len(loaders) == len(made) and len(set(loaders)) == 1
+        return (loaders[0] if loaders else None), same and read and all(plain for _, plain in made)
+
+    def _made(
+        self, module: Module, bound: ast.AST, method: str | None, depth: int
+    ) -> tuple[str | None, bool]:
+        """What one binding of a name makes: a class, an alias of another name, or a class made by
+        ``type(name, bases, namespace)``. Each is worked out once for each depth it is reached at,
+        so a wide hierarchy costs no more than its size, and one that extends itself ends at the
+        bound on its depth: a binding is worked out at a deeper depth than the one it comes from."""
+        key = (id(bound), method, depth)
         if key not in self._lineages:
-            self._lineages[key] = self._extends(module, owner, method, depth)
+            if isinstance(bound, ast.ClassDef):
+                result = self._extends(module, bound, method, depth)
+            elif isinstance(bound, ast.Name):
+                result = self._lineage(module, bound, method, depth + 1)
+            elif (
+                isinstance(bound, ast.Call)
+                and self.origin(module, bound.func) == "builtins.type"
+                and len(bound.args) == 3
+            ):
+                result = self._type_made(module, bound, method, depth)
+            else:
+                result = (None, False)
+            self._lineages[key] = result
         return self._lineages[key]
+
+    def _type_made(
+        self, module: Module, call: ast.Call, method: str | None, depth: int
+    ) -> tuple[str | None, bool]:
+        """The loader a ``type(name, (bases), {namespace})`` class extends: it adds nothing when
+        the namespace is a dict of text keys that name no constructor, method or hook, and it is
+        given no keyword, which reaches the ``__init_subclass__`` of a base."""
+        _, bases, namespace = call.args
+        if not isinstance(bases, (ast.Tuple, ast.List)):
+            return None, False
+        found, plain = self._bases(module, bases.elts, method, depth)
+        if (
+            call.keywords
+            or not isinstance(namespace, ast.Dict)
+            or any(
+                not (isinstance(key, ast.Constant) and isinstance(key.value, str))
+                or key.value in _CHANGES
+                for key in namespace.keys
+            )
+        ):
+            plain = False
+        return found, plain
 
     def _adds(self, owner: ast.ClassDef, method: str | None) -> bool:
         """Whether a class defines its own constructor, or the method called on it."""
@@ -1684,9 +1740,18 @@ class PythonReader:
     def _extends(
         self, module: Module, owner: ast.ClassDef, method: str | None, depth: int
     ) -> tuple[str | None, bool]:
-        plain = not (owner.keywords or owner.decorator_list or self._adds(owner, method))
+        found, plain = self._bases(module, owner.bases, method, depth)
+        return found, plain and not (
+            owner.keywords or owner.decorator_list or self._adds(owner, method)
+        )
+
+    def _bases(
+        self, module: Module, bases: Sequence[ast.expr], method: str | None, depth: int
+    ) -> tuple[str | None, bool]:
+        """The weights loader the bases of a class extend, and whether none of them adds anything."""
         found = None
-        for base in owner.bases:
+        plain = True
+        for base in bases:
             while isinstance(base, ast.Subscript):
                 base = base.value
             origin = self.origin(module, base)
@@ -1701,6 +1766,164 @@ class PythonReader:
             plain = plain and inherited_plain
         return found, plain
 
+    def _loader_of(
+        self,
+        module: Module,
+        call: ast.Call,
+        function: ast.expr,
+        origin: str | None,
+        arguments: list[ast.expr],
+    ) -> tuple[str | None, list[ast.expr], bool, bool]:
+        """What a call constructs or loads through, when it is a project class that extends a weights
+        loader, ``cls(...)`` in one of its class methods, or ``super().__init__(...)`` and
+        ``Loader.__init__(self, ...)`` in it: the origin to read it by, the arguments it gives the
+        loader, whether the class is read through its bases, and whether it extends a loader and
+        changes how it is made, so that what it passes on is not read."""
+        method: str | None = None
+        project = origin is not None and origin.startswith(LOCAL) and "(" not in origin
+        if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
+            # ``Mine.from_pretrained``, of a class that extends an SDK's loader, or ``cls``.
+            name = function.value
+            made = origin == f"{_TYPED}.{function.attr}"
+            if not isinstance(name, ast.Name):
+                return self._super_of(module, call, function, origin, arguments)
+            owner = self._class_parameter(module, name) if origin is None else None
+            if not (project or made or owner is not None):
+                return self._super_of(module, call, function, origin, arguments)
+            method = function.attr
+            found, plain = (
+                self._lineage(module, name, method, 0)
+                if owner is None
+                else self._made(module, owner, method, 0)
+            )
+            label = f"{LOCAL}.{name.id if owner is None else owner.name}.{function.attr}"
+        elif isinstance(function, ast.Name):
+            # A class of the file, an alias of one, a class made by ``type()``, ``cls``, or a name
+            # the file also imports or binds anew, which may be the class it defines when it runs.
+            owner = self._class_parameter(module, function) if origin is None else None
+            if owner is None and not self._names_a_class(module, function):
+                return origin, arguments, False, False
+            found, plain = (
+                self._lineage(module, function, None, 0)
+                if owner is None
+                else self._made(module, owner, None, 0)
+            )
+            label = f"{LOCAL}.{function.id if owner is None else owner.name}"
+        elif isinstance(function, ast.Attribute) and function.attr == "__init__":
+            return self._super_of(module, call, function, origin, arguments)
+        else:
+            return origin, arguments, False, False
+        if found is None:
+            return origin, arguments, False, False
+        if not plain:
+            return label, arguments, False, True
+        return (found if method is None else f"{found}.{method}"), arguments, True, False
+
+    def _names_a_class(self, module: Module, name: ast.Name) -> bool:
+        """Whether a name may be a class the file makes: it is bound to a class, an alias of a
+        name, or the result of ``type(...)``, though it may also be an import."""
+        if name.id not in module.classy or self._steps <= 0:
+            return False
+        resolved = self._resolve(module, name.id, name)
+        return resolved is not None and any(
+            isinstance(value.node, (ast.ClassDef, ast.Name))
+            or (
+                isinstance(value.node, ast.Call)
+                and self.origin(module, value.node.func) == "builtins.type"
+            )
+            for value in resolved[1]
+        )
+
+    def _super_of(
+        self,
+        module: Module,
+        call: ast.Call,
+        function: ast.Attribute,
+        origin: str | None,
+        arguments: list[ast.expr],
+    ) -> tuple[str | None, list[ast.expr], bool, bool]:
+        """``super().__init__(...)`` and ``super().from_pretrained(...)`` in a class that extends
+        a weights loader, and ``Loader.__init__(self, ...)``, are the loader's call."""
+        target = function.value
+        if (
+            isinstance(target, ast.Call)
+            and self.origin(module, target.func) == "builtins.super"
+            and (owner := self._enclosing_class(module, call)) is not None
+        ):
+            method = None if function.attr == "__init__" else function.attr
+            found, plain = self._bases(module, owner.bases, method, 0)
+            if found is None:
+                return origin, arguments, False, False
+            if not plain:
+                return f"{LOCAL}.{owner.name}", arguments, False, True
+            # A base that is a class of the project is read in this file only, as for a call of it.
+            through = not self._direct(module, owner.bases)
+            return (found if method is None else f"{found}.{method}"), arguments, through, False
+        if (
+            function.attr == "__init__"
+            and _sdk(origin)
+            and origin is not None
+            and _loads_weights(origin[: -len(".__init__")])
+            and arguments
+        ):
+            # ``self`` is the first argument, unless a starred one stands for it and more.
+            rest = arguments if isinstance(arguments[0], ast.Starred) else arguments[1:]
+            return origin[: -len(".__init__")], rest, False, False
+        return origin, arguments, False, False
+
+    def _direct(self, module: Module, bases: Sequence[ast.expr]) -> bool:
+        """Whether every base of a class is an SDK's or one that changes nothing, none a class of
+        the project that another module may change."""
+        for base in bases:
+            while isinstance(base, ast.Subscript):
+                base = base.value
+            origin = self.origin(module, base)
+            if origin is None or origin.startswith(LOCAL):
+                return False
+        return True
+
+    def _enclosing_class(self, module: Module, node: ast.AST) -> ast.ClassDef | None:
+        """The class whose method holds ``node``."""
+        scope = self._outside(module, module.scopes.get(node))
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        owner = module.scopes.get(scope)
+        return owner if isinstance(owner, ast.ClassDef) else None
+
+    @staticmethod
+    def _outside(module: Module, scope: ast.AST | None) -> ast.AST | None:
+        """The scope around a comprehension that is no comprehension: each one is worked out
+        once, so a file of nested comprehensions costs its size, not its depth times its size."""
+        walked: list[ast.AST] = []
+        while scope is not None and isinstance(scope, _COMPREHENSIONS):
+            if scope in module.around:
+                scope = module.around[scope]
+                break
+            walked.append(scope)
+            scope = module.scopes.get(scope)
+        for each in walked:
+            module.around[each] = scope
+        return scope
+
+    def _class_parameter(self, module: Module, name: ast.Name) -> ast.ClassDef | None:
+        """The class of a method, when ``name`` is the first parameter of one of its class methods,
+        which a call of the class or of a subclass binds to the class."""
+        scope = self._outside(module, module.scopes.get(name))
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        parameters = [*scope.args.posonlyargs, *scope.args.args]
+        if (
+            not parameters
+            or parameters[0].arg != name.id
+            or not any(
+                isinstance(d, ast.Name) and d.id == "classmethod" for d in scope.decorator_list
+            )
+            or module.bindings.get(scope, {}).get(name.id)
+        ):
+            return None
+        owner = module.scopes.get(scope)
+        return owner if isinstance(owner, ast.ClassDef) else None
+
     def _models(self, module: Module, call: ast.Call) -> None:
         """Record the literal model identifiers a call into an SDK, or an unknown callee, gives."""
         function, arguments = call.func, list(call.args)
@@ -1711,18 +1934,9 @@ class PythonReader:
             deferred = origin == "functools.partial"
             function, arguments = arguments[0], arguments[1:]
             origin = self.origin(module, function)
-        through = False
-        if origin is not None and origin.startswith(LOCAL) and "(" not in origin:
-            # A project's class that adds no constructor is the SDK class it extends.
-            if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
-                # ``Mine.from_pretrained``, of a class that extends an SDK's loader.
-                owner = self._inherited(module, function.value, function.attr)
-                through = owner is not None
-                origin = origin if owner is None else f"{owner}.{function.attr}"
-            else:
-                read = self._inherited(module, function)
-                through = read is not None
-                origin = read or origin
+        origin, arguments, through, unfollowed = self._loader_of(
+            module, call, function, origin, arguments
+        )
         local = self._project_callee(module, function, origin)
         if (_library(origin) or _python(origin)) and (
             _hops(function) <= 1 or _class_member((origin or "").split("()", 1)[0])
@@ -1788,6 +2002,10 @@ class PythonReader:
             unread.extend([*spread, *held])
         if local:
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
+            if unfollowed and not found and arguments and _written(arguments[0]):
+                # A model written out, given by position to a class that extends a loader and
+                # changes how it is made: what the class passes on is not read.
+                self._given.add((arguments[0].lineno, arguments[0].col_offset))
             return
         self._unread.update((value.lineno, value.col_offset) for value in unread)
         chosen = keywords.get("custom_llm_provider", ast.Constant(None))

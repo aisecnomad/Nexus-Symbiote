@@ -164,10 +164,15 @@ class has the body evaluate: a default, a decorator, an annotation, a base) or, 
 (not a name the file also imports, and not in a file with a star import), an SDK class,
 `object` or one of `typing`, `typing_extensions` or `abc`; one that does, or has a base the
 reader cannot see into (another module's class, a name the file also imports, a call's result,
-a starred base), is not read as the loader, nor is an alias of a project class, a class of
-another module or one made with `type()`. The call is recorded as the bases give it, and a coverage gap says that the class is read through
-its bases in its file only: another module of the project, or the data of a program, may change
-it, which the collector does not follow. No class of a file is read that way when the file may
+a starred base), is not read as the loader. So is the class an alias names (`M2 = Mine`), a name
+bound more than once when each binding makes the same loader and adds nothing, a class made with
+`type(name, bases, namespace)` whose namespace is a dict of text keys that name no constructor,
+method or hook, and `cls` in a class method of such a class; `super().__init__(...)` and
+`super().from_pretrained(...)` in a class that extends a loader, and `Loader.__init__(self, ...)`,
+are calls of the loader itself. A class of another module is not followed. The call is recorded as
+the bases give it, and a coverage gap says that the class is read through its bases in its file
+only: another module of the project, or the data of a program, may change it, which the collector
+does not follow. No class of a file is read that way when the file may
 change a class in a way the reader does not follow: it defines `__init_subclass__`,
 `__set_name__`, `__class_getitem__`, `__mro_entries__` or `__prepare__`; it stores `__init__`,
 `__new__`, `__bases__`, `__class__`, a hook or a loader's name (`from_pretrained`) on anything but
@@ -176,8 +181,10 @@ change a class in a way the reader does not follow: it defines `__init_subclass_
 `__build_class__`, `builtins` or `importlib`, or the `__setattr__`, `__delattr__`, `__setitem__`
 or `__dict__` of anything but `self`; or it imports `builtins`, `importlib` or itself. A class
 is not read either when the file stores an attribute of its name, or of its base's, on anything
-but `self` (`module.Mine = x`). A call of a class that is not read is what it was before the
-reading: a model given to it by keyword is a gap, one given by position is not read. Without it,
+but `self` (`module.Mine = x`). A class that extends a weights loader and is not read, for one
+of those reasons or because it has a constructor, a loader method, a metaclass or a decorator of
+its own, is no record, and a model written out and given to it is a coverage gap, by keyword or by
+position; a class that extends no loader is no call of one. Without it,
 the model collector reads a `./` or `../` path, a weight file and a weight loader's directory of
 recorded weights.
 
