@@ -387,14 +387,15 @@ class PythonReader:
             )
             self._workflow_models = {} if workflow else None
             self._analyse(module)
-            if self._workflow_models is not None and not module.starred:
-                from nexus_symbiote.scanners.workflow import WorkflowReader
+            if self._workflow_models is not None:
+                from nexus_symbiote.scanners.workflow import Binding, WorkflowReader
 
-                def binding(name: ast.Name) -> ast.AST | None:
+                def binding(name: ast.Name) -> Binding | None:
                     resolved = self._resolve(module, name.id, name)
-                    if resolved is None or len(resolved[1]) != 1:
+                    if resolved is None:
                         return None
-                    return resolved[1][0].node
+                    imported = resolved[0][0] == id(module.tree) and name.id in module.imports
+                    return resolved[0], [value.node for value in resolved[1]], not imported
 
                 WorkflowReader(
                     module.path,
@@ -406,7 +407,7 @@ class PythonReader:
                     binding,
                     self._workflow_models,
                     self._found.result,
-                ).read(module.tree, module.nodes)
+                ).read(module.tree, module.nodes, starred=module.starred)
             self._workflow_models = None
         elif self._steps > 0 and any(
             self._shadowed(name, module) for name in (*module.modules, *module.members)

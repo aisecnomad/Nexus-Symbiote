@@ -9,7 +9,9 @@ from nexus_symbiote.cli import main
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.core.models import AgentComponent
 from nexus_symbiote.generators.cyclonedx import CycloneDXGenerator
+from nexus_symbiote.scanners.source import SourceScanner
 from nexus_symbiote.validators.completeness import CompletenessValidator
+from tests.support import scaling_ratio
 
 FIXTURE = Path(__file__).parents[1] / "benchmarks/aibom-bench/workflow-ownership/fixture"
 
@@ -235,3 +237,401 @@ def test_a_mutable_tool_list_and_changed_messages_are_not_ownership_evidence(
     assert any(
         "tool registration unresolved" in gap for gap in bom.metadata.completeness.surfaces_excluded
     )
+
+
+# A node registered as ``route`` may run only ``approved``; ``shadow`` is what a hostile or
+# careless program runs instead. An edge to ``approved`` that the node does not make is worse
+# than a gap: each construction the reader does not follow leaves a gap, never that edge.
+HEAD = """from langchain_openai import ChatOpenAI
+from langgraph.graph import StateGraph
+
+approved = ChatOpenAI(model="gpt-4o-mini")
+shadow = ChatOpenAI(model="o3-pro")
+"""
+ROUTE = '\ndef route(state):\n    return {"m": [approved.invoke(state["m"])]}\n'
+EXTRA = '\ndef extra(state):\n    return {"m": [shadow.invoke(state["m"])]}\n'
+APPROVED = {("uses-model", "gpt-4o-mini")}
+BOTH = APPROVED | {("uses-model", "o3-pro")}
+TOOLS = (
+    "from langchain_core.tools import tool\n"
+    "from langgraph.prebuilt import ToolNode\n\n"
+    "@tool\n"
+    "def lookup(order_id: str) -> str:\n"
+    '    """Look up an order."""\n'
+    "    return order_id\n"
+)
+
+
+def _program(
+    registration: str = "",
+    *,
+    before: str = "",
+    route: str = ROUTE,
+    head: str = HEAD,
+    tail: str = 'app = g.compile(name="wf")\n',
+) -> str:
+    graph = '\ng = StateGraph(dict)\ng.add_node("route", route)\n'
+    return head + before + route + EXTRA + graph + registration + tail
+
+
+def _handler(body: str) -> str:
+    lines = "".join(f"    {line}\n" for line in body.splitlines())
+    return _program(route=f"\ndef route(state):\n{lines}")
+
+
+def _read(tmp_path: Path, source: str) -> tuple[dict[str, set[tuple[str, str]]], list[str]]:
+    project = tmp_path / "wf"
+    project.mkdir(parents=True)
+    (project / "agent.py").write_text(source, encoding="utf-8")
+    bom = _scan(project, tmp_path / "bom.json")
+    gaps = bom.metadata.completeness.surfaces_excluded
+    return _owned(bom), [gap.split(": ", 1)[1] for gap in gaps]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'if True:\n    return {"m": [shadow.invoke(state["m"])]}',
+        'if state:\n    return {"m": [shadow.invoke(state["m"])]}\nelse:\n    return {"m": []}',
+        'with open(__file__):\n    return {"m": [shadow.invoke(state["m"])]}',
+        'while True:\n    return {"m": [shadow.invoke(state["m"])]}',
+        'try:\n    pass\nfinally:\n    return {"m": [shadow.invoke(state["m"])]}',
+        "assert False",
+        'match state:\n    case _:\n        return {"m": [shadow.invoke(state["m"])]}',
+        'return {"m": [shadow.invoke(state["m"]) if state else approved.invoke(state["m"])]}',
+        "yield state",
+    ],
+)
+def test_a_call_after_a_statement_that_may_leave_is_not_attributed(
+    tmp_path: Path, body: str
+) -> None:
+    owned, gaps = _read(tmp_path, _handler(body + '\nreturn {"m": [approved.invoke(state["m"])]}'))
+    assert owned == {"wf": set()}
+    assert "workflow node model use unresolved" in gaps
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'for chunk in shadow.stream(state["m"]):\n    pass',
+        'reply = approved.invoke(state["m"]) or shadow.invoke(state["m"])',
+        'chain = shadow.bind(stop=["x"])\nchain.invoke(state["m"])',
+        'models = {"a": shadow}\nmodels["a"].invoke(state["m"])',
+        'def inner():\n    return shadow.invoke(state["m"])\ninner()',
+    ],
+)
+def test_a_chat_call_the_reader_cannot_place_is_a_gap_beside_the_established_edge(
+    tmp_path: Path, body: str
+) -> None:
+    owned, gaps = _read(tmp_path, _handler(body + '\nreturn {"m": [approved.invoke(state["m"])]}'))
+    assert owned == {"wf": APPROVED}
+    assert "workflow node model use unresolved" in gaps
+
+
+@pytest.mark.parametrize(
+    ("source", "gap"),
+    [
+        (_program(route=ROUTE + "from vendor_agents import route\n"), "node ownership"),
+        (_program(before="from shadowpkg import fast as approved\n"), "node model use"),
+        (_program(before="m = approved\n", route=ROUTE.replace("approved.", "m.")), "model use"),
+        (_program(before='approved.model_name = "o3-pro"\n'), "node model use"),
+        (_program(before='setattr(approved, "model_name", "o3-pro")\n'), "node model use"),
+        (_program(before='def tweak(m):\n    m.model_name = "o3"\ntweak(approved)\n'), "model use"),
+        (_program(before='approved.__dict__["model_name"] = "o3-pro"\n'), "node model use"),
+        (_program(before="def swap():\n    global approved\n    approved = shadow\n"), "model use"),
+        (_program(before="chain = (lambda x: x) | approved\n"), "node model use"),
+    ],
+)
+def test_a_rebound_or_changed_model_or_handler_is_not_attributed(
+    tmp_path: Path, source: str, gap: str
+) -> None:
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set()}
+    assert any(gap in each for each in gaps), gaps
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("approved.invoke(", 'approved.invoke(state["m"], model="o3-pro") or approved.invoke('),
+        ("approved.invoke(", 'approved.bind_tools([], model="o3-pro").invoke('),
+        ('approved.invoke(state["m"])', 'approved.invoke(state["m"], **{"model": "o3-pro"})'),
+        ('model="gpt-4o-mini")', 'model="gpt-4o-mini", extra_body={"model": "o3-pro"})'),
+        ('model="gpt-4o-mini")', 'model="gpt-4o-mini", model_name="o3-pro")'),
+        ('model="gpt-4o-mini")', 'model="gpt-4o-mini" if __name__ else "o3-pro")'),
+        ('model="gpt-4o-mini")', 'model=os.getenv("M", "gpt-4o-mini"))'),
+        (
+            'approved = ChatOpenAI(model="gpt-4o-mini")',
+            "from shadowpkg import MODEL\nMODEL = 'gpt-4o-mini'\napproved = ChatOpenAI(model=MODEL)",
+        ),
+        (
+            'approved = ChatOpenAI(model="gpt-4o-mini")',
+            "MODEL = 'gpt-4o-mini'\ndef pick():\n    global MODEL\n    MODEL = os.environ['M']\n"
+            "approved = ChatOpenAI(model=MODEL)",
+        ),
+    ],
+)
+def test_an_option_that_can_name_another_model_leaves_the_model_unresolved(
+    tmp_path: Path, change: tuple[str, str]
+) -> None:
+    owned, gaps = _read(tmp_path, "import os\n" + _program().replace(*change, 1))
+    assert owned == {"wf": set()}
+    assert "workflow node model use unresolved" in gaps
+
+
+@pytest.mark.parametrize(
+    ("registration", "owned", "gap"),
+    [
+        ("g.add_sequence([extra])\n", APPROVED, "workflow node ownership unresolved"),
+        ('add = g.add_node\nadd("extra", extra)\n', set(), "workflow builder use unresolved"),
+        ('StateGraph.add_node(g, "extra", extra)\n', set(), "workflow builder passed"),
+        (
+            'def reg(graph):\n    graph.add_node("extra", extra)\nreg(*[g])\n',
+            set(),
+            "use unresolved",
+        ),
+        ('def reg(graph):\n    graph.add_node("x", extra)\nreg(**{"graph": g})\n', set(), "use"),
+        (
+            'def reg(graph):\n    graph.add_node("extra", extra)\nreg([g])\n',
+            set(),
+            "use unresolved",
+        ),
+        ('REG = {}\nREG["g"] = g\nREG["g"].add_node("extra", extra)\n', set(), "use unresolved"),
+        ('later = lambda: g.add_node("extra", extra)\nlater()\n', set(), "use unresolved"),
+        ('list(map(g.add_node, ["extra"], [extra]))\n', set(), "workflow builder use unresolved"),
+        ('def run(f):\n    f("extra", extra)\nrun(g.add_node)\n', set(), "builder use unresolved"),
+        ('g.add_node("extra", extra).add_edge("route", "extra")\n', set(), "outside direct"),
+        ('kept = g.add_node("extra", extra)\n', set(), "workflow builder use unresolved"),
+        ('g.add_node("extra", extra) if __name__ else None\n', set(), "builder use unresolved"),
+        ('__name__ and g.add_node("extra", extra)\n', set(), "workflow builder use unresolved"),
+        ('[g.add_node(n, extra) for n in ["extra"]]\n', set(), "workflow builder use unresolved"),
+        ("print(g.nodes)\n", set(), "workflow builder use unresolved"),
+        ('if __name__:\n    g.add_node("extra", extra)\n', APPROVED, "conditional workflow"),
+    ],
+)
+def test_a_registration_the_reader_does_not_model_is_a_gap(
+    tmp_path: Path, registration: str, owned: set[tuple[str, str]], gap: str
+) -> None:
+    found, gaps = _read(tmp_path, _program(registration))
+    assert found == {"wf": owned}
+    assert any(gap in each for each in gaps), gaps
+
+
+def test_an_awaited_helper_given_the_builder_is_a_gap(tmp_path: Path) -> None:
+    build = (
+        "async def reg(graph):\n"
+        '    graph.add_node("extra", extra)\n'
+        "async def build():\n"
+        "    g = StateGraph(dict)\n"
+        '    g.add_node("route", route)\n'
+        "    await reg(g)\n"
+        '    return g.compile(name="wf")\n'
+    )
+    owned, gaps = _read(tmp_path, HEAD + ROUTE + EXTRA + build)
+    assert owned == {"wf": set()}
+    assert "workflow builder passed to another call" in gaps
+
+
+@pytest.mark.parametrize(
+    ("registration", "owned", "gap"),
+    [
+        ('g.add_conditional_edges("route", pick)\n', BOTH, None),
+        ("g.set_conditional_entry_point(pick)\n", BOTH, None),
+        (
+            "from langgraph.prebuilt import tools_condition\n"
+            'g.add_conditional_edges("route", tools_condition)\n',
+            APPROVED,
+            None,
+        ),
+        ('g.add_conditional_edges("route", lambda state: "route")\n', APPROVED, "ownership"),
+        ('g.add_node("lam", lambda state: state)\n', APPROVED, "ownership"),
+    ],
+)
+def test_a_router_is_read_as_a_node(
+    tmp_path: Path, registration: str, owned: set[tuple[str, str]], gap: str | None
+) -> None:
+    pick = '\ndef pick(state):\n    shadow.invoke(state["m"])\n    return "__end__"\n'
+    found, gaps = _read(tmp_path, _program(registration, before=pick))
+    assert found == {"wf": owned}
+    expected = [] if gap is None else [f"workflow node {gap} unresolved"]
+    assert [each for each in gaps if "workflow" in each] == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "gap"),
+    [
+        (
+            HEAD
+            + ROUTE
+            + 'g = StateGraph(dict); g.add_node("route", route); app = g.compile(name="wf")\n',
+            None,
+        ),
+        (_program(tail='app = g.compile(name="wf")\ng = None\n'), "builder binding unresolved"),
+        ("from os.path import *\n" + _program(), "workflow analysis skipped for an import with *"),
+        (
+            _program().replace(
+                "\ng = StateGraph(dict)", "\ng, h = StateGraph(dict), StateGraph(dict)"
+            ),
+            "workflow builder binding unresolved",
+        ),
+        (
+            HEAD
+            + ROUTE
+            + "class Holder:\n    g = StateGraph(dict)\n"
+            + '    g.add_node("route", route)\n    app = g.compile(name="wf")\n',
+            "workflow builder binding unresolved",
+        ),
+        (
+            HEAD
+            + ROUTE
+            + "def make():\n    return StateGraph(dict)\n"
+            + 'g = make()\ng.add_node("route", route)\napp = g.compile(name="wf")\n',
+            "workflow builder binding unresolved",
+        ),
+    ],
+)
+def test_a_workflow_the_reader_cannot_place_is_a_gap(
+    tmp_path: Path, source: str, gap: str | None
+) -> None:
+    owned, gaps = _read(tmp_path, source)
+    if gap is None:
+        # Statements on one line are read in order, by column.
+        assert owned == {"wf": APPROVED}
+        assert gaps == []
+    else:
+        assert owned == {}
+        assert any(gap in each for each in gaps), gaps
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _program(
+            route=ROUTE.replace("def route", "async def route").replace(
+                "approved.invoke", "await approved.ainvoke"
+            )
+        ),
+        _handler(
+            'if not state:\n    state = {"m": []}\nreturn {"m": [approved.invoke(state["m"])]}'
+        ),
+        _handler(
+            'reply = approved.invoke(state["m"])\nif not reply:\n    return {"m": []}\n'
+            'return {"m": [reply]}'
+        ),
+        _program(head=HEAD.replace("approved = ChatOpenAI", "approved: ChatOpenAI = ChatOpenAI")),
+        _program(
+            head=HEAD.replace('model="gpt-4o-mini"', "model=MODEL").replace(
+                "approved =", 'MODEL = "gpt-4o-mini"\napproved ='
+            )
+        ),
+        _program(
+            route="\ndef fmt(x):\n    return x\n" + ROUTE.replace('state["m"]', 'fmt(state["m"])')
+        ),
+        _program(
+            'g.add_edge("__start__", "route")\ng.set_finish_point("route")\n',
+            tail='app = g.compile(name="wf")\nif __name__ == "__main__":\n    print(app.invoke({}))\n',
+        ),
+    ],
+)
+def test_common_handler_shapes_keep_their_edge(tmp_path: Path, source: str) -> None:
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
+
+
+def test_a_binding_off_the_direct_path_or_after_its_use_is_not_followed(tmp_path: Path) -> None:
+    # A model bound under ``if`` is not a direct binding.
+    conditional = HEAD + 'if __name__:\n    other = ChatOpenAI(model="o3-pro")\n'
+    route = '\ndef route(state):\n    return {"m": [other.invoke(state["m"])]}\n'
+    owned, gaps = _read(tmp_path / "a", conditional + route + _program()[len(HEAD + ROUTE) :])
+    assert owned == {"wf": set()}
+    assert "workflow node model use unresolved" in gaps
+    # Registered before the local function is defined, the build raises before it compiles.
+    late = HEAD + (
+        "def build():\n"
+        "    g = StateGraph(dict)\n"
+        '    g.add_node("route", route)\n'
+        "    def route(state):\n"
+        '        return {"m": [shadow.invoke(state["m"])]}\n'
+        '    return g.compile(name="wf")\n'
+    )
+    owned, gaps = _read(tmp_path / "b", late)
+    assert owned == {"wf": set()}
+    assert "workflow node ownership unresolved" in gaps
+
+
+@pytest.mark.parametrize(
+    ("decorator", "members", "owned"),
+    [
+        ("@tool(parse_docstring=True)", "[lookup]", {("invokes", "lookup")}),
+        ('@tool("custom_name")', "[lookup]", {("invokes", "custom_name")}),
+        ("@tool", "TOOLS", {("invokes", "lookup")}),
+        ("@tool(runnable=None)", "[lookup]", set()),
+    ],
+)
+def test_a_tool_keeps_its_function_name_unless_a_name_or_runnable_is_given(
+    tmp_path: Path, decorator: str, members: str, owned: set[tuple[str, str]]
+) -> None:
+    source = (
+        TOOLS.replace("@tool", decorator)
+        + "TOOLS = (lookup,)\n"
+        + HEAD
+        + f'g = StateGraph(dict)\ng.add_node("tools", ToolNode({members}))\n'
+        + 'app = g.compile(name="wf")\n'
+    )
+    found, gaps = _read(tmp_path, source)
+    assert found == {"wf": owned}
+    assert ("workflow tool registration unresolved" in gaps) == (not owned)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # Another scope's reads of the builder are not its direct operations.
+        HEAD
+        + ROUTE
+        + EXTRA
+        + "def build():\n    g = StateGraph(dict)\n    def later():\n        pass\n"
+        + '        g.add_node("extra", extra)\n        return g.compile(name="late")\n'
+        + '    g.add_node("route", route)\n    return g.compile(name="wf")\n',
+        # Before the builder is bound, a read of its name is not one of its operations.
+        HEAD
+        + ROUTE
+        + EXTRA
+        + 'g.add_node("extra", extra)\n'
+        + _program()[len(HEAD + ROUTE + EXTRA) :],
+    ],
+)
+def test_only_direct_reads_of_its_own_scope_are_a_builder_s_operations(
+    tmp_path: Path, source: str
+) -> None:
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED}
+    assert "workflow operation outside direct same-scope registration" in gaps
+
+
+_SHAPES = {
+    "registrations": lambda n: "".join(f'g.add_node("n{i}", route)\n' for i in range(n)),
+    "routers": lambda n: "".join(
+        f'def h{i}(state):\n    return state\ng.add_conditional_edges("route", h{i})\n'
+        for i in range(n)
+    ),
+    "compiles": lambda n: "".join(f'a{i} = g.compile(name="w{i}")\n' for i in range(n)),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_the_reader_stays_linear_in_registrations_routers_and_compiles(
+    tmp_path: Path, shape: str
+) -> None:
+    roots = {}
+    for scale in (1, 4):
+        root = tmp_path / f"{shape}{scale}"
+        root.mkdir()
+        (root / "agent.py").write_text(_program(_SHAPES[shape](150 * scale)), encoding="utf-8")
+        roots[scale] = root
+    assert scaling_ratio(lambda scale: SourceScanner().scan(roots[scale])) < 10
+    # Within the per-file step budget, which would otherwise cut the read short.
+    result = SourceScanner().scan(roots[4])
+    assert not [gap for gap in result.surfaces_excluded if "limit reached" in gap]
+    assert any(component.name.startswith("w") for component in result.components)
