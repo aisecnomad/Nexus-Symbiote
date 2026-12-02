@@ -29,6 +29,8 @@ _BUILDER_ORIGINS = {"langgraph.graph.StateGraph", "langgraph.graph.state.StateGr
 _ROUTERS = {"add_conditional_edges": 1, "set_conditional_entry_point": 0}
 _OPERATIONS = {*_ROUTERS, "add_node", "add_edge", "add_sequence", "set_entry_point", "compile"}
 _OPERATIONS.add("set_finish_point")
+# The methods and graph attributes on which recorded ownership edges depend.
+_WORKFLOW_MEMBERS = _READS | _OPERATIONS | {"nodes", "bound"}
 _PREBUILT = {"langgraph.prebuilt.tools_condition", "langgraph.prebuilt.tool_node.tools_condition"}
 _NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _DEFERRED = (*_NESTED, ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp, ast.IfExp)
@@ -368,9 +370,33 @@ class WorkflowReader:
             and self._sdk_instance(node.args[0])
         )
 
+    def _parameter(self, node: ast.AST) -> ast.arg | None:
+        if isinstance(node, ast.Name):
+            bound = self.binding(node)
+            if bound is not None and len(bound[1]) == 1 and isinstance(bound[1][0], ast.arg):
+                return bound[1][0]
+        return None
+
+    def _own_instance(self, parameter: ast.arg | None) -> bool:
+        """Whether the target is the implicit instance of an undecorated local method."""
+        if parameter is None:
+            return False
+        arguments = self.parents.get(parameter)
+        owner = self.parents.get(arguments)
+        if not isinstance(arguments, ast.arguments) or not isinstance(owner, Function):
+            return False
+        positional = arguments.posonlyargs or arguments.args
+        return bool(
+            positional
+            and positional[0] is parameter
+            and not owner.decorator_list
+            and isinstance(self.parents.get(owner), ast.ClassDef)
+        )
+
     def _check_file_rewrites(self, nodes: list[ast.AST]) -> list[tuple[int, str]]:
         """Detect module-level reflection, SDK patching, or SDK subclassing."""
         extra_gaps: list[tuple[int, str]] = []
+        member_written = False
         own_stem = PurePosixPath(self.path).stem
         builder_imports = {
             (alias.asname or alias.name, node.lineno)
@@ -390,6 +416,12 @@ class WorkflowReader:
                     "workflow ownership unresolved due to module reflection or dynamic rewrite"
                 )
             elif isinstance(node, ast.Attribute):
+                if (
+                    isinstance(node.ctx, (ast.Store, ast.Del))
+                    and node.attr in _WORKFLOW_MEMBERS
+                    and not self._own_instance(self._parameter(node.value))
+                ):
+                    member_written = True
                 root: ast.AST = node.value
                 while isinstance(root, (ast.Attribute, ast.Subscript)):
                     self._step()
@@ -410,6 +442,17 @@ class WorkflowReader:
                         "workflow ownership unresolved due to module reflection or dynamic rewrite"
                     )
             elif isinstance(node, ast.Call):
+                if len(node.args) >= 2 and self.origin(node.func) in _REWRITE_CALLS:
+                    target = self._parameter(node.args[0])
+                    attr = self._value(node.args[1])
+                    if isinstance(attr, ast.Constant):
+                        risky = isinstance(attr.value, str) and attr.value in _WORKFLOW_MEMBERS
+                    else:
+                        # An opaque field on a helper argument may replace a workflow method.
+                        # A field copied to another local object gives no such evidence.
+                        risky = target is not None
+                    if risky and not self._own_instance(target):
+                        member_written = True
                 if any(
                     isinstance(arg, (ast.Name, ast.Attribute, ast.Call))
                     and self._argument_rewritten(arg)
@@ -456,6 +499,11 @@ class WorkflowReader:
                         self.file_rewrite_reason = "workflow SDK subclass unresolved"
                         extra_gaps.append((node.lineno, "workflow SDK subclass unresolved"))
                         break
+        if member_written and not self.file_rewritten:
+            self.file_rewritten = True
+            self.file_rewrite_reason = (
+                "workflow ownership unresolved due to a workflow member write"
+            )
         return extra_gaps
 
     def _at_module_scope(self, node: ast.AST) -> bool:

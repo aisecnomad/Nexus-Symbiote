@@ -784,6 +784,52 @@ def test_indirect_workflow_mutations_withhold_edges(tmp_path: Path, tail: str) -
     assert any("workflow" in gap for gap in gaps), gaps
 
 
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "alias = patch; alias(ChatOpenAI)",
+        "from functools import partial\npartial(patch)(ChatOpenAI)",
+        "list(map(patch, [ChatOpenAI]))",
+        "[patch(kind) for kind in [ChatOpenAI]]",
+        "Kind = ChatOpenAI; patch(Kind)",
+        "def replace(self): self.invoke = print\nalias = replace; alias(ChatOpenAI)",
+        "class Mutator:\n    @staticmethod\n    def replace(self): self.invoke = print\n"
+        "Mutator.replace(ChatOpenAI)",
+        "def packed(items): items[0].invoke = print\npacked([ChatOpenAI])",
+        "def identity(value): return value\npatch(identity(ChatOpenAI))",
+        "def drop(value): del value.invoke\nalias = drop; alias(ChatOpenAI)",
+        "def replace(value, field): setattr(value, field, print)\nalias = replace; alias(ChatOpenAI, 'batch')",
+    ],
+)
+def test_indirect_workflow_member_writes_withhold_unsupported_edges(tmp_path: Path, tail: str):
+    # The container and reflective forms supply their own writer. Keep each fixture
+    # independent so an unused copy of patch() cannot make a broken check pass.
+    prefix = "def patch(value): value.invoke = print\n" if "patch" in tail else ""
+    owned, gaps = _read(tmp_path, _program(before=prefix + tail + "\n"))
+    assert owned == {"wf": set()}
+    assert any("workflow" in gap for gap in gaps)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "def show(value): return value.invoke\nshow(ChatOpenAI)",
+        "def run(value): return value.stream([])",
+        "def change(value): value.label = 'tag'",
+        "def change(value): setattr(value, 'label', 'tag')",
+        "class Adapter:\n    def __init__(obj): obj.nodes = []",
+        "class Adapter:\n    def __setattr__(self, name, value): object.__setattr__(self, name, value)",
+        "TAG = 'label'\ndef change(value): setattr(value, TAG, 'tag')",
+    ],
+)
+def test_reading_workflow_methods_and_writing_unrelated_fields_keep_edges(
+    tmp_path: Path, tail: str
+):
+    owned, gaps = _read(tmp_path, _program(before=tail + "\n"))
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
+
+
 def test_passing_a_compiled_graph_to_a_direct_read_only_helper_keeps_edges(tmp_path: Path) -> None:
     source = _program(
         tail='app = g.compile(name="wf")\ndef run(*graphs):\n    return graphs[0].invoke({})\nrun(app)\n'
