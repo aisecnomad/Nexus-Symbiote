@@ -7,7 +7,7 @@ import hashlib
 import json
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,7 @@ class Application:
     helper_line: int
 
 
-# Positive labels and the helper decoys were selected before scanning these snapshots.
+# Pinned upstream declarations used as the tool, workflow and helper labels.
 APPLICATIONS = (
     Application("react", "ReAct Agent", (116,), "search", 17, "get_message_text", 8),
     Application("memory", "MemoryAgent", (113, 114), "upsert_memory", 10, "load_chat_model", 7),
@@ -173,9 +173,13 @@ def main(argv: list[str] | None = None) -> int:
             tool_version = metadata.get("tool_version")
             if tool_version is not None and not isinstance(tool_version, str):
                 raise ValueError("Native AgentBOM metadata.tool_version must be a string or null")
+            labels = asdict(app)
+            label_bytes = json.dumps(labels, sort_keys=True, separators=(",", ":")).encode()
             results.append(
                 {
                     "source": source,
+                    "labels": labels,
+                    "labels_sha256": hashlib.sha256(label_bytes).hexdigest(),
                     "tool_version": tool_version,
                     "inventory_content_digest": inventory_content_digest(document),
                     **score(app, document),
@@ -199,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         }
     print(
         json.dumps(
-            {"evaluation_version": 1, "cases": results, "totals": totals},
+            {"evaluation_version": 2, "cases": results, "totals": totals},
             indent=2,
             sort_keys=True,
             allow_nan=False,

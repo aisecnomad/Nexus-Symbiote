@@ -48,8 +48,10 @@ python benchmarks/aibom-bench/workflow-ownership/upstream_pilot.py --nexus nexus
 ```
 
 The convenience sample covers two public templates from one organization.
-The labels below were selected by reading the pinned upstream declarations
-before running this pilot. The sample has no independent human adjudication.
+The labels below refer to the pinned upstream declarations. Receipt version 2
+includes each label set and the SHA-256 of its compact, key-sorted JSON encoding.
+A changed name, declaration line or helper label changes this digest. Earlier
+receipts did not bind labels. The sample has no independent human adjudication.
 Re-use as a regression fixture consumes its value as a future holdout.
 
 | Pinned application | Positive component and ownership labels | Explicit negative |
