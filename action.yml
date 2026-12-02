@@ -17,7 +17,7 @@ inputs:
     default: nexus-symbiote-aibom.json
   scanners:
     description: >-
-      Comma-separated scanner names including shadowscan, a2a, ide_agents; empty means all.
+      Comma-separated scanner names including shadowscan, a2a, ide_agents, source; empty means all.
       A list that leaves any collector out makes coverage partial, so the validate and
       risk-check gates fail whenever they are on, and the Action refuses such a list unless
       both are 'false'. Leave it empty in a workflow that gates
@@ -255,7 +255,7 @@ runs:
       run: '"$SYMBIOTE_ACTION_PYTHON" -I "$SYMBIOTE_ACTION_PATH/scripts/run_action.py"'
     - name: Upload SARIF
       if: always() && inputs.sarif-upload == 'true' && steps.scan.outputs.sarif_path != ''
-      uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
       with:
         sarif_file: ${{ steps.scan.outputs.sarif_path }}
         category: ${{ inputs.sarif-category }}

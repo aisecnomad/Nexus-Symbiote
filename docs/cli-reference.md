@@ -60,6 +60,7 @@ change them. See [collection limits](collection-limits.md).
 | [`digest`](#digest) | offline | Print the digest of an AgentBOM's bytes, its canonical digest and its run-independent content digest |
 | [`blast-radius`](#blast-radius) | offline | List agents and components associated with one component |
 | [`graph`](#graph) | offline | Write a self-contained HTML or JSON view of an inventory's associations, risk classes and exposure paths |
+| [`security-graph`](#security-graph) | offline | Correlate advisories, risks, tools, agents, credentials, and data sinks into multi-hop exposure chains |
 | [`baseline`](#baseline) | offline | Write an unsigned snapshot only if the scan gate passes |
 | [`vex`](#vex) | offline | Export schema-validated VEX findings with optional operator decisions, advisories and trace evidence |
 | [`trifecta`](#trifecta) | offline | Analyze an inventory offline for lethal trifectas, chained toxic flows and tool shadowing |
@@ -82,6 +83,7 @@ change them. See [collection limits](collection-limits.md).
 | [`attest`](#attest) | offline | Sign a file's exact bytes, usually an inventory or a baseline, for a stated purpose |
 | [`verify-attestation`](#verify-attestation) | offline | Check that trusted keys attested a file's bytes or inventory content for a purpose |
 | [`trace-diff`](#trace-diff) | offline | Compare the runtime use that OpenTelemetry traces report with an AgentBOM |
+| [`k8s-drift`](#k8s-drift) | offline | Compare CycloneDX cluster/runtime ML-BOM snapshots with a static AgentBOM |
 | [`export-standard`](#export-standard) | offline | Export an AgentBOM to CycloneDX (1.6/1.7) or SPDX 3.0.1 with typed AI projections and producer declarations |
 | [`audit-control-plane`](#audit-control-plane) | offline | Audit hook targets, skill preambles, MCP bridges, steering surfaces, CI agents and identities |
 | [`discover-mcp`](#discover-mcp) | **live** | List the tools an HTTPS MCP server serves, without calling them |
@@ -464,6 +466,13 @@ nexus-symbiote blast-radius [OPTIONS] AIBOM_PATH COMPONENT_REF
 | Option | Description |
 |---|---|
 | `--json-output` | Output as JSON |
+| `--advisories` `PATH` | Optional advisory report JSON to correlate against the blast radius. |
+| `--allow-partial-advisories` | Accept an advisory report with partial or empty coverage. |
+
+With `--advisories`, the command ranks only advisory and finding subjects in the
+requested component's reachable set. `correlated_chains_omitted` counts additional
+in-scope chains beyond the output limit. `correlation_traversal_complete` reports
+whether the correlation walk reached a depth or work limit.
 
 ### `crosswalk`
 
@@ -975,6 +984,48 @@ nexus-symbiote runtime verify-receipts [OPTIONS] RECEIPTS_PATH
 | `--require-signatures` | Fail if any receipt in the chain is unsigned. |
 | `--expected-merkle-root` `TEXT` | Fail unless the verified batch Merkle root equals this `sha256:...` digest. |
 
+### `security-graph`
+
+Correlate advisories, risks, tools, agents, credentials, and data sinks into multi-hop exposure chains.
+
+```text
+nexus-symbiote security-graph [OPTIONS] INVENTORY
+```
+
+| Option | Description |
+|---|---|
+| `--advisories` `PATH` | Optional advisory report JSON produced by `advisories` (live or `--offline-db`). |
+| `--allow-partial-advisories` | Accept an advisory report whose coverage is partial or none. |
+| `--trace-evidence` `PATH` | Optional `trace-diff` report JSON annotating reported runtime invocation status. |
+| `--trace-attestation` `PATH` | Verified Ed25519 DSSE attestation envelope for `--trace-evidence`. |
+| `--trusted-key` `PATH` | Trusted Ed25519 public key PEM for `--trace-attestation` (repeatable). |
+| `--allow-unsigned-trace-evidence` | Accept unattested `--trace-evidence` explicitly. |
+| `--format` `json\|mermaid\|markdown\|html` | Output format (default: `json`). |
+| `--max-chains` `INTEGER RANGE` | Maximum correlated exposure chains to emit (default: 500). |
+| `--fail-on-chain` | Exit non-zero if any correlated exposure chain is found. |
+| `--fail-on-kev` | Exit non-zero if any KEV-listed advisory reaches an inventory component or agent. |
+| `-o`, `--output` `PATH` | Write the report to this file instead of standard output (required for HTML). |
+
+Chains are shown by KEV, severity (an explicit `unknown` ranks below `info`), EPSS and
+chain ID; `--advisories` report chains fill the window first, so checkout content cannot
+push them out. Report records match components by exact `bom_ref`;
+`unmatched_advisory_count` counts records that name no component, and any makes
+`--fail-on-chain` and `--fail-on-kev` fail. With `--allow-partial-advisories`,
+`advisory_coverage`, a limitation and a standard-error warning record partial or empty
+coverage. Per component, advisory aliases link transitively; the chain prefers a
+primary CVE ID, then lexical order, and keeps the strongest severity, any KEV listing
+and the highest EPSS score. `chains_omitted` counts chains beyond `--max-chains` or
+16 MiB of HTML-escaped chain JSON, which also bounds Markdown and HTML; the first chain
+is always kept, and `omitted_chain_ids` lists up to 64 omitted IDs in selection order.
+`traversal_complete` is false when the walk (eight hops per direction, 4,096 edges per
+subject, 100,000 per report) or displayed path reaches a limit; agents, sinks, paths
+and severity may then be incomplete, but the KEV count includes every KEV advisory.
+Runtime status includes intermediate components on the displayed path. Each chain lists
+at most 64 entries or 4,096 characters of agents, credential names, sinks, egress
+domains and workload identities, sorted; `*_omitted` fields count the rest, and
+severity, runtime status and summaries use the complete sets. Summary subject names,
+locators and edge conditions over 200 characters are shortened to 199 and `…`.
+
 ### `scan`
 
 Scan a project and generate an AIBOM.
@@ -987,7 +1038,7 @@ nexus-symbiote scan [OPTIONS] [PROJECT_PATH]
 |---|---|
 | `-o`, `--output` `PATH` | Output file path (default: standard output) |
 | `-f`, `--format` `json\|cyclonedx\|spdx\|sarif` | Output format. Defaults to json unless the accepted policy sets a format. |
-| `--scanner` `TEXT` | Collector to run, once each: mcp, model, prompt, rag, registry, a2a, ide_agents, shadowscan. Defaults to all unless the accepted policy selects collectors. A collector left out makes coverage partial. (repeatable) |
+| `--scanner` `TEXT` | Collector to run, once each: mcp, model, prompt, rag, registry, a2a, ide_agents, shadowscan, source. Defaults to all unless the accepted policy selects collectors. A collector left out makes coverage partial. (repeatable) |
 | `--report-only` | Emit findings and collection failures without a CI failure. With `--check`, unverified discovery evidence and a failed producer check still exit 1. |
 | `--check` | Collect and apply the scan gate without writing an inventory. Cannot be combined with `-o`. |
 | `--signature-policy` `PATH` | Explicit operator signer policy JSON |
@@ -1465,3 +1516,21 @@ For `npx` and `uvx`, the first operand is the package unless it is written as a 
 
 With `--baseline`, a hook or launcher target that is new or renamed raises `launch_target_added` and one whose digest changed raises `launch_target_changed` (both critical); a hook command whose text is not in the baseline, including an inline command that runs no script file, raises `hook_command_changed` (critical); a hook command, launch target or skill preamble that is gone raises `hook_command_removed`, `launch_target_removed` or `skill_preamble_removed` (critical), as does a hook that is still declared but no longer runs where it did: its layer sets `disableAllHooks` (`.claude/settings.local.json` overriding `.claude/settings.json`), its `type` is no longer `command`, its handler `if` filter was added or changed (removing it on a tool event only widens; on a non-tool event, an `if` filter prevents the hook from running at all), its event name changed (an event name not in the client's documented event set, or one containing whitespace or non-printable characters, is recorded as a coverage gap; whitespace or control variants are keyed separately with a raw-text digest, while `runs_command` still tracks `type` and `if` so changes on unrecognized events diff), or its matcher is not one the audit can show matches every tool the baseline matcher did (absent, empty, `*`, the same text, or a list of exact names matching `[A-Za-z0-9_|]+` split on `|` with empty segments dropped—so a trailing `|` such as `Edit|Bash|` keeps `{Edit, Bash}`, while an all-empty matcher such as `|` is digest-only—containing every baseline name; comma-separated, space-padded, hyphenated, and regular-expression matchers are compared by digest because older clients and `FileChanged`/`StopFailure` evaluate them as regular expressions); a hook that is still declared but now runs where its baseline counterpart did not (its layer no longer sets `disableAllHooks`, its `type` became `command`, its non-tool `if` filter was removed, or its matcher or `if` changed to one that neither covers nor is covered by the baseline's) raises `hook_command_changed` and `launch_target_added` (critical), while widening a hook that already ran stays quiet; a new identity raises `identity_added` and a widened one `delegation_widened` (both high). The baseline is audited with the same `--claims` file. What the baseline audit could not read is reported as a gap prefixed `baseline:` and fails the gate.
 
+### `k8s-drift`
+
+Reconcile one or more already-collected CycloneDX runtime or Kubernetes cluster ML-BOM JSON files against a static native AgentBOM offline. Evidence derived from runtime BOMs is tagged `reported`: missing runtime entries prove nothing about what was or was not deployed elsewhere.
+
+```text
+nexus-symbiote k8s-drift [OPTIONS] INVENTORY RUNTIME_BOM...
+```
+
+| Option | Description |
+|---|---|
+| `-o`, `--output` `PATH` | Write canonical reconciliation JSON to this file. |
+| `--json-output` | Print canonical reconciliation JSON instead of a human summary. |
+| `--sarif` `SARIF_PATH` | Write schema-valid SARIF 2.1.0 findings for undeclared, drifted and mutable-tag items. |
+| `--fail-on` `undeclared\|drift\|none` | Exit 1 on undeclared cluster items, digest mismatches or empty BOMs (`undeclared`, default), also on version/digest/endpoint drift, mutable image tags, and versions or digests the snapshot leaves unverified (`drift`), or report only (`none`). |
+
+Runtime inputs must be regular, single-link UTF-8 CycloneDX `1.4`–`1.7` JSON files inside size and nesting bounds. The command rejects malformed comparison entries and inputs exceeding 5,000 distinct observations. Separate runtime snapshots retain conflicting digests, endpoints, model suppliers and providers. The command checks CycloneDX `supplier.name` and the `nexus-symbiote:provider` property independently of the model name. If a snapshot gives only a supplier and the inventory gives only a provider, those names must agree. Non-container package reconciliation preserves explicit repository provenance (`repository_url` / `registry_uri`, normalizing default PyPI and npm origins separately from custom indexes) and PURL qualifiers/subpaths. Service endpoint comparison normalizes scheme and default port (`80` for `http`/`ws`, `443` for `https`/`wss`), treats empty HTTP(S)/WS(S) paths as `/`, preserves non-root trailing slashes and queries, and compares origin-only against static collector origin exports (`static-config`, `static-agent-card`, `static-syntax-reference`), which match only a runtime service of the same name, while flagging unverified runtime path/query details (`endpoint_comparison: "origin-only"`). An endpoint with a backslash, whitespace, control or non-ASCII character is refused. Output neutralizes terminal sequences and redacts sensitive property values and query credentials. SARIF messages defang URLs (`https[:]//`).
+
+A model declaration matches by its exact name; a runtime `name:latest` also matches an untagged declaration and an untagged runtime name a `:latest` declaration, never a different tag. A runtime model's CycloneDX `group` or `pkg:huggingface` namespace qualifies its name, and the command rejects a model whose group or PURL contradicts its name, or whose name, supplier or provider case-folds from non-ASCII onto ASCII (U+212A KELVIN SIGN to `k`); the PURL may omit a legacy namespace and the name may add a registry host or tag. The model also matches a bare declaration, as `import-sbom` records one from the same ML-BOM, when both name the same supplier or provider or neither names one. A declared package range (PEP 440 for PyPI; npm, Cargo and conda grammar otherwise) admits an exact runtime version that satisfies it, and exact PyPI versions compare by PEP 440 (`2.1` equals `2.1.0`); a version the command cannot evaluate, or a declared version the runtime omits without a matching SHA-256, drifts as `version_unverified`. SHA-256, SHA-384 and SHA-512 digests (`hashes`, `declared_sha256` or the any-of `requirement_hashes`) compare per algorithm: every algorithm both sides report must agree, else `digest_mismatch`. When every matching declaration pins a digest and the runtime reports none of its algorithms, the entry drifts as `digest_unverified`. A container whose name tag, version or PURL `tag` qualifier is `latest`, `main`, `master`, `dev`, `nightly`, `edge` or `canary` is a mutable tag even when the snapshot reports the resolved digest, unless the name itself carries the digest. Packages that `import-sbom` records as `foreign-sbom` reconcile by their PURL.

@@ -16,8 +16,180 @@ Every path is relative to the project root. Each collector also bounds what it r
 | `a2a` | `agent.json` and `agent-card.json` in any `.well-known` directory and in the root, and `a2a/agent.json`. At the root, client configuration in `a2a.json`, `a2a.yaml`, `a2a.yml` or `a2a_config.json`. Python files outside directories named `tests`, `test`, `dist`, `build`, `docs`, `benchmarks` or `examples`, for SDK references. A card or client configuration that is a symlink to a file whose name or directory says it holds credentials (including `.aws/`, `.ssh/`, `.gnupg/`, `.kube/`, `.docker/`, `.azure/`, `.gcloud/`, `.vault/`, `vault/`, and `.config/<store>/`), or a regular file inside a dotted or XDG credential store, is a coverage gap and is not read; a regular `.well-known` card under a plain service directory such as `services/credentials/.well-known/agent-card.json` remains inventoried. A card's `url` or `endpoint`, or an interface URL, such as `http:host/x` or `ht\ttp://host/x` is checked and exported as `http://host/x`, as WHATWG parsers read it; client configuration URLs and a security scheme's `tokenUrl` are not normalised |
 | `ide_agents` | Marker files and settings of Claude Code (also `.claude` settings in subdirectories, plugin manifests and the hook files `.claude-plugin/plugin.json` names in `hooks`, and the `hooks` front matter of project subagents in `.claude/agents` and skills in `.claude/skills`), Codex (`.codex/config.toml` and `.codex/config.json`), Cursor (including `.cursor/hooks.json` and `.cursor/cli.json`), Gemini CLI (`.gemini/settings.json`), Windsurf, Cline, Copilot (`.github/copilot-extensions.json`), Antigravity and xAI; `.vscode/extensions.json`, for recommended AI extensions |
 | `shadowscan` | A report at `.shadowscan/report.json`, `shadowscan-report.json` or `shadowscan.json`; reports at more than one of them are a failure |
+| `source` | At any depth, outside directories named `tests`, `test`, `__tests__`, `dist`, `build`, `docs`, `benchmarks` and `examples`: Python files other than `test_*.py`, `*_test.py` and `conftest.py`, and a link only when what it reaches is not one of these. A file named as one that holds credentials is read: the collector exports no value but a model identifier that passes its checks |
 
 An optional [`agent.yaml` manifest](agent-manifest.md) at the project root names the agent and declares further instruction files and models.
+
+In a Codex `.codex/config.toml`, MCP servers can declare host environment-variable
+names through stdio `env_vars`, or through HTTP `bearer_token_env_var` and
+`env_http_headers`. The native server's `properties.env_vars_referenced` lists
+safe local names. Codex runs a server that has `command` over stdio and one that
+has only `url` over HTTP, ignoring `type` and `transport`, and the collector reads
+the references the same way. Codex refuses a server with neither field, one that
+sets a field of the other transport (such as `env_vars` beside `url`, or `url` or
+`bearer_token_env_var` beside `command`), and a local stdio server with a `remote`
+`env_vars` source. Such a server forwards nothing: the collector exports none of
+its names, records a coverage gap when it declares any, and still raises the high
+`credential_exposure` finding for a value-shaped one. [Codex transport selection](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/config/src/mcp_types.rs#L519-L574)
+A literal stdio environment override takes precedence.
+On Linux and macOS, local Codex stdio compares its custom CA variable names
+without regard to ASCII case when applying overrides. Managed stdio uses exact
+names. [Codex custom CA variables](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/network-proxy/src/certs.rs#L274-L286)
+Explicit remote stdio names appear in `properties.remote_env_vars_referenced`.
+For local and remote stdio servers, the collector omits names that Codex removes
+from the child environment, including explicit `env` assignments. Codex matches
+these names without regard to ASCII case. HTTP bearer and header variables are
+resolved separately. [Codex restricted names](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/protocol/src/shell_environment.rs#L18-L35) · [Codex MCP environment handling](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/rmcp-client/src/utils.rs#L16-L100).
+An `env_http_headers` entry contributes a credential reference only when its
+header name is valid HTTP syntax; declaring more than the per-server header
+limit (64) fails collection for that server, matching `http_headers`. Case
+variants of the same header can reference different variables, so the inventory
+lists each candidate. [Codex header handling](https://github.com/openai/codex/blob/57b493a648aa44547f5debf6e3344fcd2b2af529/codex-rs/rmcp-client/src/utils.rs#L101-L155)
+`blast-radius` uses only the local names when identifying shared credential
+references. Non-local `environment_id` entries record a coverage gap (marking
+`mcp` partial) because remote execution, local-only stdio launch analysis, and
+remote HTTP credential bindings are not fully analyzed; remote HTTP
+`bearer_token_env_var` and `env_http_headers` fields are still checked for
+pasted secret-shaped values.
+Only per-segment single-case ASCII composite variable names (two or more
+`_`-separated segments) or per-segment single-case recognized credential variable
+names are exported in clear. Non-composite or mixed-case ordinary identifiers
+(such as `SystemRoot`, `PYTHONDONTWRITEBYTECODE`, or `AzureAd__ClientSecret`)
+are emitted quietly as counted `[redacted-n]` placeholders with no finding and
+no coverage gap. Entries that are value-shaped (non-identifiers, token-shaped
+strings, or high-transition alphanumeric runs) or that match a masked
+environment, header, parameter, or credential-option literal across collected
+MCP client files are replaced with `[redacted-n]` and recorded as a coverage gap
+(marking `mcp` partial); value-shaped entries also emit a high
+`credential_exposure` finding. Codex name-declaring fields such as
+model-provider `env_key`, `env_key_instructions`, and name-only
+`env_http_headers` entries do not suppress matching variable names unless they
+hold a value-shaped literal. A key named like one of them inside an `env`, header,
+query-parameter or `shell_environment_policy.set` map holds a value, so a
+matching name is withheld. The collector reads declarations without looking up
+the variables. Runtime access and the equality of credential values remain
+unknown.
+
+## Declarations in application source
+
+The `source` collector uses CPython's source encoding rules and parses files whose imports may name
+a known SDK. It never imports or executes project code or contacts the SDK. Project modules take
+precedence when an import resolves to them, including a local `agents` package or `agents.researcher`.
+
+The collector reads model keywords (`model=` and variants, deployment names, `llm=` and
+CrewAI's `*_llm=`, and model-specific `repo_id=` or `id=`) and positional model arguments
+of entry points such as `init_chat_model` and `litellm.completion`. It resolves scoped
+imports, SDK-typed parameters, SDK subclasses' `super()` calls and callbacks passed to
+`functools.partial`, `asyncio.to_thread` or an executor. Calls on unknown objects such
+as framework state count when their names suggest an SDK method (e.g. `chat`, `create`,
+`invoke` or `generate_content`). An unknown callee can take a model argument but forwarding
+opaque keywords through a wrapper provides no declaration. A library function, a method of
+its result and a library class's method are skipped. A project class's method is a gap.
+
+A model argument is followed within its file, to each text it can hold: through names
+and `:=`, conditionals (`if`/`else`, `or`, `and`), an environment variable's default
+(`os.getenv`, `os.environ.get`, `decouple.config`), joined text (`+`, `+=` and
+f-strings), `str()`, `.lower()`, `.upper()` and `.strip()`, and a dict spread with `**`
+that is written out there or bound once to a name the file reads only to spread it. A
+dict given as `model_kwargs` or `config_kwargs` is read the same way where only SDK calls
+are given it. A dict a name holds may still be changed by code the collector does not
+see, through `globals()`, a frame or another module, so it gives a model and can let the
+model run its own code, but only options written at the call say that a weight loader
+runs none: options read through a name leave that question a gap. A name is looked up
+as Python looks it up: in its function, honouring `global` and `nonlocal`, then in the
+scopes around it, skipping a class body from its methods. Until a class body's own
+binding of a name runs, it reads the module's, so both count. A parameter's default and a
+decorator, annotation or base class are read in the scope around their function or
+class. In `or`, a variable read with no default falls through to what follows when it
+is unset, so `os.environ.get("CHAT_MODEL") or "gpt-4o"` gives `gpt-4o`. `str()`, `dict()`
+and an environment read count only where they are named as themselves: a name the file
+binds may hold a `functools.partial` with arguments of its own.
+
+Each model identifier becomes one `model` component for the project at `declared`
+assurance. Its `source_reference` claim names the file and the line of the argument,
+up to 16 places, and `references_unlisted` counts the rest. The environment variables
+that may give a model in place of a value read are listed in `environment_variables`,
+the first 16 in order, with `environment_variables_unlisted` when there are more, unless
+a name is shaped like a key, which is never exported.
+Where the call routes by a prefix on the identifier, the prefix names the provider.
+LiteLLM's functions, CrewAI's `LLM`, `Agent` and `Crew`, DSPy's `LM` and `Embedder` and
+smolagents' `LiteLLMModel` read `anthropic/claude-sonnet-4-5`, and PydanticAI's `Agent`
+and `infer_model` and LangChain's `init_chat_model` and `init_embeddings` read
+`anthropic:claude-sonnet-4-5`, as the model `claude-sonnet-4-5` with provider
+`anthropic`. The text as written is kept in `requested_alias`, or in `requested_aliases`
+when it is written more than one way, the first 16 in order, with
+`requested_aliases_unlisted` and a scan failure when there are more. A provider is named
+as OpenTelemetry's
+`gen_ai.provider.name` names it, where it names one (`aws.bedrock`, `gcp.vertex_ai`,
+`azure.ai.openai`), and LiteLLM's `bedrock/converse/` and `bedrock/invoke/`, which choose
+an API, are no part of the name. A prefix is read as written, in lower case as routers
+spell them, so `Groq/` is an owner on a model hub, and a call that names its provider by
+keyword (`model_provider=`, `provider=`) reads no route, unless the keyword is written as
+`None` or empty, which the routers read as unset. LiteLLM's `custom_llm_provider=`
+is read as LiteLLM reads it: one that names the identifier's own route, or is `None` or
+empty, leaves that route read, so `azure/prod-chat` given `custom_llm_provider="azure"`
+is `prod-chat` at `azure.ai.openai`, and any other, or one not written as text, reads no
+route and records none, as LiteLLM sends `openai/gpt-4o` given
+`custom_llm_provider="openrouter"` to OpenRouter. Elsewhere an identifier is kept
+as written: Replicate's `owner/name`, a weights library's `owner/name`, and the names a
+model class or an OpenAI-compatible gateway is given. A route before what is no
+identifier, such as `openai/x`, is a coverage gap. A name routed to two providers is two
+components, and one written without a route is another, since an opaque name such as an
+Azure deployment may name different models at each. A model of no other kind whose
+provider does not serve local weights (`ollama`) is `hosted`, which `trace-diff` lists as
+`unobserved` when no trace names it; `trace-diff` reads a provider's other spellings,
+such as LiteLLM's `bedrock`, as OpenTelemetry's.
+Any `trust_remote_code` but a false literal, given to a call or in a dict of its options,
+such as `model_kwargs`, records that the model may run its own code. Without it, the model
+collector reads a `./` or `../` path, a weight file and a weight loader's directory of
+recorded weights.
+
+What the reader knows is there and cannot read is a coverage gap:
+
+- a file it cannot open, read or decode, one larger than `file-bytes`, and a link to a
+  test, documentation or build output, whatever they hold;
+- a file that may import an SDK and cannot be parsed, is larger than `syntax-bytes` or
+  holds more syntax nodes than `python-nodes`;
+- a file that imports an SDK by a name a module of the project also has;
+- a model argument bound in another module of the project;
+- what a model argument can hold besides the text read, unless it is an object an SDK
+  makes rather than text or a path one returns: a parameter, whatever its default; an
+  attribute, an item or a call other than those above; text joined to something unread,
+  or built from itself, which may grow when run again; a loop, `with`, `except` or
+  pattern variable; a dict that is changed, handed on, spread from another, bound more
+  than once, to two names at once (also by unpacking), with `:=` or updated in place
+  with `|=`, or given as options to a call that is not an SDK's; whether a weight loader
+  given options through a name runs the model's own code; `**options` without a model; a
+  starred positional argument; a path on a host, behind a routing prefix or not; a name
+  of the module that the file also imports, or that an import with `*` may bind, and a
+  builtin such as `str` or `dict` in a file with an import with `*`; `str()`, `dict()` or
+  an environment read reached through a name the file binds, or imported from two
+  places; a name Python binds itself, such as `__doc__`, or mangles in a class, such as
+  `__model`, and one a `type` statement or a type parameter binds; what a tokenizer's
+  `decode()` gives; a name read in the body of a class with a base or a keyword, which its
+  metaclass may give a value first; a parameter annotated with an SDK class whose
+  default is text; `str()` of a value that is no text, and a number or bytes beside the
+  text an argument can hold; a path or placeholder a call lets run its own code; and
+  text that is no identifier, or a default a variable that cannot be named may override;
+- a model that only an environment variable sets, once for each file that reads it so,
+  as when its default names no model, such as `None`, `""` or `"default"`;
+- options that a library loading a model here is given and the reader cannot read, such
+  as `model_kwargs=options` or `**options`, which may let the model run its own code (a
+  hosted endpoint, a hub client and a GGUF or ONNX runtime run none);
+- a model argument given to a function or class the project defines, or to a method of
+  one of its classes, which the reader does not follow;
+- a bound the reader reached: a callee depth of 32, a following depth of 12, 16 values
+  for one argument, 16 joined texts of up to 256 characters, 16 environment variables
+  for one text, the directories it looks in for a module, a dotted name of 256
+  characters, or the steps one file allows.
+
+Unread arguments, and those given to the project's callees, are each counted in one gap
+for the file, at the first of them; an argument bound in another module is a gap of its own.
+
+`validate --project` reports the missing artifact of a reference it read again from
+source as information, as it does for a cited model of an imported report. Without
+`--project`, when another collector's component contradicts the reference, or when the
+model may run its own code, it stays unknown.
 
 ## MCP servers declared in source
 
@@ -26,6 +198,26 @@ The collector treats a standard-library logger name such as
 that `logging` is used only for attribute reads. Passing the module as a value,
 including a default such as `def configure(mod=logging)`, produces a coverage gap
 for that call. Other server and tool declarations in the file are still inventoried.
+
+A tool the collector records from a Python decorator or a TypeScript registration
+carries a `capabilities` declaration when its own body names an operation that raises risk:
+process execution (`subprocess.run`, `os.system`, `eval`; `child_process.execSync`,
+`new Function`), network egress and whether it sends data (an HTTP client's `post`, `put`,
+`patch` or `delete`, `fetch` with such a `method`, mail), filesystem writes and deletions,
+SQL that writes or that is built from a parameter, payment API writes (`stripe.Refund.create`,
+`stripe.refunds.create`) and reads of secret-named environment variables. A name does not count when its last word, past any unit (`MS`, `SEC`, `SECS`, `SECONDS`, `MINS`, `MINUTES`, `HOURS`, `DAYS`, `BYTES`, `KB`, `MB`, `CHARS`, `TOKENS`), is `LIMIT`, `LEN`, `LENGTH`, `COUNT`, `SIZE`, `MAX`, `MIN`, `TIMEOUT`, `TTL`, `EXPIRY`, `AGE`, `WINDOW`, `MODE`, `TYPE`, `PREFIX`, `ENABLED`, `DISABLED`, `DOMAIN` or `MODEL` (`SESSION_TIMEOUT_MS`, `KEY_PREFIX`), when it holds `TOKENS` after `MAX`, `MIN`, `NUM` or `TOTAL` and no secret word after it (`MAX_TOKENS_TO_SAMPLE`, not `NUM_TOKENS_SECRET`), or when it is `PWD` or `OLDPWD`. Any other setting named beside a secret, such as `COOKIE_NAME`, `SECRET_VERSION` or `OPENAI_BASE_URL`, counts as a credential read. The profile is
+`financial-transaction`, `destructive` or `state-modifying` by the strongest of these, and
+the record says `capability_evidence: source-body-call-names`. SQL counts only when it is passed to a database call: in Python `execute`, `executemany`, `executescript` or `exec_driver_sql` on a client from a database module (`sqlite3`, `sqlalchemy`, `psycopg`, `pymysql`, `asyncpg`, `duckdb` and the like) or on a receiver named like one (`conn`, `con`, `cursor`, `session`, `engine`, `db`) at the head of the call or as the object the method is called on, also through a getter, so `ctx.request_context.lifespan_context.db.execute(q)`, `app.state.db.execute(q)` and `get_db().execute(q)` count, with the statement as the first argument or as `statement=`, `query=`, `sql=` or `operation=`; in TypeScript `query`, `queryRaw`, `execute`, `raw`, `unsafe` or `prepare` on a client from a database module (`pg`, `mysql2`, `knex`, `@prisma/client` and the like), under whatever name the file binds it to, or on a receiver named like one in any case (`db`, `pool`, `client`, `conn`, `sql`, `knex`, `prisma`, `tx`, so also D1's `env.DB`), or returned by a getter named like one, such as `getPool()`, whatever it is bound to, since a pool is often imported from the project's own module; the SQLite and pg-promise methods, such as `exec`, `run`, `all`, `none` and `any`, on a client from a database module; a tagged template of `postgres`, `@vercel/postgres` or `@neondatabase/serverless`, or one passed to `execute` or run by its own `.execute()`; and Prisma's `$`-prefixed raw methods on any receiver. A prepared statement's methods, other than the `prepare` that takes its statement, take bound values. So `searchClient.query(q)` and `cache.get(key)` are not SQL. Building a statement, such as with SQLAlchemy `text()`, runs nothing. A Python statement is read from every binding of its names that can reach the call: an assignment, `+=`, an unpacking, `:=`, a `for`, `with` or comprehension target, a `match` capture or a module-level constant, through what each is built from (another name, `+`, an f-string, `.format()`, `.join()`, `text()`, `textwrap.dedent()`, a conditional or `or`, or a method of the statement such as `.strip()` or `.bindparams()`), and every value stored into a name, as `parts.append(text)`, `extend`, `insert`, `add`, `update`, `setdefault` or an item or attribute store, also into what a method of the name returns, as `groups.setdefault(k, []).append(text)` (not into `self` or `cls`). A stored value is kept apart from the name's own: a binding of the name hides it as it hides an earlier binding, and the builtin `len()` reads none of it, so `f'${len(args)}'` after `args.append(name)` is not caller-supplied. A number is not caller text: what the builtins `len()`, `int()`, `float()`, `bool()` and `range()` return where nothing in scope rebinds them, and a comprehension's `range()` or `enumerate()` index, so `str(int(n))`, `['?'] * len(ids)` and `f'${i + 1}' for i, _ in enumerate(ids)` are not caller-supplied. A comprehension's text is its item's, so `','.join('?' for _ in ids)` is not caller-supplied either, while `','.join(str(i) for i in ids)` is, and `' '.join([...])` reads its items with the separator between them. A call that is a `+` operand, or that a branch or method of one is read from, reads its arguments as an f-string reads a value, other than a lookup key such as `ALLOWED.get(k)`'s, so `'...' + json.dumps(q)` is caller-supplied. In the frame that binds a name, the last binding that always runs before the call hides the earlier ones, a branch keeps every alternative and a binding later in a loop around the call reaches its next pass; a closure, a lambda or a generator runs later, so it reads every binding of the names it uses, a binding made through `nonlocal` or `global` reaches any call, and past 32 bindings of one name in a frame every binding counts. The names a binding is built from are read the same way where the binding is made, so `order_by = ALLOWED.get(order_by)` hides the parameter from a statement built after it, and a comprehension's item is read in the comprehension and its first iterable in the scope around it, as Python evaluates them. A statement taken from a parameter, or from an attribute, item or method of one, is caller-supplied, while one a parameter selects from fixed statements, such as `QUERIES[name]`, is not, nor is a fragment selected that way inside a built statement, as in `f'... WHERE {ALLOWED[field]} = ?'`, or a condition that only chooses between fixed text, as in `{'DESC' if desc else 'ASC'}`. TypeScript reads the statement at the call: a literal or template, the parts of a concatenation, a conditional, an array and what it spreads, `join` or `concat` (a call or construction there, or one that a branch or method of it is read from, reads its arguments as a template substitution does, other than a lookup key such as `COLUMNS.get(k)`'s, and `new String(q)` is `String(q)`), the object a member, item or method is read from, the value of an assignment or comma expression, and a query config's `text`, `sql` or `query`. A tagged template's substitutions and a prepared statement's arguments are bound values. A statement built from a parameter, or from a name bound from one anywhere in the handler (by a declaration, an assignment, `+=` or destructuring, a `for ... of` or `for ... in` target, a callback given to a method of one, other than the index `map`, `forEach`, `filter`, `reduce` and the like give it on an array or on a parameter nothing in the handler rebinds, a value `push`, `unshift`, `splice`, `fill`, `set` or `add` stores into the name its receiver is read from, as `m` in `m.get(k).push(v)`, or an object `Object.assign()` copies into its target), is caller-supplied. A number is not caller text: a unary operator's value, a call of the global `Number()`, `parseInt()` or `parseFloat()` when the handler spells that name nowhere else, and ``ids.map((_, i) => `$${i + 1}`)`` on such an array or parameter when the callback reads none of its parameters but the index, since it then returns no item. An array literal's `join` reads its items with the separator between them. A caller value's `length` is still caller-supplied, since a JSON object can hold a string `length`. An array, a name that every declaration and assignment in the handler binds to an array literal, has a number for the value of its `push` or `unshift`, and for its `length` when only such methods filled it, so `$${values.length}` after `values.push(name)` is not caller-supplied, nor is a name bound or filled from such a value, as `where` in ``where.push(`name = $${values.push(name)}`)``, unless the same statement reads the array otherwise, as `(c.push(v), c.join())` does; another receiver's `push`, such as a query builder's, or one from `Array()`, is read as its arguments. Statement text is read as SQL tokens, after a TypeScript literal's escapes: words in string literals (PostgreSQL dollar quotes included, while a `$` inside a name such as `a$b` is part of it), quoted names and comments count for nothing, a literal or name that a backslash or a bracket could end elsewhere is read both ways and the more destructive reading counts, any other part of a built statement reads as `?` (a name inside a quoted literal, as in `'{mode}'`, is data, though a parameter there is still caller-supplied), a plain `EXPLAIN`, or one whose last `ANALYZE` or `ANALYSE` is `FALSE`, `OFF` or `0`, describes a plan and runs nothing while `EXPLAIN ANALYZE` runs its statement, and an operation counts where a statement or subquery starts, with the clause it needs (`INSERT INTO`, `UPDATE ... SET`, `DELETE FROM`, or `DROP`, `CREATE` or `ALTER` and what they act on). So `SELECT ... FOR UPDATE` and `ON DELETE CASCADE` write nothing, while a second statement such as `; DROP TABLE t` or a data-modifying `WITH` clause, nested or after `SEARCH` or `CYCLE`, does.
+
+Names are resolved only through the file's imports (in TypeScript also `require`, `import x = require()`, dynamic `import()`, and `promisify` or `.bind()` of an imported function), a name bound or assigned from an imported name, or from calling or constructing one, such as a client (`axios.create()`, `new Stripe(key)`), a connection or `run = subprocess.run`, destructuring of any of these (`const { execSync } = cp`), through a type assertion such as `as any`, and builtins. What calling an HTTP module returns is a client only when it sends requests itself, such as `axios.create()`, `got.extend()` or undici's `new Client()`; a server, a response, headers, a form or an agent is not. Python names follow Python's scoping: a name a function binds anywhere in its own body (a parameter, an assignment, a loop, `with` or `except` target, an `import`, a `def` or a `class`) is local to it, so it never reaches an import of the same name in the module or in another function, and a nested function's or comprehension's bindings stay its own. A binding in a branch that never runs still makes the name local, as it does in Python, where reading it then raises `UnboundLocalError`.
+A TypeScript parameter of the handler or of a function around it, the handler's own name, or a name one of them declares at the top of its body otherwise than from a bound name, shadows an import, in the names taken from it too, such as `const run = exec`, and a parameter named like a global, such as `self`, is the parameter. A binding in a nested block, a callback or a `catch` clause does not, so it cannot hide a call; one spelled like a module, such as `for (const fs of items)`, counts as that module. An unimported name spelled like a module names nothing. A name a TypeScript function binds reaches only the handlers inside it, so one handler's names never reach another's. A module-level name, and a TypeScript name a scope binds to a module, keeps every binding it has, so a second binding, such as an unused `require` or a fallback import of the same name, cannot hide the first. A method of a value a module returns is not the module's function: `os.getenv(...).replace(...)` writes nothing, and a server an `http` module creates is not a client.
+TypeScript is read from its syntax tree, so comments and strings name nothing either, and a
+callee chain of more than 16 steps names nothing, and a property, key or `method` is read only from a name or a literal, never from an expression it nests, which keeps every node's cost constant. The classifier cannot show that a body does nothing else:
+it does not follow helpers, dynamic dispatch, a handler bound elsewhere or another file. It
+therefore never records `read` or `read-only`; a body that names only reads, or nothing it
+knows, keeps no declaration and stays `unknown`, which the graph and trifecta rules treat as
+not safe. A body of more than 20,000 syntax nodes, one that reads a name with more than 32
+distinct targets (in Python, in one scope), or a TypeScript handler inside more than 32 functions, is not classified and records a coverage gap. So does a TypeScript handler that reads a name, a key or a module specifier written with an escape sequence, such as `\u0065val` or `'child\x5fprocess'`, which can spell any name, and every handler in a file whose imports or module-level bindings use one; a string whose escapes spell only control characters (`'\n'`, `'\t'`) names nothing and is no gap. A TypeScript file over the `ts-nodes` limit (20,000 nodes by default) is refused as a whole first, as a collection failure that names the limit. A shell or evaluation call, a caller-supplied SQL statement and a payment write are `capability_scope` findings at high, as a configured tool that declares destructive or financial effects is. A deletion alone sets the `destructive` profile without a finding, because a body often deletes what it made itself, such as a temporary file or a session row, while a configured `destructiveHint` states the tool's purpose. A TypeScript receiver named `stripe`, such as `this.stripe`, counts as a Stripe client unless its chain starts at a parameter.
 
 The `mcp` collector names a server it finds in Python, TypeScript or JavaScript
 source by the name its constructor declares as a string literal, the name clients

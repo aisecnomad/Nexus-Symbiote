@@ -192,9 +192,10 @@ def _assigned_to_credential(
         name = name.replace("-", ".").rpartition(".")[2]
         if not name or name[0].isdigit():
             return False
-    # A dotted or hyphenated path names a credential by its last word too
-    # (pub.github.token): a public word earlier in the path does not make it public.
-    if credential_name(name) or credential_name(re.split(r"[.-]", name)[-1]):
+    # A dotted path names a credential by its last word too (pub.github.token): a public
+    # word earlier in the dotted path does not make it public, while hyphenated qualifiers
+    # (public-key, cache-key, --no-password) stay intact for credential_name().
+    if credential_name(name) or ("." in name and credential_name(name.rpartition(".")[2])):
         return True
     if name[-2:].lower() != "id":
         return False
@@ -518,9 +519,20 @@ def _quote_open_after(line: str, open_before: bool) -> bool:
 
 
 def _normalized_window(
-    parts: list[str], adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES
+    parts: list[str],
+    adjacent: re.Pattern[str] | None = _TOUCHING_QUOTES,
+    *,
+    adjacent_from: int = 0,
 ) -> tuple[str, list[int]]:
-    """Keep the start of each continuation line through join removal and normalization."""
+    """Keep the start of each continuation line through join removal and normalization.
+
+    ``adjacent_from`` is a 0-based line index into ``parts``: the backslash and plus
+    joins always run across the whole window first, but the empty-literal and
+    adjacent-quote removals apply only from that line onward. A window straddling the
+    tokenized boundary passes the first untokenized line, so its tail is joined
+    before its empty literals are stripped; the tokenized head is already joined
+    and must not get those removals re-applied.
+    """
     text = "\n".join(parts)
     boundaries: list[int] = []
     start = 0
@@ -529,12 +541,39 @@ def _normalized_window(
         boundaries.append(start)
 
     empties = _EMPTY_LITERALS if adjacent is _ADJACENT_QUOTES else None
-    for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, empties, adjacent):
-        if pattern is None:
-            continue
-        if boundaries:
-            boundaries = _shifted(boundaries, pattern.finditer(text))
-        text = pattern.sub("", text)
+    if adjacent_from == 0:
+        for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN, empties, adjacent):
+            if pattern is None:
+                continue
+            if boundaries:
+                boundaries = _shifted(boundaries, pattern.finditer(text))
+            text = pattern.sub("", text)
+    else:
+        for pattern in (_BACKSLASH_JOIN, _PLUS_JOIN):
+            if boundaries:
+                boundaries = _shifted(boundaries, pattern.finditer(text))
+            text = pattern.sub("", text)
+        # Start of the first tail line; the tail is empty when the split is past
+        # the last line. The empty/adjacent patterns never match across a line
+        # break, so applying them to the tail substring alone cannot miss a
+        # match straddling the head/tail boundary.
+        tail_start = (
+            boundaries[adjacent_from - 1] if adjacent_from <= len(boundaries) else len(text)
+        )
+        if tail_start < len(text):
+            tail = text[tail_start:]
+            tail_boundaries = [b - tail_start for b in boundaries[adjacent_from:]]
+            for pattern in (empties, adjacent):
+                if pattern is None:
+                    continue
+                if tail_boundaries:
+                    tail_boundaries = _shifted(tail_boundaries, pattern.finditer(tail))
+                tail = pattern.sub("", tail)
+            text = text[:tail_start] + tail
+            boundaries = [
+                *boundaries[:adjacent_from],
+                *(b + tail_start for b in tail_boundaries),
+            ]
 
     if text.isascii():
         # ASCII is its own visible form, so the offsets stand.
@@ -569,7 +608,7 @@ def _shifted(boundaries: list[int], matches: Iterator[re.Match[str]]) -> list[in
     return shifted
 
 
-_PYTHON_LITERAL_OPEN = re.compile(r"""(?i:[rbuft]{0,2})(?P<quote>"{3}|'{3}|"|')""")
+_PYTHON_LITERAL_OPEN = re.compile(r"""(?P<prefix>(?i:[rbuft]{0,2}))(?P<quote>"{3}|'{3}|"|')""")
 
 
 # Python 3.12 splits an f-string into start, middle and end tokens, and 3.14 a t-string.
@@ -587,77 +626,244 @@ _STRING_ENDS = frozenset(
 )
 
 
+class _PyPiece:
+    __slots__ = (
+        "body_spans",
+        "close_quote",
+        "end_col",
+        "end_line",
+        "is_raw",
+        "open_quote",
+        "prefix_len",
+        "start_col",
+        "start_line",
+    )
+
+    def __init__(
+        self,
+        start_line: int,
+        start_col: int,
+        prefix_len: int,
+        open_quote: str,
+        end_line: int,
+        end_col: int,
+        close_quote: str,
+        is_raw: bool,
+        body_spans: list[tuple[int, int, int]],
+    ) -> None:
+        self.start_line = start_line
+        self.start_col = start_col
+        self.prefix_len = prefix_len
+        self.open_quote = open_quote
+        self.end_line = end_line
+        self.end_col = end_col
+        self.close_quote = close_quote
+        self.is_raw = is_raw
+        self.body_spans = body_spans
+
+
+def _body_line_spans(
+    lines_zero: list[str],
+    start_line: int,
+    body_start_col: int,
+    end_line: int,
+    body_end_col: int,
+) -> list[tuple[int, int, int]]:
+    if start_line == end_line:
+        return [(start_line - 1, body_start_col, body_end_col)]
+    out = [(start_line - 1, body_start_col, len(lines_zero[start_line - 1]))]
+    for ln in range(start_line, end_line - 1):
+        out.append((ln, 0, len(lines_zero[ln])))
+    out.append((end_line - 1, 0, body_end_col))
+    return out
+
+
+def _escape_quote_edits(
+    lines_zero: list[str],
+    piece: _PyPiece,
+    target_char: str,
+) -> Iterator[tuple[int, int, int, str]]:
+    """Escape unescaped ``target_char`` (and any odd trailing raw ``\\``) inside ``piece``."""
+    need_quote = piece.open_quote[0] != target_char
+    for idx_pos, (line_idx, lo, hi) in enumerate(piece.body_spans):
+        segment = lines_zero[line_idx][lo:hi]
+        slashes = 0
+        for offset, ch in enumerate(segment):
+            if ch == "\\":
+                slashes += 1
+                continue
+            if need_quote and ch == target_char and slashes % 2 == 0:
+                col = lo + offset
+                yield line_idx, col, col + 1, "\\" + target_char
+            slashes = 0
+        if idx_pos == len(piece.body_spans) - 1 and piece.is_raw and slashes % 2 == 1:
+            yield line_idx, hi, hi, "\\"
+
+
 def _python_literal_joins(
     text: str,
-) -> tuple[dict[int, list[tuple[int, int | None]]], frozenset[int], frozenset[int], int]:
+    original: list[str] | None = None,
+) -> tuple[
+    dict[int, list[tuple[int, int | None]]],
+    dict[int, list[tuple[int, int, str]]],
+    frozenset[int],
+    frozenset[int],
+    int,
+]:
     """Where Python joins string literals, from its own tokenizer.
 
-    Returns the columns to cut from each line (0-based), from the closing delimiter of
-    one literal to the opening delimiter of the next one it joins (to the end of the
-    line, ``None``, when the next literal starts on the following line); the lines that
-    such a join continues onto the next; the lines after which one literal continues;
-    and how many lines the tokenizer read without error. Within those lines the tokens,
-    not a count of quotes, say where a string starts, ends and joins: a quote inside a
-    triple-quoted string is text, and an empty literal joins like any other.
+    Returns the columns to cut from each line (0-based), any delimiter/escape edits needed
+    when joined literals mix quote styles (``"..." + '...'`` or ``\"\"\"...\"\"\" "..."``),
+    the lines that a join continues onto the next, the lines after which one literal
+    continues, and how many lines the tokenizer read without error.
     """
     cuts: dict[int, list[tuple[int, int | None]]] = {}
+    edits: dict[int, list[tuple[int, int, str]]] = {}
     joined: set[int] = set()
     continued: set[int] = set()
     if '"' not in text and "'" not in text:
-        return cuts, frozenset(), frozenset(), 0
-    # The literal that ended last, while nothing but line breaks or "+" followed it:
-    # its end line, end column and the length of its closing delimiter.
-    previous: tuple[int, int, int] | None = None
-    opened: list[int] = []
+        return cuts, edits, frozenset(), frozenset(), 0
+    lines_zero = (
+        original
+        if original is not None
+        else [ln.removesuffix("\n") for ln in io.StringIO(text, newline=None)]
+    )
+    chain: list[_PyPiece] = []
+    open_stack: list[tuple[int, int, int, str, bool, list[tuple[int, int, int]]]] = []
     read = 0
+
+    def flush_chain() -> None:
+        if len(chain) >= 2 and len({p.open_quote for p in chain}) > 1:
+            base_char = chain[0].open_quote[0]
+            use_triple = any(len(p.open_quote) == 3 for p in chain)
+            target_q = base_char * (3 if use_triple else 1)
+            first_p = chain[0]
+            if first_p.open_quote != target_q:
+                q_lo = first_p.start_col + first_p.prefix_len
+                edits.setdefault(first_p.start_line - 1, []).append(
+                    (q_lo, q_lo + len(first_p.open_quote), target_q)
+                )
+            last_p = chain[-1]
+            if last_p.close_quote != target_q:
+                q_hi = last_p.end_col
+                edits.setdefault(last_p.end_line - 1, []).append(
+                    (q_hi - len(last_p.close_quote), q_hi, target_q)
+                )
+            for piece in chain:
+                for ln_idx, e_lo, e_hi, repl in _escape_quote_edits(lines_zero, piece, base_char):
+                    edits.setdefault(ln_idx, []).append((e_lo, e_hi, repl))
+        chain.clear()
+
     try:
         masked = text.translate(_TOKENIZE_MASK)
         for token in tokenize.generate_tokens(io.StringIO(masked, newline=None).readline):
             if token.type == tokenize.ENDMARKER:
-                # Every line: more than any count of them.
-                read = len(text) + 1
+                read = len(lines_zero) + 1
                 break
             read = token.start[0] - 1
             if token.type == tokenize.ERRORTOKEN:
-                # Python 3.11 reports an unterminated string here and reads on; past it the
-                # tokens no longer say where strings are, as 3.12 and later raise instead.
                 break
-            if token.type in (tokenize.NL, tokenize.COMMENT) or (
-                token.type == tokenize.OP and token.string == "+"
-            ):
-                continue
-            opening = closing = 0
-            if token.type == tokenize.STRING:
-                if token.start[0] < token.end[0]:
-                    continued.update(range(token.start[0], token.end[0]))
-                delimiter = _PYTHON_LITERAL_OPEN.match(token.string)
-                if delimiter is not None:
-                    opening, closing = delimiter.end(), len(delimiter["quote"])
-            elif token.type in _STRING_STARTS:
-                opened.append(token.start[0])
-                opening = len(token.string)
-            elif token.type in _STRING_ENDS:
-                if opened:
-                    continued.update(range(opened.pop(), token.end[0]))
-                closing = len(token.string)
-            if opening and previous is not None:
-                line, column, length = previous
-                left, right = column - length, token.start[1] + opening
-                if token.start[0] == line:
-                    cuts.setdefault(line - 1, []).append((left, right))
+            if open_stack:
+                if token.type in _STRING_STARTS:
+                    m_open = _PYTHON_LITERAL_OPEN.match(token.string)
+                    q_s = m_open["quote"] if m_open else token.string[-1]
+                    p_len = len(m_open["prefix"]) if m_open else len(token.string) - len(q_s)
+                    is_r = bool(m_open and "r" in m_open["prefix"].lower())
+                    open_stack.append((token.start[0], token.start[1], p_len, q_s, is_r, []))
+                    continue
+                if token.type in _STRING_ENDS:
+                    s_ln, s_col, p_len, q_s, is_r, _middles = open_stack.pop()
+                    if s_ln < token.end[0]:
+                        continued.update(range(s_ln, token.end[0]))
+                    if not open_stack:
+                        # The whole literal body, including any {...} expressions and
+                        # nested f-strings: only the middle spans were recorded before,
+                        # so quotes inside an expression were left unescaped when a
+                        # mixed-quote chain was rewritten to one delimiter.
+                        body_spans = _body_line_spans(
+                            lines_zero,
+                            s_ln,
+                            s_col + p_len + len(q_s),
+                            token.start[0],
+                            token.start[1],
+                        )
+                        piece = _PyPiece(
+                            s_ln,
+                            s_col,
+                            p_len,
+                            q_s,
+                            token.end[0],
+                            token.end[1],
+                            token.string,
+                            is_r,
+                            body_spans,
+                        )
+                    else:
+                        continue
                 else:
-                    # Blank and comment lines between the two literals are dropped whole.
-                    cuts.setdefault(line - 1, []).append((left, None))
-                    for between in range(line, token.start[0] - 1):
+                    continue
+            else:
+                if token.type in (tokenize.NL, tokenize.COMMENT) or (
+                    token.type == tokenize.OP and token.string == "+"
+                ):
+                    continue
+                if token.type == tokenize.STRING:
+                    if token.start[0] < token.end[0]:
+                        continued.update(range(token.start[0], token.end[0]))
+                    delimiter = _PYTHON_LITERAL_OPEN.match(token.string)
+                    if delimiter is None:
+                        flush_chain()
+                        continue
+                    q_s = delimiter["quote"]
+                    p_len = len(delimiter["prefix"])
+                    is_r = "r" in delimiter["prefix"].lower()
+                    b_spans = _body_line_spans(
+                        lines_zero,
+                        token.start[0],
+                        token.start[1] + delimiter.end(),
+                        token.end[0],
+                        token.end[1] - len(q_s),
+                    )
+                    piece = _PyPiece(
+                        token.start[0],
+                        token.start[1],
+                        p_len,
+                        q_s,
+                        token.end[0],
+                        token.end[1],
+                        q_s,
+                        is_r,
+                        b_spans,
+                    )
+                elif token.type in _STRING_STARTS:
+                    m_open = _PYTHON_LITERAL_OPEN.match(token.string)
+                    q_s = m_open["quote"] if m_open else token.string[-1]
+                    p_len = len(m_open["prefix"]) if m_open else len(token.string) - len(q_s)
+                    is_r = bool(m_open and "r" in m_open["prefix"].lower())
+                    open_stack.append((token.start[0], token.start[1], p_len, q_s, is_r, []))
+                    continue
+                else:
+                    flush_chain()
+                    continue
+
+            if chain:
+                prev = chain[-1]
+                left = prev.end_col - len(prev.close_quote)
+                right = piece.start_col + piece.prefix_len + len(piece.open_quote)
+                if piece.start_line == prev.end_line:
+                    cuts.setdefault(prev.end_line - 1, []).append((left, right))
+                else:
+                    cuts.setdefault(prev.end_line - 1, []).append((left, None))
+                    for between in range(prev.end_line, piece.start_line - 1):
                         cuts.setdefault(between, []).append((0, None))
                         joined.add(between)
-                    cuts.setdefault(token.start[0] - 1, []).append((0, right))
-                    joined.add(line - 1)
-            previous = (token.end[0], token.end[1], closing) if closing else None
+                    cuts.setdefault(piece.start_line - 1, []).append((0, right))
+                    joined.add(prev.end_line - 1)
+            chain.append(piece)
+        flush_chain()
     except (tokenize.TokenError, SyntaxError):
-        # Keep what was proven before a later incomplete statement.
-        pass
-    return cuts, frozenset(joined), frozenset(continued), read
+        flush_chain()
+    return cuts, edits, frozenset(joined), frozenset(continued), read
 
 
 # A JS line starts in code (""), in a template literal's text ("`"), in a block comment
@@ -805,6 +1011,31 @@ def _cut_line(line: str, spans: list[tuple[int, int | None]]) -> str:
     return "".join(kept)
 
 
+def _rewrite_line(
+    line: str,
+    spans: list[tuple[int, int | None]],
+    line_edits: list[tuple[int, int, str]],
+) -> str:
+    if not line_edits:
+        return _cut_line(line, spans)
+    ops: list[tuple[int, int | None, str]] = [
+        *((left, right, "") for left, right in spans),
+        *line_edits,
+    ]
+    ops.sort(key=lambda item: (item[0], item[1] if item[1] is not None else len(line) + 1))
+    kept: list[str] = []
+    position = 0
+    for left, right, repl in ops:
+        if left < position:
+            continue
+        kept.append(line[position:left])
+        if repl:
+            kept.append(repl)
+        position = len(line) if right is None else max(position, right)
+    kept.append(line[position:])
+    return "".join(kept)
+
+
 def _literal_windows(
     text: str,
     *,
@@ -821,14 +1052,16 @@ def _literal_windows(
     concatenation is broken before its operator.
     """
     original = [line.removesuffix("\n") for line in io.StringIO(text, newline=None)]
-    cuts, joined, continued, tokenized = (
-        _python_literal_joins(text) if python_source else ({}, frozenset(), frozenset(), 0)
+    cuts, edits, joined, continued, tokenized = (
+        _python_literal_joins(text, original)
+        if python_source
+        else ({}, {}, frozenset(), frozenset(), 0)
     )
-    lines = original.copy() if cuts else original
-    # Cut each line right to left, so every column still refers to the source; a line a
-    # join continues ends in a backslash, which the window then joins like any other.
-    for at, spans in cuts.items():
-        line = _cut_line(lines[at], spans)
+    lines = original.copy() if (cuts or edits) else original
+    # Cut each line in one pass so every column refers to the source; a line a join
+    # continues ends in a backslash, which the window then joins like any other.
+    for at in sorted(set(cuts) | set(edits)):
+        line = _rewrite_line(lines[at], cuts.get(at, []), edits.get(at, []))
         lines[at] = line + "\\" if at in joined else line
     # A "+" at the start of a line that starts inside a template literal is text, such as
     # a diff hunk, not a concatenation broken before its operator. Commented-out code
@@ -856,9 +1089,18 @@ def _literal_windows(
         ):
             index += 1
             quote_open = quote_open_after(index, quote_open)
-        # Where the tokenizer read the file it already joined Python's literals.
-        window_joins = None if first < tokenized else adjacent
-        normalized, boundaries = _normalized_window(lines[first : index + 1], window_joins)
+        # Where the tokenizer read the file it already joined Python's literals; a window
+        # straddling ``tokenized`` still joins adjacent quotes on its untokenized tail.
+        window_parts = lines[first : index + 1]
+        if first < tokenized <= index and adjacent is not None:
+            split_at = tokenized - first
+            window_joins: re.Pattern[str] | None = adjacent
+            normalized, boundaries = _normalized_window(
+                window_parts, window_joins, adjacent_from=split_at
+            )
+        else:
+            window_joins = None if index < tokenized else adjacent
+            normalized, boundaries = _normalized_window(window_parts, window_joins)
         yield first + 1, normalized, boundaries, None if states is None else states[first]
         index += 1
 

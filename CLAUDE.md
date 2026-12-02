@@ -20,11 +20,12 @@ src/nexus_symbiote/
   settings_precedence.py               — IDE settings layer precedence and effective-policy resolution
   limits.py                            — Operator-controlled collection bounds (`--limit`, `NEXUS_SYMBIOTE_LIMITS`)
   graph.py, lineage.py, trifecta.py    — Repository association graph, blast radius, lineage, and toxic capability flows
+  security_graph.py, security_graph_cli.py — Advisory, inventory and trace correlation for `security-graph`
   instruction_diff.py                  — Instruction-surface normalization and diffing
   risk_classes.py, graph_view.py, graph_cli.py — Risk classes, exposure paths; the `graph` HTML/JSON view
   digest_cli.py                        — `digest`: file, canonical and content digests of an inventory
   attestation.py, attestation_cli.py   — DSSE/in-toto inventory attestations; `attest`, `verify-attestation`
-  otlp.py, trace_evidence.py, trace_cli.py — Bounded OTLP/JSON trace reading, reported evidence; `trace-diff`
+  otlp.py, trace_evidence.py, runtime_bom_drift.py, trace_cli.py — Bounded OTLP/JSON & cluster CycloneDX reconciliation, reported evidence; `trace-diff`, `k8s-drift`
   crosswalk.py, crosswalk_cli.py       — Framework crosswalk that SARIF tags come from; `crosswalk`
   minimum_elements.py, minimum_elements_cli.py — G7 AI SBOM minimum-element coverage; `minimum-elements`
   inventory_export.py, inventory_export_cli.py — ShadowScan simple-list export; `export-inventory`
@@ -39,6 +40,7 @@ src/nexus_symbiote/
   text_poisoning.py                    — Deterministic O(N) text-poisoning and injection rules
   literal_credentials.py               — Vendor token shapes in collected sources, recorded by location with an optional keyed HMAC
   credential_allowlist.py              — Explicit fingerprint or path-glob allowlist for vendor-shaped credential findings
+  source_unicode.py                    — Mixed-script and hidden characters in collected code and Dockerfiles
   cli.py, live_cli.py, runtime_cli.py, supply_chain_cli.py — Click CLI entrypoints
 ```
 

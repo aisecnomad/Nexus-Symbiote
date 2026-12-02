@@ -28,6 +28,7 @@ isolated in a separate process.
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import re
 import sys
@@ -47,6 +48,12 @@ from nexus_symbiote.core.hashing import hash_bytes
 from nexus_symbiote.core.models import ClaimEvidence, MCPServerComponent, ToolComponent
 from nexus_symbiote.limits import Bound
 from nexus_symbiote.scanners.base import KnownValues, ScanResult, declared_server_name
+from nexus_symbiote.scanners.tool_capabilities import (
+    EVIDENCE,
+    UNCLASSIFIED,
+    classify_typescript,
+    typescript_imports,
+)
 
 _SDK = "@modelcontextprotocol/"
 _MODULES = {"@modelcontextprotocol/server", "@modelcontextprotocol/sdk/server/mcp.js"}
@@ -1294,14 +1301,64 @@ def _parse(source: bytes, jsx: bool, seconds: float) -> Tree:
     raise _RefusedError("TypeScript parsing exceeded its time limit")
 
 
+def _source_tree(source: bytes, suffix: str) -> Tree:
+    scale = max(1.0, limits.current().syntax_bytes / limits.DEFAULTS.syntax_bytes)
+    return _parse(source, _JSX.get(suffix, False), MAX_PARSE_SECONDS * scale)
+
+
+def typescript_identifiers(source: bytes, suffix: str) -> Iterator[tuple[int, str]]:
+    """Yield physical line numbers and identifier spellings from a bounded UTF-8 tree."""
+    root = _source_tree(source, suffix).root_node
+    if root.has_error:
+        raise _RefusedError("invalid syntax")
+    for node in _nodes(root, limits.bound("ts-nodes")):
+        if node.child_count == 0 and (
+            node.type in {"identifier", "shorthand_property_identifier_pattern"}
+            or node.type.endswith("_identifier")
+        ):
+            yield node.start_point.row + 1, _name(node)
+
+
+# UTF-8 of U+2028 and U+2029, which ECMAScript reads as line terminators.
+_LINE_SEPARATOR_BYTES = re.compile(rb"\xe2\x80[\xa8\xa9]")
+# Leaves whose text a line separator stays part of: a string, template or JSX text.
+_LITERAL_LEAVES = frozenset({"string_fragment", "escape_sequence", "jsx_text"})
+
+
+def typescript_literal_separators(source: bytes, suffix: str) -> frozenset[int]:
+    """Byte offsets of the line and paragraph separators in ``source`` that stay text.
+
+    ECMAScript keeps U+2028 and U+2029 inside a string or template literal, JSX text and a
+    block comment. Anywhere else, in a ``//`` comment above all, one ends the line an editor
+    shows as one, so what follows it runs as code. The classification is bounded by the
+    parse; a file the grammar cannot parse is refused like its identifiers.
+    """
+    offsets = [match.start() for match in _LINE_SEPARATOR_BYTES.finditer(source)]
+    if not offsets:
+        return frozenset()
+    root = _source_tree(source, suffix).root_node
+    if root.has_error:
+        raise _RefusedError("invalid syntax")
+    inside: set[int] = set()
+    for node in _nodes(root, limits.bound("ts-nodes")):
+        if node.named_child_count:
+            continue
+        if node.type in _LITERAL_LEAVES or (
+            node.type == "comment" and (node.text or b"").startswith(b"/*")
+        ):
+            first = bisect.bisect_left(offsets, node.start_byte)
+            last = bisect.bisect_left(offsets, node.end_byte)
+            inside.update(offsets[first:last])
+    return frozenset(inside)
+
+
 def _collect_source(
     content: bytes, path: Path, result: ScanResult, known: KnownValues | None
 ) -> None:
     text = source_text(content)
     # The parser reads UTF-8; the file digest stays that of the bytes as stored.
     source = content if content[:2] not in UTF16_BYTE_ORDER_MARKS else text.encode("utf-8")
-    scale = max(1.0, limits.current().syntax_bytes / limits.DEFAULTS.syntax_bytes)
-    tree = _parse(source, _JSX.get(path.suffix, False), MAX_PARSE_SECONDS * scale)
+    tree = _source_tree(source, path.suffix)
     root = tree.root_node
     location = path.as_posix()
     javascript = path.suffix in _JAVASCRIPT
@@ -1386,6 +1443,7 @@ def _collect_source(
         resolver.bind(scope, receiver, (server, node.end_byte))
         servers[node.id] = (server, node.end_byte)
     components: list[MCPServerComponent | ToolComponent] = [s for s, _ in servers.values()]
+    handlers: list[tuple[ToolComponent, Node, int]] = []
     scalar_literals = frozenset(
         {"number", "string", "template_string", "true", "false", "null", "undefined", "regex"}
     )
@@ -1551,7 +1609,46 @@ def _collect_source(
         server.tool_refs.append(ref)
         server.tool_count += 1
         components.append(tool)
+        handler = _operand(values[-1]) if len(values) > 1 else None
+        if handler is not None and handler.type in _HANDLER_TYPES:
+            # The inline handler is the body the registration binds; a handler bound
+            # elsewhere is not followed and the tool stays unknown.
+            handlers.append((tool, handler, node.start_point.row + 1))
+    _classify_handlers(index, handlers, location, result)
     result.components.extend(components)
+
+
+def _classify_handlers(
+    index: _Index,
+    handlers: list[tuple[ToolComponent, Node, int]],
+    location: str,
+    result: ScanResult,
+) -> None:
+    """Classify each inline handler by its own syntax tree.
+
+    A handler nested in another belongs to its own tool, so the enclosing tool's walk skips
+    that handler's subtree, and only that subtree: the rest of the nested registration
+    call, such as an argument it computes, runs in the enclosing body. Every node is then
+    read for one tool, so nested registrations are classified in linear time.
+    """
+    if not handlers:
+        return
+    imports = typescript_imports(index.nodes)
+    nested = frozenset(handler.id for _, handler, _ in handlers)
+    for tool, handler, line in handlers:
+        classified = classify_typescript(handler, imports, tool.name, nested)
+        if classified.unclassified:
+            result.surfaces_excluded.append(f"{location}:{line} ({tool.name}: {UNCLASSIFIED})")
+            continue
+        tool.capabilities = classified.declaration
+        tool.risks = [*tool.risks, *classified.risks]
+        if tool.capabilities is not None:
+            tool.properties["capability_evidence"] = EVIDENCE
+
+
+_HANDLER_TYPES = frozenset(
+    {"arrow_function", "function_expression", "function", "generator_function"}
+)
 
 
 def _registration_literal_text(arguments: Node | None) -> str:

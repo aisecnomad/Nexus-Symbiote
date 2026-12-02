@@ -73,6 +73,7 @@ Every gate prints each of its failure reasons. How many findings the console lis
 | `a2a` | Supported | Static A2A agent cards, client configurations and SDK references |
 | `ide_agents` | Supported | Coding-agent permissions, settings, hooks and credential helpers read as data |
 | `shadowscan` | Supported | Imports producer-verified Nexus-ShadowScan discovery reports as `declared` claims |
+| `source` | Supported | Static reading of Python application source for the model identifiers it gives an SDK; never imports or runs it |
 
 ### CLI commands
 
@@ -97,6 +98,7 @@ Every gate prints each of its failure reasons. How many findings the console lis
 | `attest` | Supported | offline | Signs exact file or inventory bytes in an Ed25519 DSSE/in-toto envelope |
 | `verify-attestation` | Supported | offline | Verifies DSSE/in-toto attestations against out-of-project trusted keys |
 | `blast-radius` | Experimental | offline | Declared repository association traversal (`effective_authority: unknown`) |
+| `security-graph` | Experimental | offline | Correlates advisories, component risks and trace evidence with inventory relationships |
 | `graph` | Experimental | offline | Self-contained HTML/JSON risk-class and exposure-path graph view |
 | `trace-diff` | Experimental | offline | OpenTelemetry GenAI/MCP trace-versus-inventory comparison (`reported` evidence) |
 | `runtime keygen` | Supported | offline | Generates Ed25519 key pair for runtime authorization contracts |
@@ -112,6 +114,7 @@ Every gate prints each of its failure reasons. How many findings the console lis
 | `import-sbom` | Experimental | offline | Foreign CycloneDX or SPDX SBOM imported as declared evidence |
 | `evidence-profile` | Experimental | offline | Evidence attributes per component, without a scalar trust score |
 | `export-policy` | Experimental | offline | Default-deny Cedar, Rego v1 or JSON runtime allowlist from an inventory |
+| `k8s-drift` | Experimental | offline | Offline CycloneDX cluster/runtime ML-BOM vs static AgentBOM drift check |
 | `discover-mcp` | Experimental | **live** | Opt-in HTTPS MCP tool listing without calling tools |
 | `advisories` | Experimental | **live** | Opt-in OSV lookup for exact PyPI and npm package versions |
 | `verify-live` | Experimental | **live** | Opt-in namespace-isolated stdio MCP verification against operator launch policy |

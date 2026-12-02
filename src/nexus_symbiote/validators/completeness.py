@@ -16,6 +16,7 @@ from nexus_symbiote.core.aibom import AIBOM, DependencyEdge
 from nexus_symbiote.core.collection import (
     IMPORTED_MODE,
     is_imported,
+    is_source_reference,
     merge_collected,
 )
 from nexus_symbiote.core.coverage import assess_coverage
@@ -161,6 +162,8 @@ class CompletenessReport:
     local_subjects: int | None = None
     supplier_claims: list[SupplierClaim] = field(default_factory=list)
     bound_imports: frozenset[str] = frozenset()
+    bound_references: frozenset[str] = frozenset()
+    """Model references the local collection read again from the project's source."""
     supplier_observed: frozenset[str] = frozenset()
     """Matched components whose observed composition only supplier additions establish."""
     issues_omitted: int = 0
@@ -374,6 +377,7 @@ class CompletenessValidator:
         from nexus_symbiote.scanners import ALL_SCANNERS, ModelScanner
         from nexus_symbiote.scanners.base import Scanner
         from nexus_symbiote.scanners.registry import AllPackagesRegistryScanner, RegistryScanner
+        from nexus_symbiote.source_unicode import apply_source_unicode_findings
         from nexus_symbiote.text_poisoning import apply_text_poisoning_rules
 
         report = self._validate_claims(bom)
@@ -418,14 +422,20 @@ class CompletenessValidator:
                     incomplete(scanner.name, reason)
                 if not problems:
                     report.bound_imports = frozenset(c.bom_ref for c in local.components)
+            references = {c.bom_ref for c in local.components if is_source_reference(c)}
             failed = bool(local.scan_failures)
             accepted: set[str] = set()
             for component in local.components:
                 if merge_collected(collected, component, scanner.name, None) == "conflict":
                     incomplete(scanner.name, f"Conflicting local reference: {component.bom_ref}")
+                    # A reference that another collector's component contradicts vouches
+                    # for neither of them.
+                    references.discard(component.bom_ref)
                     failed = True
                     continue
                 accepted.add(component.bom_ref)
+            if scanner.name == "source":
+                report.bound_references = frozenset(references)
             # scan imports a collector's own edges between the components it accepted;
             # the local assembly must hold the same edges or every one reads as unevidenced.
             for edge in local.dependencies:
@@ -478,6 +488,18 @@ class CompletenessValidator:
             or bool(literal_failures)
             or bool(literal_exclusions)
         )
+        unicode_failures: list[str] = []
+        unicode_exclusions: list[str] = []
+        apply_source_unicode_findings(
+            expected,
+            root,
+            exclude_paths=exclude_paths,
+            failures=unicode_failures,
+            exclusions=unicode_exclusions,
+        )
+        excluded.extend(unicode_exclusions)
+        for reason in (*unicode_failures, *unicode_exclusions):
+            incomplete("source_unicode", f"Local collection incomplete: {reason}")
         advisory_unobserved = None
         if advisory_db is not None:
             from nexus_symbiote.scan_advisories import attach_offline_advisories
@@ -1296,6 +1318,9 @@ def carries_discovery_evidence(bom: AIBOM) -> bool:
 def _observed_composition(component: AnyComponent) -> bool:
     """A named collector measured this component, or observed it in the repository."""
     observed = {AssuranceLevel.OBSERVED, AssuranceLevel.VERIFIED}
+    # The repository holds the line of source that names such a model, not the model.
+    if isinstance(component, ModelComponent) and "source_reference" in component.claims:
+        return False
     return component.assurance_level in observed or any(
         claim.assurance in observed and claim.collector for claim in component.claims.values()
     )

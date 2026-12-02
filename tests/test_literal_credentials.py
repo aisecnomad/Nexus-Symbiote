@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -1777,7 +1778,7 @@ def test_a_split_token_assigned_or_split_inside_its_prefix_is_still_found(
 def test_a_line_of_many_joined_literals_is_cut_in_one_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import nexus_symbiote.literal_credentials as literals
+    from nexus_symbiote import literal_credentials as literals
 
     calls: list[int] = []
     original = literals._cut_line
@@ -1899,3 +1900,221 @@ def test_credential_ids_digit_led_names_schemes_and_hash_rockets(
 def test_digits_after_an_aws_prefix_are_a_table_row_not_a_key(tmp_path: Path, line: str) -> None:
     # A key id is base32 (A-Z, 2-7): a body of only digits is a row of numbers.
     assert _finding_lines(tmp_path, "notes.md", [line]) == []
+
+
+def test_mixed_quote_python_joins_straddling_windows_hyphenated_qualifiers_and_n4_mutants(
+    tmp_path: Path,
+) -> None:
+    from nexus_symbiote.core.aibom import AIBOM
+    from nexus_symbiote.core.models import MCPServerComponent
+    from nexus_symbiote.literal_credentials import (
+        _MAX_PIECES,
+        _locations,
+        apply_literal_credential_findings,
+    )
+
+    ghp_split = f"{_GHP[:8]} {_GHP[8:]}"
+
+    # 1. Mixed-quote Python joins preserve quote parity & closing-delimiter checks (7263365136 #1).
+    assert list(_locations(f'a = "don\'t " + \'worry\'; msg = "{ghp_split}"\n', ".py")) == [
+        (1, _GHP)
+    ]
+    assert list(_locations(f'items = ["don\'t " \'worry\', "{ghp_split}"]\n', ".py")) == [(1, _GHP)]
+    assert list(_locations("AWS_ACCESS_KEY_ID = \"AKIA 2345 6789 \" '2345 ABCD'\n", ".py")) == [
+        (1, "AKIA234567892345ABCD")
+    ]
+    assert list(_locations(f'a = """foo""" "bar"  # note {ghp_split}\n', ".py")) == []
+    assert list(_locations(f'a = "foo" """bar"""  # note {ghp_split}\n', ".py")) == []
+    assert list(_locations(f'a = "hello " + \'say "hi" \'; msg = "{ghp_split}"\n', ".py")) == [
+        (1, _GHP)
+    ]
+
+    # 2. Windows straddling `tokenized` still apply _EMPTY_LITERALS + _ADJACENT_QUOTES on tail (#2).
+    assert list(_locations(f'x = "a" \\\n    $ \\\n    "{_GHP[:6]}" "{_GHP[6:]}"\n', ".py")) == [
+        (3, _GHP)
+    ]
+    assert list(
+        _locations(f'x = "a" \\\n    "unterminated\ny = "{_GHP[:6]}" "{_GHP[6:]}"\n', ".py")
+    ) == [(3, _GHP)]
+    # Kills dropping _EMPTY_LITERALS past the tokenizer read limit (N4).
+    assert list(_locations(f'$ \ny = "{_GHP[:6]}" """""" "{_GHP[6:]}"\n', ".py")) == [(2, _GHP)]
+
+    # 3. Hyphenated non-credential qualifiers stay silent while dotted paths match (#3).
+    for non_cred in (
+        f"public-key: {ghp_split}",
+        f"cache-key: {ghp_split}",
+        f"--no-password={ghp_split}",
+        f"first-pass: {ghp_split}",
+    ):
+        assert _finding_lines(tmp_path / "hq", "SKILL.md", [non_cred]) == [], non_cred
+    assert _finding_lines(tmp_path / "dot", "SKILL.md", [f"pub.github.token: {ghp_split}"]) == [1]
+
+    # 4. N4 mutant pins: same-line `15"` in prose, _MAX_PIECES + 1 split, and neutralize(rel_path).
+    assert (
+        _finding_lines(tmp_path / "inch", "SKILL.md", [f'Use a 15" display. Deploy {ghp_split}'])
+        == []
+    )
+    # 32 non-alphabetic pieces recovers; 33 pieces (_MAX_PIECES + 1) stops short.
+    digits32 = [str((i * 7 + 3) % 10) for i in range(32)]
+    ghp_num = "ghp_A1b2C" + "".join(digits32[:31])
+    pieces_32 = [ghp_num[:9], *digits32[:31]]
+    assert len(pieces_32) == _MAX_PIECES
+    assert list(_locations(f'TOKEN = "{" ".join(pieces_32)}"\n', ".py")) == [(1, ghp_num)]
+    ghp_num33 = "ghp_A1b2" + "".join(digits32)
+    pieces_33 = [ghp_num33[:8], *digits32]
+    assert len(pieces_33) == _MAX_PIECES + 1
+    assert list(_locations(f'TOKEN = "{" ".join(pieces_33)}"\n', ".py")) == []
+
+    # Control character in rel_path is neutralized in both findings and failure messages.
+    ctrl_name = "bad\x1bname.py"
+    ctrl_dir = tmp_path / "ctrl_proj"
+    ctrl_dir.mkdir()
+    (ctrl_dir / ctrl_name).write_bytes(b"\xff\xfe")
+    srv_bad = MCPServerComponent(bom_ref="mcp:ctrl", name="ctrl", source_path=ctrl_name)
+    fails: list[str] = []
+    apply_literal_credential_findings(AIBOM(components=[srv_bad]), ctrl_dir, failures=fails)
+    assert len(fails) == 1 and "\x1b" not in fails[0]
+
+    (ctrl_dir / ctrl_name).write_text(f'TOKEN = "{_GHP}"\n', encoding="utf-8")
+    srv_hit = MCPServerComponent(bom_ref="mcp:ctrl2", name="ctrl2", source_path=ctrl_name)
+    assert apply_literal_credential_findings(AIBOM(components=[srv_hit]), ctrl_dir) == 1
+    assert "\x1b" not in srv_hit.risks[0].detail
+
+
+# Regression tests for the three Mediums of review 7269628776 (PR #473, head
+# e1e954df): M1 f-string/t-string {...} expression quotes in mixed-quote joins,
+# M2 flush_chain double-escaping an already-escaped trailing quote, M3 straddling
+# windows dropping backslash/plus joins on the untokenized tail. Each case is a
+# transcription of the independent probe leaf473_probe_m1m2m3.py; the six cases
+# that failed on the unpatched head (M1-1..M1-4, M2-5, M3-5 on Python 3.12.3)
+# fail before the fix and pass after it.
+_PROBE_GHP = "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+_PROBE_SPLIT = _PROBE_GHP[:8] + " " + _PROBE_GHP[8:]
+_PROBE_TAIL = _PROBE_GHP[6:]  # second M3 piece starts at "b2C3..." ("ghp_A1" is 6 chars)
+
+
+def test_f_string_expression_quotes_do_not_hide_a_later_token(tmp_path: Path) -> None:
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ['a = "world" + f\'hello {d["k"]} \'; msg = "' + _PROBE_SPLIT + '"'],
+    ) == [1]
+
+
+def test_f_string_expression_quote_keeps_a_trailing_comment_silent(tmp_path: Path) -> None:
+    assert (
+        _finding_lines(
+            tmp_path,
+            "m1.py",
+            ['a = "world" + f\'hello {d["k"]} \'  # note ' + _PROBE_SPLIT],
+        )
+        == []
+    )
+
+
+def test_nested_f_string_call_quotes_do_not_hide_a_later_token(tmp_path: Path) -> None:
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ['a = "world" + f\'{f("a")} \'; msg = "' + _PROBE_SPLIT + '"'],
+    ) == [1]
+
+
+def test_f_string_double_quote_outer_with_single_quote_expression(tmp_path: Path) -> None:
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ["a = 'world' + f\"hello {d['k']} \"; msg = '" + _PROBE_SPLIT + "'"],
+    ) == [1]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="t-strings are 3.14+")
+def test_t_string_expression_quotes_do_not_hide_a_later_token(tmp_path: Path) -> None:
+    # Built as a string, not a literal t-string, so the file still parses below 3.14.
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ['a = "world" + t\'hello {d["k"]} \'; msg = "' + _PROBE_SPLIT + '"'],
+    ) == [1]
+
+
+def test_raw_piece_in_a_mixed_quote_f_string_join(tmp_path: Path) -> None:
+    # A raw first piece must not newly escape its trailing backslash, and the
+    # f-string expression quotes must be escaped when the chain is rewritten.
+    assert _finding_lines(
+        tmp_path,
+        "m1.py",
+        ['a = r"wor\\ld" + f\'hello {d["k"]} \'; msg = "' + _PROBE_SPLIT + '"'],
+    ) == [1]
+
+
+@pytest.mark.parametrize(
+    ("lines", "want"),
+    [
+        (['a = "foo\\"" + """" ' + _PROBE_SPLIT + '"""'], [1]),
+        (['a = "foo\\"" + """"bar """  # note ' + _PROBE_SPLIT], []),
+        (['a = "foo\\"" + """"bar """; msg = """' + _PROBE_SPLIT + '"""'], [1]),
+        (['a = """foo""" + \'bar\\"\' + """" ' + _PROBE_SPLIT + '"""'], [1]),
+        (["a = 'foo\\'' + ''''' " + _PROBE_SPLIT + "'''"], [1]),
+    ],
+)
+def test_escaped_trailing_quote_is_not_double_escaped(
+    tmp_path: Path, lines: list[str], want: list[int]
+) -> None:
+    assert _finding_lines(tmp_path, "m2.py", lines) == want
+
+
+@pytest.mark.parametrize(
+    ("lines", "want"),
+    [
+        (
+            [
+                'x = "a" \\',
+                "    $ \\",
+                '    "ghp_A1" \\',
+                '    "' + _PROBE_TAIL + '"',
+            ],
+            [3],
+        ),
+        (
+            [
+                'x = "a" \\',
+                '    "unterminated',
+                'y = "ghp_A1" \\',
+                '    "' + _PROBE_TAIL + '"',
+            ],
+            [3],
+        ),
+        (
+            [
+                'x = "a" \\',
+                "    $ \\",
+                '    "ghp_A1" + "" + "' + _PROBE_TAIL + '"',
+            ],
+            [3],
+        ),
+        (
+            [
+                'x = "a" \\',
+                "    $ \\",
+                '    "ghp_A1" """""" \\',
+                '    "' + _PROBE_TAIL + '"',
+            ],
+            [3],
+        ),
+        (
+            [
+                'x = "a" \\',
+                '    + "b" \\',
+                '    "unterminated',
+                'y = "ghp_A1" \\',
+                '    "' + _PROBE_TAIL + '"',
+            ],
+            [4],
+        ),
+    ],
+)
+def test_straddling_window_tail_joins_before_empty_literals(
+    tmp_path: Path, lines: list[str], want: list[int]
+) -> None:
+    assert _finding_lines(tmp_path, "m3.py", lines) == want
