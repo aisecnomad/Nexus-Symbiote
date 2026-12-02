@@ -259,6 +259,20 @@ _PLAIN_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s@?#]+")
 _NETLOC = re.compile(r"[^/?#]*")
 
 
+_MAX_URL_SCHEME_LENGTH = 32
+
+
+def url_scheme_or_host_secret(scheme: str, raw_host: str) -> bool:
+    """Whether a URL scheme or authority host carries a secret token or oversized scheme."""
+    return (
+        len(scheme) > _MAX_URL_SCHEME_LENGTH
+        or bool(TOKEN_SHAPE.search(scheme))
+        or holds_token_shape(scheme)
+        or bool(TOKEN_SHAPE.search(raw_host))
+        or holds_token_shape(raw_host, require_sk_boundary=True)
+    )
+
+
 def redact_url(value: str) -> str:
     """Keep URL origin only; paths, userinfo, queries and fragments may hold secrets.
 
@@ -273,7 +287,7 @@ def redact_url(value: str) -> str:
             not parts.scheme
             or not parts.hostname
             or "\\" in parts.netloc
-            or TOKEN_SHAPE.search(raw_host)
+            or url_scheme_or_host_secret(parts.scheme, raw_host)
         ):
             return "[redacted-url]"
         host = parts.hostname

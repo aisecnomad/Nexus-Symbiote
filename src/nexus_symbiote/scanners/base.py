@@ -62,7 +62,7 @@ def hash_regular_file(path: Path, *, max_bytes: int = MAX_MODEL_BYTES) -> str:
 
 def sanitized_origin(value: str) -> str:
     """Omit paths as well as userinfo, queries and fragments from URL output."""
-    from nexus_symbiote.utils.secrets import TOKEN_SHAPE
+    from nexus_symbiote.utils.secrets import url_scheme_or_host_secret
 
     try:
         parsed = urlsplit(value)
@@ -71,7 +71,7 @@ def sanitized_origin(value: str) -> str:
             not parsed.scheme
             or not parsed.hostname
             or "\\" in parsed.netloc
-            or TOKEN_SHAPE.search(raw_host)
+            or url_scheme_or_host_secret(parsed.scheme, raw_host)
         ):
             return "[redacted]"
         host = parsed.hostname
