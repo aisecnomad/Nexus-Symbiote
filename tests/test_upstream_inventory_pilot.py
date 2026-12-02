@@ -111,6 +111,24 @@ def test_scan_snapshot_works_under_explicit_bare_repository_and_validates_manife
     assert report["counts"]["fp"] == 0
     assert report["counts"]["fn"] == 0
 
+    case = json.loads(manifest_file.read_text())["cases"][0]
+    for field, value in (("tools", "ping"), ("decoys", [42]), ("tools", [""])):
+        with pytest.raises(ValueError, match="labels"):
+            runner._validate_case({**case, field: value})
+    manifest_file.write_text(json.dumps({"cases": [case, case]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate manifest case"):
+        runner.run(snapshots, manifest_path=manifest_file)
+
+    for limit, message in (
+        ("MAX_TAR_BYTES", "staging limit"),
+        ("MAX_ARCHIVE_MEMBERS", "member limit"),
+        ("MAX_ARCHIVE_BYTES", "extraction limit"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, limit, 0)
+            with pytest.raises(ValueError, match=message):
+                runner.scan_snapshot(bare, rev, ["server.py"])
+
     for bad_case in (
         {"id": "../escape", "revision": rev, "paths": ["server.py"]},
         {"id": "demo", "revision": "--exec=evil", "paths": ["server.py"]},

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import platform
 import re
@@ -13,6 +14,7 @@ import tarfile
 import tempfile
 from collections import Counter
 from pathlib import Path, PurePosixPath
+from threading import Timer
 from typing import Any
 
 from evidence import materials
@@ -31,6 +33,8 @@ _HEX_REVISION = re.compile(r"^[0-9a-f]{40}$")
 _SAFE_CASE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 MAX_ARCHIVE_MEMBERS = 4096
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+# Includes tar headers and padding, in addition to the extracted source bytes.
+MAX_TAR_BYTES = 80 * 1024 * 1024
 
 
 def _validate_case(case: dict[str, Any]) -> tuple[str, str, list[str]]:
@@ -51,24 +55,29 @@ def _validate_case(case: dict[str, Any]) -> tuple[str, str, list[str]]:
         parsed = PurePosixPath(rel)
         if not rel or parsed.is_absolute() or ".." in parsed.parts or rel.startswith("-"):
             raise ValueError(f"Unsafe manifest path {rel!r} in case {case_id!r}")
+    for field in ("tools", "decoys"):
+        labels = case.get(field)
+        if not isinstance(labels, list) or not all(
+            isinstance(name, str) and name.strip() for name in labels
+        ):
+            raise ValueError(f"Invalid {field} labels for case {case_id!r}")
     return case_id, revision, list(paths)
 
 
-def _extract_bounded_tar(archive_path: Path, root: Path) -> None:
-    with tarfile.open(archive_path, mode="r:") as archive:
-        members = archive.getmembers()
-        if len(members) > MAX_ARCHIVE_MEMBERS:
-            raise ValueError(f"Archive exceeds {MAX_ARCHIVE_MEMBERS} member limit")
+def _extract_bounded_tar(raw: bytes, root: Path) -> None:
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        members = []
         total_bytes = 0
-        for member in members:
-            if not (member.isfile() or member.isdir()):
-                continue
+        for member in archive:
+            if len(members) == MAX_ARCHIVE_MEMBERS:
+                raise ValueError(f"Archive exceeds {MAX_ARCHIVE_MEMBERS} member limit")
+            members.append(member)
             if member.size < 0:
                 raise ValueError(f"Negative tar member size: {member.name!r}")
             total_bytes += member.size
             if total_bytes > MAX_ARCHIVE_BYTES:
                 raise ValueError(f"Archive exceeds {MAX_ARCHIVE_BYTES} byte extraction limit")
-        archive.extractall(root, filter="data")
+        archive.extractall(root, members=members, filter="data")
 
 
 def scan_snapshot(snapshot: Path, revision: str, paths: list[str]) -> ScanResult:
@@ -81,26 +90,22 @@ def scan_snapshot(snapshot: Path, revision: str, paths: list[str]) -> ScanResult
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory) / "source"
         root.mkdir()
-        archive_path = root.parent / "source.tar"
-        with archive_path.open("wb") as output:
-            # Revisions and paths come from the checked-in manifest. Using --git-dir works
-            # under safe.bareRepository=explicit and prevents parent-repo discovery.
-            subprocess.run(  # noqa: S603
-                [
-                    git,
-                    "--git-dir",
-                    str(snapshot),
-                    "archive",
-                    "--format=tar",
-                    revision,
-                    "--",
-                    *paths,
-                ],
-                stdout=output,
-                check=True,
-                timeout=60,
-            )
-        _extract_bounded_tar(archive_path, root)
+        args = [git, "--git-dir", str(snapshot), "archive", "--format=tar", revision, "--", *paths]
+        with subprocess.Popen(args, stdout=subprocess.PIPE) as process:  # noqa: S603
+            assert process.stdout is not None
+            deadline = Timer(60, process.kill)
+            deadline.start()
+            try:
+                raw = process.stdout.read(MAX_TAR_BYTES + 1)
+                if len(raw) > MAX_TAR_BYTES:
+                    raise ValueError(f"Archive exceeds {MAX_TAR_BYTES} byte staging limit")
+                if status := process.wait():
+                    raise subprocess.CalledProcessError(status, args)
+            finally:
+                process.kill()
+                deadline.cancel()
+                deadline.join()
+        _extract_bounded_tar(raw, root)
         with enforce(Mode.OFFLINE):
             return MCPScanner().scan(root)
 
@@ -112,10 +117,14 @@ def run(snapshots: Path, *, manifest_path: Path = MANIFEST) -> dict[str, Any]:
         raise ValueError("Upstream manifest must be a JSON object with a cases list")
     totals: Counter[str] = Counter()
     rows: list[dict[str, Any]] = []
+    case_ids: set[str] = set()
     for case in manifest["cases"]:
         if not isinstance(case, dict):
             raise ValueError("Each upstream manifest case must be a JSON object")
         case_id, revision, paths = _validate_case(case)
+        if case_id in case_ids:
+            raise ValueError(f"Duplicate manifest case id: {case_id!r}")
+        case_ids.add(case_id)
         result = scan_snapshot(snapshots / case_id, revision, paths)
         predicted = {item.name for item in result.components if isinstance(item, ToolComponent)}
         failures = sorted(result.scan_failures)
