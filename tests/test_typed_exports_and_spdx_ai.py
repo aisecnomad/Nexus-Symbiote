@@ -445,6 +445,37 @@ def test_dataset_claim_is_rejected_for_new_exports_and_recoverable_on_legacy_pro
     assert len(SPDXGenerator.recover(document).components) == len(bom.components)
 
 
+def test_dataset_profile_follows_collection_membership_and_stops_at_unrelated_packages() -> None:
+    document = SPDXGenerator(projection_version=5).generate(_rich_aibom())
+    graph = document["@graph"]
+    sbom = next(node for node in graph if node["type"] == "software_Sbom")
+    first, second = [node for node in graph if node["type"] == "dataset_DatasetPackage"]
+    bundle = {
+        "type": "Bundle",
+        "spdxId": "urn:example:dataset-collection",
+        "creationInfo": sbom["creationInfo"],
+        "element": [first["spdxId"], sbom["spdxId"]],
+        "rootElement": [first["spdxId"]],
+    }
+    graph.append(bundle)
+    sbom["element"] = sbom["rootElement"] = [bundle["spdxId"]]
+    assert spdx_errors(document) == []
+
+    sbom["profileConformance"] = ["dataset"]
+    errors = spdx_errors(document)
+    assert f"SPDX Dataset profile requires builtTime on {first['spdxId']}" in errors
+    assert all(second["spdxId"] not in error for error in errors)
+
+    first.update(
+        builtTime="2026-11-01T00:00:00Z",
+        originatedBy=[next(node["spdxId"] for node in graph if node["type"] == "Person")],
+        releaseTime="2026-11-01T00:00:00Z",
+        software_downloadLocation="https://example.com/dataset",
+        software_primaryPurpose="data",
+    )
+    assert spdx_errors(document) == []
+
+
 def test_observed_fields_and_autonomy_never_overridden_by_declarations(tmp_path: Path) -> None:
     """Verify High #1 and High #2: declarations never override observed autonomy or populate observed fields."""
     agent = AgentComponent(

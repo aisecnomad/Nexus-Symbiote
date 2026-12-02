@@ -308,6 +308,24 @@ def validate_spdx(document: dict[str, Any]) -> list[str]:
     return spdx_errors(document)
 
 
+def _dataset_profile_members(graph: list[dict[str, Any]]) -> set[str]:
+    collections = {node["spdxId"]: node for node in graph if node.get("type") in SPDX_COLLECTIONS}
+    pending = [
+        key for key, node in collections.items() if "dataset" in node.get("profileConformance", [])
+    ]
+    members: set[str] = set()
+    while pending:
+        key = pending.pop()
+        if key in members:
+            continue
+        members.add(key)
+        if key in collections:
+            pending.extend(
+                member for member in collections[key].get("element", []) if isinstance(member, str)
+            )
+    return members
+
+
 def spdx_errors(
     document: dict[str, Any],
     *,
@@ -329,13 +347,7 @@ def spdx_errors(
         errors.append("missing or duplicate SPDX graph identifier")
     known = set(ids)
     individuals = spdx_named_individuals()
-    dataset_members = {
-        member
-        for node in graph
-        if node.get("type") == "SpdxDocument" and "dataset" in node.get("profileConformance", [])
-        for member in node.get("element", [])
-        if isinstance(member, str)
-    }
+    dataset_members = set() if legacy_dataset_profile else _dataset_profile_members(graph)
     licenses: dict[tuple[Any, str], list[dict[str, Any]]] = {}
     for node in graph:
         if node.get("type") in SPDX_COLLECTIONS and not set(node.get("rootElement", [])).issubset(
@@ -378,11 +390,7 @@ def spdx_errors(
         if package.get("type") not in {"ai_AIPackage", "dataset_DatasetPackage"}:
             continue
         package_id = package.get("spdxId")
-        if (
-            not legacy_dataset_profile
-            and package_id in dataset_members
-            and package["type"] == "dataset_DatasetPackage"
-        ):
+        if package_id in dataset_members and package["type"] == "dataset_DatasetPackage":
             for field in (
                 "builtTime",
                 "releaseTime",
