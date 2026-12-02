@@ -584,6 +584,33 @@ def test_previous_v1_wire_format_and_signer_assurance(tmp_path: Path) -> None:
     assert verify_receipt_chain(path, trusted_keys=ring).verified_signature_count == 2
 
 
+def _without_signatures(path: Path) -> str:
+    """Compare withheld labels with every field except the checked signature.
+
+    A signature is random base64, so it holds a four-letter label such as ``acme`` or
+    ``prod`` in about one run in seven thousand (#499). The chain verification accepts only
+    a canonical 64-byte signature in that field, so cutting it out hides no label text.
+    """
+    records = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        del record["signature"]
+        records.append(record)
+    return json.dumps(records, ensure_ascii=False)
+
+
+def test_the_label_check_skips_signatures_and_reads_every_other_field(tmp_path: Path) -> None:
+    path = tmp_path / "decisions.jsonl"
+    record = {"tenant": "[withheld]", "signature": "A" * 40 + "acme" + "B" * 42 + "=="}
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert "acme" in path.read_text(encoding="utf-8")
+    assert "acme" not in _without_signatures(path)
+    path.write_text(json.dumps(record | {"tenant": "acme"}) + "\n", encoding="utf-8")
+    assert "acme" in _without_signatures(path)
+    path.write_text(json.dumps(record | {"tenant": record["signature"]}) + "\n", encoding="utf-8")
+    assert "acme" in _without_signatures(path)
+
+
 def test_receipt_multiple_writers_and_withheld_labels(tmp_path: Path) -> None:
     path = tmp_path / "decisions.jsonl"
     signer = Ed25519PrivateKey.generate()
@@ -596,6 +623,7 @@ def test_receipt_multiple_writers_and_withheld_labels(tmp_path: Path) -> None:
     assert sorted(item.seq for item in written) == list(range(15))
     assert all(item.reason == "denied" and item.tool_name == "[withheld]" for item in written)
     assert written[0].store_id == written[0].approval_actor == "[withheld]"
+    text = _without_signatures(path)
     for label in [
         decision.server_id,
         decision.tool_name,
@@ -606,7 +634,7 @@ def test_receipt_multiple_writers_and_withheld_labels(tmp_path: Path) -> None:
         decision.workload_identity,
         decision.approval_actor,
     ]:
-        assert label and label not in path.read_text(encoding="utf-8")
+        assert label and label not in text
     ring = {key_id(signer.public_key()): signer.public_key()}
     summary = verify_receipt_chain(path, trusted_keys=ring, require_signatures=True)
     assert summary.verified and summary.verified_signature_count == 15
