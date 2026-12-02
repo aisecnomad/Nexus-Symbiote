@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from itertools import chain
@@ -179,6 +180,26 @@ def _name_like(key: str) -> bool:
     )
 
 
+def _padding_before_comment(value: str) -> bool:
+    # Loaders disagree about whitespace before "#". Either reading can make a
+    # wrapped credential fragment look like a key name, so withhold that label.
+    if value[:1].isspace() and value.lstrip().startswith("#"):
+        return True
+    if value.isascii():
+        return False
+    prefix, marker, _ = value.partition("#")
+    if not marker:
+        return False
+    has_format = False
+    for char in prefix:
+        if char == "=" or char.isspace():
+            continue
+        if unicodedata.category(char) != "Cf":
+            return False
+        has_format = True
+    return has_format
+
+
 def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | None:
     """Key, value, the quote a value opens without closing on this line, whether loaders
     can disagree on where this value ends, and python-dotenv's reading when it differs."""
@@ -191,8 +212,7 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | No
         return None
     key, _, value = body.partition("=")
     key = key.strip()
-    # A "#" after blanks starts a comment, so the value is empty; the strip below hides the blanks.
-    commented = value[:1].isspace() and value.lstrip().startswith("#")
+    commented = _padding_before_comment(value)
     value = value.strip()
     opened = None
     loader = None

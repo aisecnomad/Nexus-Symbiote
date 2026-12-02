@@ -305,14 +305,14 @@ def test_the_last_line_of_a_wrapped_value_is_not_exported_as_a_key(tmp_path: Pat
 
 @pytest.mark.parametrize("prefix", ["", "export "])
 @pytest.mark.parametrize(
-    "comment", [" # note", "\t#note", " #", "\v#", "\f#", "\u00a0#", "\u2003#"]
+    "comment",
+    [" # note", "\t#note", " #", "\v#", "\f#", "\u00a0#", "\u2003#", "\u200b#", "=\u2060 # note"],
 )
 def test_a_bare_name_followed_only_by_a_comment_is_not_exported_as_a_key(
     tmp_path: Path, prefix: str, comment: str
 ) -> None:
-    # Blanks and then "#" start a comment, so the value is empty, as in "name=" alone: the
-    # strip that drops the blanks must not hide that. A padding-only quoted value is the same,
-    # and "#" with no blank before it is a value, whose name is shown.
+    # An apparently empty or padded prefix before "#" can expose a wrapped key.
+    # A literal "#" at the start of a value still keeps a normal label.
     text = (
         f"SEED=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\n{prefix}JBSWY3DPEHPK3PX={comment}\n"
         'PAD="="\nPAD2=\'==\'\nPAD3=`=`\nREAL=#not-a-comment\nSPACED= ""\n'
@@ -328,6 +328,17 @@ def test_a_bare_name_followed_only_by_a_comment_is_not_exported_as_a_key(
         ".env:5: a key name holds an unspecified credential.",
         ".env:6: REAL holds an unspecified credential.",
         ".env:7: SPACED holds an unspecified credential.",
+    ]
+
+
+def test_visible_or_quoted_value_before_hash_keeps_its_key_label(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text('REAL=value\u200b#text\nQUOTED="\u200b#text"\nPLAIN==#text\n')
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 3
+    assert [risk.detail.split(" holds")[0] for risk in notes.risks] == [
+        ".env:1: REAL",
+        ".env:2: QUOTED",
+        ".env:3: PLAIN",
     ]
 
 
