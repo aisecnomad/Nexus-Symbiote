@@ -51,7 +51,10 @@ def review_notice(names: list[str]) -> None:
 )
 @click.option(
     "--token-env",
-    help="Environment variable holding a bearer token; the token is never written to evidence",
+    help=(
+        "Environment variable holding a bearer token; redacted from output, though the "
+        "target server receives the token and can echo it in encoded form"
+    ),
 )
 @click.option(
     "-o",

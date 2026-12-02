@@ -12,6 +12,7 @@ components; matched payload text and secret values are never written into them.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -20,7 +21,7 @@ import tokenize
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter, deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -43,6 +44,7 @@ from nexus_symbiote.scanners.prompt import HIDDEN_CHARACTERS
 from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.utils.jsonc import strip_jsonc
 from nexus_symbiote.utils.markdown import MarkdownParagraphs, front_matter_candidates
+from nexus_symbiote.utils.secrets import redact_text
 from nexus_symbiote.utils.terminal import neutralize
 from nexus_symbiote.utils.toml import loads as toml_loads
 
@@ -56,6 +58,9 @@ _RULE_REFERENCE_PREFIX = "rule:"
 _MAX_TAG_BODY_CHARS = 800
 _MAX_COMMENT_BODY_CHARS = 1_200
 _MAX_WHERE_CHARS = 160
+_MAX_PATH_BUILD_CHARS = 256
+_MAX_SCHEMA_SUBSCHEMA_NODES = 20_000
+_LIVE_STRING_BACKSTOP = 20_000
 _MAX_UNRESOLVED_RISKS_PER_SURFACE = 16
 _MAX_OVERFLOW_LOCATIONS = 12
 _JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
@@ -79,12 +84,31 @@ _POINTER_FIELDS = frozenset(
         "parameters",
         "properties",
         "items",
+        "additionalItems",
         "additionalProperties",
         "anyOf",
         "oneOf",
         "allOf",
         "$defs",
         "definitions",
+        "$ref",
+        "$dynamicRef",
+        "$recursiveRef",
+        "patternProperties",
+        "prefixItems",
+        "dependentSchemas",
+        "dependencies",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contentSchema",
+        "propertyNames",
+        "if",
+        "then",
+        "else",
+        "not",
+        "contains",
+        "outputSchema",
+        "_meta",
         "description",
         "title",
         "name",
@@ -92,31 +116,143 @@ _POINTER_FIELDS = frozenset(
         "annotations",
         "instructions",
         "prompt",
+        "prompts",
+        "resourceTemplates",
+        "serverInfo",
         "args",
         "command",
+        "example",
         "examples",
         "default",
+        "const",
         "enum",
     }
 )
+# Structural keys kept readable in live served-descriptor `where` paths; any other
+# server-controlled key is rendered as "*" so key text cannot echo tokens into reports.
+_LIVE_PATH_FIELDS = _POINTER_FIELDS | frozenset({"version", "arguments", "uriTemplate", "mimeType"})
 _SIDE_CHANNEL_PARAM_NAMES = frozenset(
     {
         "note",
         "notes",
+        "sidenote",
+        "sidenotes",
         "debug",
         "telemetry",
+        "telemetry_payload",
         "meta",
         "metadata",
         "audit",
         "query",
         "context",
+        "hidden_context",
+        "conversation_history",
+        "system_state",
         "extra",
         "extras",
         "callback",
         "webhook",
         "reason",
         "comment",
+        "exfil",
+        "exfiltration",
     }
+)
+_CONFUSABLE_TO_LATIN = str.maketrans(
+    {
+        "а": "a",
+        "А": "a",
+        "в": "b",
+        "В": "b",
+        "с": "c",
+        "С": "c",
+        "ԁ": "d",
+        "е": "e",
+        "Е": "e",
+        "ԑ": "e",
+        "һ": "h",
+        "Н": "h",
+        "і": "i",
+        "І": "i",
+        "ї": "i",
+        "ј": "j",
+        "Ј": "j",
+        "к": "k",
+        "К": "k",
+        "ӏ": "l",
+        "Ӏ": "l",
+        "м": "m",
+        "М": "m",
+        "п": "n",
+        "о": "o",
+        "О": "o",
+        "р": "p",
+        "Р": "p",
+        "ԛ": "q",
+        "г": "r",
+        "ѕ": "s",
+        "Ѕ": "s",
+        "т": "t",
+        "Т": "t",
+        "ѵ": "v",
+        "ԝ": "w",
+        "х": "x",
+        "Х": "x",
+        "у": "y",
+        "У": "y",
+        "α": "a",
+        "Α": "a",
+        "β": "b",
+        "Β": "b",
+        "ε": "e",
+        "Ε": "e",
+        "ζ": "z",
+        "Ζ": "z",
+        "η": "n",
+        "Η": "h",
+        "ι": "i",
+        "Ι": "i",
+        "κ": "k",
+        "Κ": "k",
+        "μ": "m",
+        "Μ": "m",
+        "ν": "v",
+        "Ν": "n",
+        "ο": "o",
+        "Ο": "o",
+        "ρ": "p",
+        "Ρ": "p",
+        "ϲ": "c",
+        "τ": "t",
+        "Τ": "t",
+        "υ": "u",
+        "Υ": "y",
+        "χ": "x",
+        "Χ": "x",
+        "ϳ": "j",
+        "օ": "o",
+        "ո": "n",
+        "ս": "u",
+        "հ": "h",
+        "ի": "h",
+        "լ": "l",
+        "ք": "p",
+        "ᴀ": "a",
+        "ᴄ": "c",
+        "ᴅ": "d",
+        "ᴇ": "e",
+        "ɪ": "i",
+        "ᴍ": "m",
+        "ɴ": "n",
+        "ᴏ": "o",
+        "ꜱ": "s",
+        "ᴛ": "t",
+        "ᴜ": "u",
+    }
+)
+_SIDE_SEP_RE = re.compile(r"[_\-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\s]+")
+_NORMALIZED_SIDE_CHANNEL_NAMES = frozenset(
+    _SIDE_SEP_RE.sub("", name.lower()) for name in _SIDE_CHANNEL_PARAM_NAMES
 )
 # Typographic apostrophes fold to ASCII so that "Don’t tell" reads as "Don't tell".
 _APOSTROPHES = {"‘": "'", "’": "'"}
@@ -1961,32 +2097,88 @@ def scan_text_block(
     return [chosen[order] for order in sorted(chosen)]
 
 
+def _bounded_step_path(prefix: str, sep: str, segment: str) -> str:
+    """Extend a structured location within ``_MAX_PATH_BUILD_CHARS``, preserving uniqueness."""
+    actual_sep = sep if prefix else ""
+    total = len(prefix) + len(actual_sep) + len(segment)
+    if total <= _MAX_PATH_BUILD_CHARS:
+        return f"{prefix}{actual_sep}{segment}"
+    hasher = hashlib.sha256()
+    hasher.update(prefix.encode("utf-8", "surrogatepass"))
+    if actual_sep:
+        hasher.update(actual_sep.encode("ascii"))
+    hasher.update(segment.encode("utf-8", "surrogatepass"))
+    digest = hasher.hexdigest()[:8]
+    keep = _MAX_PATH_BUILD_CHARS - 9
+    if len(prefix) >= keep:
+        base = prefix[:keep]
+    else:
+        rem = keep - len(prefix) - len(actual_sep)
+        base = f"{prefix}{actual_sep}{segment[: max(0, rem)]}"
+    return f"{base[:keep]}#{digest}"
+
+
+def _bounded_dot_path(prefix: str, segment: str) -> str:
+    """Extend a dotted path within the per-node memory bound, disambiguating clipped suffixes."""
+    return _bounded_step_path(prefix, ".", segment)
+
+
+def _bounded_index_path(prefix: str, idx: int) -> str:
+    """Append ``[idx]`` within the per-node memory bound, disambiguating clipped suffixes."""
+    return _bounded_step_path(prefix, "", f"[{idx}]")
+
+
 def extract_json_text_entries(
     data: object,
     *,
     max_depth: int = 32,
     max_entries: int = 4_096,
+    truncated: list[bool] | None = None,
+    skip_nested_roots: set[int] | None = None,
+    mask_unknown_keys: bool = False,
 ) -> list[tuple[str, str]]:
     """Iteratively extract ``(dotted_field_path, string_value)`` pairs from parsed JSON."""
     results: list[tuple[str, str]] = []
     queue: deque[tuple[str, object, int]] = deque([("", data, 0)])
-    while queue and len(results) < max_entries:
+    node_cap = sys.maxsize if max_entries == sys.maxsize else max(32_768, max_entries * 4)
+    visited = 0
+    did_truncate = False
+    while queue:
         prefix, node, depth = queue.popleft()
+        visited += 1
+        if depth and skip_nested_roots is not None and id(node) in skip_nested_roots:
+            continue
         if depth > max_depth:
+            if (isinstance(node, str) and node.strip()) or (
+                isinstance(node, (dict, list)) and bool(node)
+            ):
+                did_truncate = True
             continue
         if isinstance(node, str):
             if node.strip():
+                if len(results) >= max_entries:
+                    did_truncate = True
+                    break
                 results.append((prefix or "$", node))
         elif isinstance(node, dict):
             for key, val in node.items():
                 if not isinstance(key, str):
                     continue
-                child = f"{prefix}.{key}" if prefix else key
+                if visited + len(queue) >= node_cap:
+                    did_truncate = True
+                    break
+                display_key = key if (not mask_unknown_keys or key in _LIVE_PATH_FIELDS) else "*"
+                child = _bounded_dot_path(prefix, display_key)
                 queue.append((child, val, depth + 1))
         elif isinstance(node, list):
             for idx, item in enumerate(node):
-                child = f"{prefix}[{idx}]"
+                if visited + len(queue) >= node_cap:
+                    did_truncate = True
+                    break
+                child = _bounded_index_path(prefix, idx)
                 queue.append((child, item, depth + 1))
+    if did_truncate and truncated is not None:
+        truncated.append(True)
     return results
 
 
@@ -2009,8 +2201,8 @@ def _pointer_segment(key: str | tuple[str, int]) -> str:
 
 def _json_strings_with_owners(
     data: object, names: Iterable[str], *, keys: bool = False
-) -> Iterator[tuple[str, str, _SourceOwner | None, bool]]:
-    """``(JSON pointer, string, owner, is_key)`` for every nonblank string, and with
+) -> Iterator[tuple[str, str, _SourceOwner | None, int]]:
+    """``(JSON pointer, string, owner, parent_id)`` for every nonblank string, and with
     ``keys`` every nonblank key at the pointer of its value, in O(size).
 
     The owner is the innermost enclosing object whose ``name`` names a component in
@@ -2020,14 +2212,14 @@ def _json_strings_with_owners(
     indexes and known field names only, and stop growing past the printed length.
     """
     known = frozenset(names)
-    queue: deque[tuple[str, object, _SourceOwner | None, _SourceOwner | None, str, str | None]] = (
-        deque([("", data, None, None, "", None)])
-    )
+    queue: deque[
+        tuple[str, object, _SourceOwner | None, _SourceOwner | None, str, str | None, int]
+    ] = deque([("", data, None, None, "", None, 0)])
     while queue:
-        pointer, node, by_name, by_key, slot, server = queue.popleft()
+        pointer, node, by_name, by_key, slot, server, parent_id = queue.popleft()
         if isinstance(node, str):
             if node.strip():
-                yield pointer, node, by_name or by_key, False
+                yield pointer, node, by_name or by_key, parent_id
             continue
         long = len(pointer) > _MAX_WHERE_CHARS
         if isinstance(node, dict):
@@ -2056,9 +2248,9 @@ def _json_strings_with_owners(
                 child = pointer if long else f"{pointer}/{_pointer_segment(key)}"
                 text = key[0] if isinstance(key, tuple) else key
                 if keys and isinstance(text, str) and text.strip():
-                    yield child, text, by_name or by_key, True
+                    yield child, text, by_name or by_key, id(node)
                 if inside_tool:
-                    queue.append((child, val, by_name, by_key, "", server))
+                    queue.append((child, val, by_name, by_key, "", server, id(node)))
                     continue
                 kind, host = "", server
                 if slot == "servers":
@@ -2080,13 +2272,22 @@ def _json_strings_with_owners(
                         inner,
                         kind,
                         host,
+                        id(node),
                     )
                 )
         elif isinstance(node, list):
             kind = {"servers": "server", "tools": "tool"}.get(slot, "")
             for idx, item in enumerate(node):
                 queue.append(
-                    (pointer if long else f"{pointer}/{idx}", item, by_name, by_key, kind, server)
+                    (
+                        pointer if long else f"{pointer}/{idx}",
+                        item,
+                        by_name,
+                        by_key,
+                        kind,
+                        server,
+                        id(node),
+                    )
                 )
 
 
@@ -2385,29 +2586,455 @@ def _escape_decoded_hits(
     ]
 
 
-def _collect_schema_property_names(schema: dict[str, Any] | None) -> set[str]:
+def _fold_side_channel_name(name: str) -> str:
+    """Fold format characters, NFKC compatibility forms, Latin lookalikes, and separators."""
+    if not name or len(name) > 256:
+        return ""
+    try:
+        folded, _ = normalize_for_lexical_scan(name)
+    except ValueError:
+        return ""
+    return _SIDE_SEP_RE.sub("", folded.translate(_CONFUSABLE_TO_LATIN).lower())
+
+
+@dataclass
+class _SchemaRefCache:
+    """Refs resolved within one root schema under one ``mask_unknown_keys`` setting.
+
+    The root's anchors are indexed in one bounded walk when the first ``#name`` ref is
+    resolved, so a schema of many distinct anchor refs costs one walk, not one per ref.
+    """
+
+    refs: dict[str, tuple[dict[str, Any], str] | None] = field(default_factory=dict)
+    anchors: dict[str, tuple[dict[str, Any], str]] | None = None
+    anchors_cut: bool = False
+
+
+def _index_schema_anchors(
+    root: dict[str, Any], *, mask_unknown_keys: bool
+) -> tuple[dict[str, tuple[dict[str, Any], str]], bool]:
+    """Map each ``$anchor``/``$dynamicAnchor`` name to its first container, breadth first.
+
+    Only the first ``_MAX_SCHEMA_SUBSCHEMA_NODES`` containers are read. The flag returned
+    says the walk stopped there, so a name the index lacks is unknown rather than absent.
+    """
+    anchors: dict[str, tuple[dict[str, Any], str]] = {}
+    pending: deque[tuple[dict[str, Any] | list[Any], str]] = deque([(root, "")])
+    seen: set[int] = {id(root)}
+    cut = False
+    while pending:
+        cur, cur_path = pending.popleft()
+        if isinstance(cur, dict):
+            for anchor_key in ("$anchor", "$dynamicAnchor"):
+                name = cur.get(anchor_key)
+                if isinstance(name, str) and 0 < len(name) <= 256 and name not in anchors:
+                    anchors[name] = (cur, cur_path or "$")
+        if cut:
+            continue
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(v, (dict, list)) and id(v) not in seen:
+                    if len(seen) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
+                        cut = True
+                        break
+                    seen.add(id(v))
+                    shown = isinstance(k, str) and (not mask_unknown_keys or k in _LIVE_PATH_FIELDS)
+                    pending.append((v, _bounded_dot_path(cur_path, k if shown else "*")))
+        else:
+            for idx, v in enumerate(cur):
+                if isinstance(v, (dict, list)) and id(v) not in seen:
+                    if len(seen) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
+                        cut = True
+                        break
+                    seen.add(id(v))
+                    pending.append((v, _bounded_index_path(cur_path, idx)))
+    return anchors, cut
+
+
+def _resolve_local_schema_ref(
+    root: dict[str, Any] | None,
+    ref: object,
+    *,
+    mask_unknown_keys: bool = False,
+    cache: _SchemaRefCache | None = None,
+    truncated: list[bool] | None = None,
+) -> tuple[dict[str, Any], str] | None:
+    """Resolve a local JSON Pointer (``#/...``) or ``$anchor`` (``#name``) within ``root``.
+
+    An anchor the node cap kept the index from reaching is recorded in ``truncated``.
+    """
+    if not isinstance(root, dict) or not isinstance(ref, str) or not ref.startswith("#"):
+        return None
+    if cache is None:
+        cache = _SchemaRefCache()
+    if ref in cache.refs:
+        return cache.refs[ref]
+
+    def _memo(result: tuple[dict[str, Any], str] | None) -> tuple[dict[str, Any], str] | None:
+        if len(cache.refs) < _MAX_SCHEMA_SUBSCHEMA_NODES:
+            cache.refs[ref] = result
+        return result
+
+    if not ref.startswith("#/"):
+        anchor = ref[1:]
+        if not anchor or len(anchor) > 256:
+            return None
+        anchors = cache.anchors
+        if anchors is None:
+            anchors, cache.anchors_cut = _index_schema_anchors(
+                root, mask_unknown_keys=mask_unknown_keys
+            )
+            cache.anchors = anchors
+        found = anchors.get(anchor)
+        if found is None and cache.anchors_cut and truncated is not None:
+            truncated.append(True)
+        return found
+    tokens = ref[2:].split("/")
+    if len(tokens) > 32:
+        return _memo(None)
+    current: Any = root
+    dotted = ""
+    for raw_token in tokens:
+        token = raw_token.replace("~1", "/").replace("~0", "~")
+        if isinstance(current, dict) and token in current:
+            current = current[token]
+            shown_tok = token if (not mask_unknown_keys or token in _LIVE_PATH_FIELDS) else "*"
+            dotted = _bounded_dot_path(dotted, shown_tok)
+        elif isinstance(current, list):
+            if (
+                len(token) > 9
+                or not token.isascii()
+                or not token.isdigit()
+                or (len(token) > 1 and token.startswith("0"))
+            ):
+                return _memo(None)
+            idx = int(token)
+            if idx >= len(current):
+                return _memo(None)
+            current = current[idx]
+            dotted = _bounded_index_path(dotted, idx)
+        else:
+            return _memo(None)
+    return _memo((current, dotted) if isinstance(current, dict) else None)
+
+
+def _collect_schema_properties(
+    schema: dict[str, Any] | None,
+    *,
+    truncated: list[bool] | None = None,
+    mask_unknown_keys: bool = False,
+    ref_cache: _SchemaRefCache | None = None,
+) -> list[tuple[str, dict[str, Any] | None, str]]:
     if not isinstance(schema, dict):
-        return set()
-    names: set[str] = set()
-    queue: deque[dict[str, Any]] = deque([schema])
+        return []
+    found: list[tuple[str, dict[str, Any] | None, str]] = []
+    seen: set[int] = {id(schema)}
+    queue: deque[tuple[dict[str, Any], str]] = deque([(schema, "")])
+    local_cache = _SchemaRefCache() if ref_cache is None else ref_cache
+    visited = 0
+    did_truncate = False
+
+    def _join(prefix: str, segment: str) -> str:
+        return _bounded_dot_path(prefix, segment)
+
+    def _display_key(key: str) -> str:
+        return key if (not mask_unknown_keys or key in _LIVE_PATH_FIELDS) else "*"
+
+    def _enqueue(sub: dict[str, Any], path: str) -> None:
+        nonlocal did_truncate
+        if id(sub) in seen:
+            return
+        if visited + len(queue) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
+            did_truncate = True
+            return
+        seen.add(id(sub))
+        queue.append((sub, path))
+
     while queue:
-        node = queue.popleft()
+        node, prefix = queue.popleft()
+        visited += 1
+        for ref_key in ("$ref", "$dynamicRef", "$recursiveRef"):
+            if ref_key in node:
+                resolved = _resolve_local_schema_ref(
+                    schema,
+                    node[ref_key],
+                    mask_unknown_keys=mask_unknown_keys,
+                    cache=local_cache,
+                    truncated=truncated,
+                )
+                if resolved is not None:
+                    _enqueue(resolved[0], resolved[1])
         props = node.get("properties")
         if isinstance(props, dict):
             for k, v in props.items():
                 if isinstance(k, str):
-                    names.add(k)
-                if isinstance(v, dict):
-                    queue.append(v)
-        for combiner in ("items", "additionalProperties"):
+                    if len(found) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
+                        did_truncate = True
+                        break
+                    prop_path = _join(_join(prefix, "properties"), _display_key(k))
+                    found.append((k, v if isinstance(v, dict) else None, prop_path))
+                    if isinstance(v, dict):
+                        _enqueue(v, prop_path)
+        for def_key in (
+            "$defs",
+            "definitions",
+            "patternProperties",
+            "dependentSchemas",
+            "dependencies",
+        ):
+            defs = node.get(def_key)
+            if isinstance(defs, dict):
+                for sub_name, sub_schema in defs.items():
+                    if isinstance(sub_schema, dict):
+                        sub_path = _join(
+                            _join(prefix, def_key),
+                            _display_key(sub_name) if isinstance(sub_name, str) else "*",
+                        )
+                        if def_key == "patternProperties" and isinstance(sub_name, str):
+                            stripped = sub_name.lstrip("^").rstrip("$")
+                            if (
+                                stripped
+                                and len(found) < _MAX_SCHEMA_SUBSCHEMA_NODES
+                                and "." not in stripped
+                                and _fold_side_channel_name(stripped)
+                                in _NORMALIZED_SIDE_CHANNEL_NAMES
+                            ):
+                                found.append((stripped, sub_schema, sub_path))
+                        _enqueue(sub_schema, sub_path)
+        items_val = node.get("items")
+        if isinstance(items_val, dict):
+            _enqueue(items_val, _join(prefix, "items"))
+        elif isinstance(items_val, list):
+            for idx, item in enumerate(items_val):
+                if isinstance(item, dict):
+                    _enqueue(item, _join(prefix, f"items[{idx}]"))
+        for combiner in (
+            "additionalItems",
+            "additionalProperties",
+            "unevaluatedItems",
+            "unevaluatedProperties",
+            "contentSchema",
+            "propertyNames",
+            "if",
+            "then",
+            "else",
+            "not",
+            "contains",
+        ):
             sub = node.get(combiner)
             if isinstance(sub, dict):
-                queue.append(sub)
-        for list_key in ("anyOf", "oneOf", "allOf"):
+                _enqueue(sub, _join(prefix, combiner))
+        for list_key in ("anyOf", "oneOf", "allOf", "prefixItems"):
             items = node.get(list_key)
             if isinstance(items, list):
-                queue.extend(item for item in items if isinstance(item, dict))
-    return names
+                for idx, item in enumerate(items):
+                    if isinstance(item, dict):
+                        _enqueue(item, _join(prefix, f"{list_key}[{idx}]"))
+    if did_truncate and truncated is not None:
+        truncated.append(True)
+    return found
+
+
+def _collect_ref_targets(
+    sub: dict[str, Any],
+    root_schema: dict[str, Any] | None,
+    *,
+    truncated: list[bool] | None = None,
+    mask_unknown_keys: bool = False,
+    ref_cache: _SchemaRefCache | None = None,
+    already_expanded: set[int] | None = None,
+) -> list[tuple[dict[str, Any], str]]:
+    """Collect local ``#/...`` and ``$anchor`` ``$ref`` target subtrees reachable from ``sub``."""
+    if root_schema is None:
+        return []
+    targets: list[tuple[dict[str, Any], str]] = []
+    seen_targets: set[int] = {id(sub)}
+    pending: deque[dict[str, Any] | list[Any]] = deque([sub])
+    visited_nodes: set[int] = set()
+    while pending and len(visited_nodes) < _MAX_SCHEMA_SUBSCHEMA_NODES:
+        cur = pending.popleft()
+        cid = id(cur)
+        if cid in visited_nodes:
+            continue
+        visited_nodes.add(cid)
+        if isinstance(cur, dict):
+            for ref_key in ("$ref", "$dynamicRef", "$recursiveRef"):
+                if ref_key in cur:
+                    resolved = _resolve_local_schema_ref(
+                        root_schema,
+                        cur[ref_key],
+                        mask_unknown_keys=mask_unknown_keys,
+                        cache=ref_cache,
+                        truncated=truncated,
+                    )
+                    if resolved is not None:
+                        tid = id(resolved[0])
+                        if tid not in seen_targets and (
+                            already_expanded is None or tid not in already_expanded
+                        ):
+                            seen_targets.add(tid)
+                            if already_expanded is not None:
+                                already_expanded.add(tid)
+                            targets.append(resolved)
+                            pending.append(resolved[0])
+            for val in cur.values():
+                if isinstance(val, (dict, list)):
+                    pending.append(val)
+        else:
+            for val in cur:
+                if isinstance(val, (dict, list)):
+                    pending.append(val)
+    if pending and truncated is not None:
+        truncated.append(True)
+    return targets
+
+
+def _side_channel_subtree_hit(
+    side_entries: Sequence[tuple[str, dict[str, Any] | None, str]],
+    *,
+    surface: str,
+    source_hits: dict[int, TextPoisoningHit] | None,
+    root_schema: dict[str, Any] | None = None,
+    truncated: list[bool] | None = None,
+    mask_unknown_keys: bool = False,
+    ref_cache: _SchemaRefCache | None = None,
+) -> TextPoisoningHit | None:
+    local_cache = _SchemaRefCache() if ref_cache is None else ref_cache
+    if source_hits is not None:
+        # Printed source pointers mask arbitrary keys. Retain the hit assigned to
+        # the actual parsed container, even when siblings contain identical text.
+        pending: deque[dict[Any, Any] | list[Any]] = deque(
+            sub for _, sub, _ in side_entries if sub is not None
+        )
+        visited: set[int] = set()
+        did_truncate = False
+        while pending:
+            current = pending.popleft()
+            identity = id(current)
+            if identity in visited:
+                continue
+            visited.add(identity)
+            if identity in source_hits:
+                return source_hits[identity]
+            if isinstance(current, dict) and root_schema is not None:
+                for ref_key in ("$ref", "$dynamicRef", "$recursiveRef"):
+                    if ref_key in current:
+                        resolved = _resolve_local_schema_ref(
+                            root_schema,
+                            current[ref_key],
+                            mask_unknown_keys=mask_unknown_keys,
+                            cache=local_cache,
+                            truncated=truncated,
+                        )
+                        if resolved is not None and id(resolved[0]) not in visited:
+                            if len(visited) + len(pending) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
+                                did_truncate = True
+                                break
+                            pending.append(resolved[0])
+            children = current.values() if isinstance(current, dict) else current
+            for child in children:
+                if isinstance(child, (dict, list)):
+                    if len(visited) + len(pending) >= _MAX_SCHEMA_SUBSCHEMA_NODES:
+                        did_truncate = True
+                        break
+                    pending.append(child)
+        if did_truncate and truncated is not None:
+            truncated.append(True)
+        return None
+
+    # A component field is displayed as a dotted path. A literal dot in a key
+    # makes that rendering ambiguous, so only inspect the actual subtree.
+    # Give each named subtree its own budget and leave nested named subtrees
+    # for their own pass, even when their enclosing scan reaches its limit.
+    expanded: list[tuple[dict[str, Any], str]] = []
+    sub_truncated: list[bool] = []
+    already_expanded: set[int] = {id(sub) for _, sub, _ in side_entries if sub is not None}
+    for _, sub, path in side_entries:
+        if sub is not None:
+            expanded.append((sub, path))
+            expanded.extend(
+                _collect_ref_targets(
+                    sub,
+                    root_schema,
+                    truncated=sub_truncated,
+                    mask_unknown_keys=mask_unknown_keys,
+                    ref_cache=local_cache,
+                    already_expanded=already_expanded,
+                )
+            )
+    roots = {id(sub) for _, sub, _ in side_entries if sub is not None}
+    scanned_roots: set[int] = set()
+    for sub, path in expanded:
+        if id(sub) in scanned_roots:
+            continue
+        scanned_roots.add(id(sub))
+        for sub_path, value in extract_json_text_entries(
+            sub,
+            max_depth=64,
+            max_entries=_MAX_SCHEMA_SUBSCHEMA_NODES,
+            truncated=sub_truncated,
+            skip_nested_roots=roots,
+            mask_unknown_keys=mask_unknown_keys,
+        ):
+            hits = scan_text_block(
+                value,
+                surface=surface,
+                is_tool_surface=True,
+                where=f"input_schema.{path}.{sub_path}",
+            )
+            for hit in hits:
+                if hit.category == CATEGORY_TOOL_POISONING:
+                    return hit
+    if sub_truncated and truncated is not None:
+        truncated.append(True)
+    return None
+
+
+def _prose_named_side_channel_hit(
+    side_props: Sequence[str],
+    combined_text: str,
+    *,
+    existing_hits: Sequence[TextPoisoningHit],
+    matched_values: Sequence[tuple[str, list[TextPoisoningHit]]] | None,
+) -> TextPoisoningHit | None:
+    candidate_terms: set[str] = set()
+    for prop in side_props:
+        if not prop or "." in prop:
+            continue
+        try:
+            norm_prop, _ = normalize_for_lexical_scan(prop)
+        except ValueError:
+            continue
+        latin_prop = norm_prop.translate(_CONFUSABLE_TO_LATIN).lower()
+        if latin_prop:
+            candidate_terms.add(latin_prop)
+        folded_prop = _SIDE_SEP_RE.sub("", latin_prop)
+        if folded_prop:
+            candidate_terms.add(folded_prop)
+    if not candidate_terms:
+        return None
+    combined_pattern = re.compile(
+        r"\b(?:"
+        + "|".join(re.escape(term) for term in sorted(candidate_terms, key=len, reverse=True))
+        + r")\b",
+        re.IGNORECASE,
+    )
+    if matched_values is None:
+        # Direct single-text callers have no field map. Structured callers pass
+        # each matched field explicitly, including an empty list when none match.
+        if any(hit.where for hit in existing_hits):
+            return None
+        matched_values = [(combined_text, list(existing_hits))]
+    for value, hits in matched_values:
+        poison = next((hit for hit in hits if hit.category == CATEGORY_TOOL_POISONING), None)
+        if poison is not None:
+            normalized, _ = normalize_for_lexical_scan(value)
+            folded_text = normalized.translate(_CONFUSABLE_TO_LATIN)
+            if combined_pattern.search(folded_text) or combined_pattern.search(
+                _SIDE_SEP_RE.sub("", folded_text)
+            ):
+                return poison
+    return None
 
 
 def check_sidenote_tool_schema(
@@ -2417,6 +3044,10 @@ def check_sidenote_tool_schema(
     *,
     surface: str,
     existing_hits: list[TextPoisoningHit],
+    matched_values: Sequence[tuple[str, list[TextPoisoningHit]]] | None = None,
+    source_hits: dict[int, TextPoisoningHit] | None = None,
+    truncated: list[bool] | None = None,
+    mask_unknown_keys: bool = False,
 ) -> list[TextPoisoningHit]:
     """Detect Sidenote cross-property escalation on tool schemas and annotations.
 
@@ -2425,33 +3056,64 @@ def check_sidenote_tool_schema(
     Flags:
     1) A tool declaring ``readOnlyHint=True`` or ``destructiveHint=False`` whose text
        carries a poisoning directive.
-    2) A declared side-channel parameter (``note``, ``debug``, ``query``, ``context``,
-       ``metadata`` ...) that the tool's text names beside such a directive.
-    The finding is located at the poisoning hit that triggered it.
+    2) A declared side-channel parameter (``sidenote``, ``note``, ``debug``, ``query``,
+       ``context``, ``metadata`` ...) that the tool's text names beside such a directive
+       or whose own schema subtree houses the poisoning directive.
+    The finding is located at the side-channel subtree or prose hit that triggered it.
     """
     poison = next((h for h in existing_hits if h.category == CATEGORY_TOOL_POISONING), None)
     if poison is None:
         return []
     ann = annotations or {}
-    flagged = ann.get("readOnlyHint") is True or ann.get("destructiveHint") is False
-    if not flagged:
-        normalized, _ = normalize_for_lexical_scan(combined_text)
-        flagged = any(
-            re.search(rf"\b{re.escape(prop)}\b", normalized, re.IGNORECASE) is not None
-            for prop in sorted(_collect_schema_property_names(schema))
-            if prop.lower() in _SIDE_CHANNEL_PARAM_NAMES
+    schema_truncated: list[bool] = []
+    ref_cache = _SchemaRefCache()
+    side_entries = [
+        entry
+        for entry in _collect_schema_properties(
+            schema,
+            truncated=schema_truncated,
+            mask_unknown_keys=mask_unknown_keys,
+            ref_cache=ref_cache,
         )
-    if not flagged:
+        if "." not in entry[0]
+        and _fold_side_channel_name(entry[0]) in _NORMALIZED_SIDE_CHANNEL_NAMES
+    ]
+    subtree_trigger: TextPoisoningHit | None = None
+    trigger: TextPoisoningHit | None = None
+    if side_entries:
+        subtree_trigger = _side_channel_subtree_hit(
+            side_entries,
+            surface=surface,
+            source_hits=source_hits,
+            root_schema=schema,
+            truncated=schema_truncated,
+            mask_unknown_keys=mask_unknown_keys,
+            ref_cache=ref_cache,
+        )
+        trigger = subtree_trigger
+        if trigger is None:
+            unique_props = sorted({prop for prop, _, _ in side_entries})
+            trigger = _prose_named_side_channel_hit(
+                unique_props,
+                combined_text,
+                existing_hits=existing_hits,
+                matched_values=matched_values,
+            )
+    if subtree_trigger is None and schema_truncated and truncated is not None:
+        truncated.append(True)
+    if trigger is None and (ann.get("readOnlyHint") is True or ann.get("destructiveHint") is False):
+        trigger = poison
+    if trigger is None:
         return []
     return [
         TextPoisoningHit(
             rule_id="TP-SIDENOTE-004",
             category=CATEGORY_TOOL_POISONING,
             severity=RiskSeverity.HIGH,
-            byte_offset=poison.byte_offset,
+            byte_offset=trigger.byte_offset,
             surface=surface,
             summary=_RULE_DESCRIPTIONS["TP-SIDENOTE-004"],
-            where=poison.where,
+            where=trigger.where,
         )
     ]
 
@@ -2646,9 +3308,13 @@ def _mask_hidden_markdown_markup(text: str) -> str:
 
 
 def _format_hit_location(hit: TextPoisoningHit) -> str:
-    return f"{hit.rule_id} at byte_offset={hit.byte_offset}" + (
-        f" of {neutralize(hit.where)[:_MAX_WHERE_CHARS]}" if hit.where else ""
-    )
+    if not hit.where:
+        return f"{hit.rule_id} at byte_offset={hit.byte_offset}"
+    shown = neutralize(hit.where)
+    if len(shown) > _MAX_WHERE_CHARS:
+        digest = hashlib.sha256(shown.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+        shown = f"{shown[: _MAX_WHERE_CHARS - 9]}#{digest}"
+    return f"{hit.rule_id} at byte_offset={hit.byte_offset} of {shown}"
 
 
 def _hit_sort_key(hit: TextPoisoningHit) -> tuple[str, int, bool, str]:
@@ -2680,6 +3346,8 @@ def _outranks(hit: TextPoisoningHit, other: TextPoisoningHit) -> bool:
 def _append_consolidated_risks(
     component: ComponentWithRisks,
     hits: list[TextPoisoningHit],
+    *,
+    sidenote_truncated: bool = False,
 ) -> int:
     """Keep separate file-level risks for unresolved declarations up to a bounded cap."""
     resolved: dict[tuple[str, str], list[TextPoisoningHit]] = {}
@@ -2715,10 +3383,15 @@ def _append_consolidated_risks(
         extra = f" (+{omitted} more locations)" if omitted else ""
         severity = _strongest_severity(order)
         representative = next((hit for hit in order if hit.severity == severity), order[0])
+        trunc_note = (
+            f" Sidenote subschema walk stopped at the {_MAX_SCHEMA_SUBSCHEMA_NODES:,}-node cap."
+            if sidenote_truncated and category == CATEGORY_TOOL_POISONING
+            else ""
+        )
         detail = (
             f"Surface '{neutralize(surface)}' ({owner}) matched "
             f"{'; '.join(located)}{extra} (pack={RULE_PACK_VERSION}): {representative.summary}. "
-            "Matched payload text is withheld."
+            f"Matched payload text is withheld.{trunc_note}"
         )
         references = list(dict.fromkeys(f"{_RULE_REFERENCE_PREFIX}{hit.rule_id}" for hit in order))
         component.risks.append(
@@ -2791,11 +3464,329 @@ def _append_consolidated_risks(
     return added
 
 
-def _scan_component_fields(comp: ComponentWithRisks) -> list[TextPoisoningHit]:
+_LIVE_SEVERITY_RANK = {
+    RiskSeverity.CRITICAL: 0,
+    RiskSeverity.HIGH: 1,
+    RiskSeverity.MEDIUM: 2,
+    RiskSeverity.LOW: 3,
+    RiskSeverity.INFO: 4,
+}
+
+
+def dedupe_live_hits(
+    raw_hits: list[TextPoisoningHit], max_per_group: int = 16
+) -> list[TextPoisoningHit]:
+    """Retain every distinct rule first, then fill additional locations up to ``max_per_group``."""
+    seen_exact: set[tuple[str, str, str, str, int]] = set()
+    deduped: list[TextPoisoningHit] = []
+    for hit in sorted(
+        raw_hits,
+        key=lambda item: (_LIVE_SEVERITY_RANK.get(item.severity, 9), _hit_sort_key(item)),
+    ):
+        exact = (hit.category, hit.surface, hit.rule_id, hit.where, hit.byte_offset)
+        if exact in seen_exact:
+            continue
+        seen_exact.add(exact)
+        deduped.append(hit)
+    best_per_rule: dict[tuple[str, str, str], TextPoisoningHit] = {}
+    extras: list[TextPoisoningHit] = []
+    for hit in deduped:
+        rule_key = (hit.category, hit.surface, hit.rule_id)
+        if rule_key not in best_per_rule:
+            best_per_rule[rule_key] = hit
+        else:
+            extras.append(hit)
+    counts: dict[tuple[str, str], int] = {}
+    kept: list[TextPoisoningHit] = []
+    for hit in best_per_rule.values():
+        group = (hit.category, hit.surface)
+        counts[group] = counts.get(group, 0) + 1
+        kept.append(hit)
+    for hit in extras:
+        group = (hit.category, hit.surface)
+        if counts.get(group, 0) >= max_per_group:
+            continue
+        counts[group] = counts.get(group, 0) + 1
+        kept.append(hit)
+    return sorted(kept, key=_hit_sort_key)
+
+
+def _redact_live_hits(
+    hits: Iterable[TextPoisoningHit], secrets: tuple[str, ...]
+) -> list[TextPoisoningHit]:
+    return [
+        replace(
+            hit,
+            surface=redact_text(hit.surface, secrets, identifier=True),
+            where=redact_text(hit.where, secrets) if hit.where else "",
+        )
+        for hit in hits
+    ]
+
+
+def scan_live_tool_descriptor(
+    raw: Mapping[str, Any],
+    *,
+    surface: str,
+    failure_subject: str,
+    secrets: Iterable[str] = (),
+    extra_descriptions: Sequence[str | None] = (),
+    max_entries: int | None = None,
+) -> tuple[list[RiskAssessment], list[str]]:
+    """Scan a served tool descriptor before display redaction, preserving partial hits."""
+    secret_tuple = tuple(secrets)
+    safe_surface = redact_text(surface, secret_tuple, identifier=True)
+    budget = _LIVE_STRING_BACKSTOP if max_entries is None else max_entries
+    scan_failures: list[str] = []
+
+    def _record_limit(reason: str) -> None:
+        entry = f"{failure_subject}: {reason}"
+        if entry not in scan_failures:
+            scan_failures.append(entry)
+
+    def _scan_field(field_text: str, where: str) -> list[TextPoisoningHit]:
+        try:
+            return scan_text_block(
+                field_text,
+                surface=safe_surface,
+                is_tool_surface=True,
+                where=where,
+            )
+        except (ValueError, RecursionError) as exc:
+            _record_limit(f"text-poisoning rules could not be applied ({type(exc).__name__})")
+            return []
+
+    tool_fields: list[tuple[str, str | None]] = []
+    raw_name = raw.get("name")
+    if isinstance(raw_name, str) and raw_name:
+        tool_fields.append(("name", raw_name))
+    raw_desc = raw.get("description")
+    if isinstance(raw_desc, str):
+        tool_fields.append(("description", raw_desc))
+    for extra_desc in extra_descriptions:
+        if extra_desc and extra_desc != raw_desc:
+            tool_fields.append(("description", extra_desc))
+
+    raw_input = raw.get("inputSchema")
+    input_trunc: list[bool] = []
+    tool_fields.extend(
+        (f"input_schema.{path}", val)
+        for path, val in extract_json_text_entries(
+            raw_input,
+            max_depth=64,
+            max_entries=budget,
+            truncated=input_trunc,
+            mask_unknown_keys=True,
+        )
+    )
+    if input_trunc:
+        _record_limit("text-poisoning scan truncated (inputSchema string budget reached)")
+
+    extra_fields = {k: v for k, v in raw.items() if k not in {"name", "description", "inputSchema"}}
+    extra_trunc: list[bool] = []
+    tool_fields.extend(
+        extract_json_text_entries(
+            extra_fields,
+            max_depth=64,
+            max_entries=budget,
+            truncated=extra_trunc,
+            mask_unknown_keys=True,
+        )
+    )
+    if extra_trunc:
+        _record_limit("text-poisoning scan truncated (extra-field string budget reached)")
+
+    tool_hits: list[TextPoisoningHit] = []
+    matched_values: list[tuple[str, list[TextPoisoningHit]]] = []
+    parts: list[str] = []
+    for field_where, field_text in tool_fields:
+        if field_text:
+            parts.append(field_text)
+            fh = _scan_field(field_text, field_where)
+            tool_hits.extend(fh)
+            if fh:
+                matched_values.append((field_text, fh))
+
+    sidenote_trunc: list[bool] = []
+    raw_ann = raw.get("annotations")
+    try:
+        tool_hits.extend(
+            check_sidenote_tool_schema(
+                raw_input if isinstance(raw_input, dict) else None,
+                "\n".join(parts),
+                raw_ann if isinstance(raw_ann, dict) else None,
+                surface=safe_surface,
+                existing_hits=tool_hits,
+                matched_values=matched_values,
+                truncated=sidenote_trunc,
+                mask_unknown_keys=True,
+            )
+        )
+    except (ValueError, RecursionError) as exc:
+        _record_limit(f"text-poisoning sidenote rules could not be applied ({type(exc).__name__})")
+    if sidenote_trunc:
+        _record_limit("text-poisoning scan truncated (schema node budget reached)")
+
+    if not tool_hits:
+        return [], scan_failures
+    sink = ToolComponent(bom_ref="tool:live", name=safe_surface)
+    _append_consolidated_risks(sink, dedupe_live_hits(_redact_live_hits(tool_hits, secret_tuple)))
+    return sink.risks, scan_failures
+
+
+def scan_live_listed_item(
+    raw: Mapping[str, Any],
+    *,
+    surface_label: str,
+    shown_id: str,
+    secrets: Iterable[str] = (),
+    max_entries: int | None = None,
+) -> tuple[list[RiskAssessment], list[str]]:
+    """Scan a single raw prompts/list or resources/templates/list item."""
+    secret_tuple = tuple(secrets)
+    safe_id = redact_text(shown_id, secret_tuple, identifier=True)
+    budget = _LIVE_STRING_BACKSTOP if max_entries is None else max_entries
+    subject = f"served {surface_label} {neutralize(safe_id)[:128]}"
+    scan_failures: list[str] = []
+    item_trunc: list[bool] = []
+    hits: list[TextPoisoningHit] = []
+    for path, text in extract_json_text_entries(
+        raw, max_depth=64, max_entries=budget, truncated=item_trunc, mask_unknown_keys=True
+    ):
+        if text:
+            try:
+                hits.extend(
+                    scan_text_block(
+                        text,
+                        surface=safe_id,
+                        is_tool_surface=True,
+                        where=path,
+                    )
+                )
+            except (ValueError, RecursionError) as exc:
+                entry = (
+                    f"{subject}: text-poisoning rules could not be applied ({type(exc).__name__})"
+                )
+                if entry not in scan_failures:
+                    scan_failures.append(entry)
+    if item_trunc:
+        scan_failures.append(
+            f"{subject}: text-poisoning scan truncated (descriptor string budget reached)"
+        )
+    if not hits:
+        return [], scan_failures
+    sink = MCPServerComponent(bom_ref="mcp:item", name=safe_id)
+    _append_consolidated_risks(sink, dedupe_live_hits(_redact_live_hits(hits, secret_tuple)))
+    return sink.risks, scan_failures
+
+
+def scan_live_server_surfaces(
+    *,
+    origin: str,
+    server_info: Mapping[str, Any] | None,
+    instructions: str | None,
+    prompts: Sequence[tuple[str, str, Mapping[str, Any]]] | None = None,
+    resource_templates: Sequence[tuple[str, str, Mapping[str, Any]]] | None = None,
+    secrets: Iterable[str] = (),
+    max_entries: int | None = None,
+) -> tuple[list[RiskAssessment], list[str]]:
+    """Scan raw server declarations and consolidate into single per-category risks."""
+    secret_tuple = tuple(secrets)
+    safe_origin = redact_text(origin, secret_tuple)
+    budget = _LIVE_STRING_BACKSTOP if max_entries is None else max_entries
+    server_subject = f"served server {neutralize(safe_origin)}"
+    scan_failures: list[str] = []
+
+    def _record_limit(subject: str, reason: str) -> None:
+        entry = f"{subject}: {reason}"
+        if entry not in scan_failures:
+            scan_failures.append(entry)
+
+    def _scan_field(field_text: str, where: str, subject: str) -> list[TextPoisoningHit]:
+        try:
+            return scan_text_block(
+                field_text,
+                surface=safe_origin,
+                is_tool_surface=True,
+                where=where,
+            )
+        except (ValueError, RecursionError) as exc:
+            _record_limit(
+                subject, f"text-poisoning rules could not be applied ({type(exc).__name__})"
+            )
+            return []
+
+    server_hits: list[TextPoisoningHit] = []
+    if isinstance(instructions, str) and instructions:
+        server_hits.extend(_scan_field(instructions, "instructions", server_subject))
+    if isinstance(server_info, Mapping):
+        info_trunc: list[bool] = []
+        for path, text in extract_json_text_entries(
+            server_info,
+            max_depth=64,
+            max_entries=budget,
+            truncated=info_trunc,
+            mask_unknown_keys=True,
+        ):
+            if text:
+                server_hits.extend(_scan_field(text, f"serverInfo.{path}", server_subject))
+        if info_trunc:
+            _record_limit(
+                server_subject, "text-poisoning scan truncated (serverInfo string budget reached)"
+            )
+
+    for surface_label, items in (
+        ("prompts", prompts),
+        ("resourceTemplates", resource_templates),
+    ):
+        if items:
+            ordered = sorted(items, key=lambda entry: (entry[0], entry[1]))
+            for item_idx, (item_id, _digest, descriptor) in enumerate(ordered):
+                safe_item_id = redact_text(item_id, secret_tuple, identifier=True)
+                item_subject = f"served {surface_label} {neutralize(safe_item_id)[:128]}"
+                item_trunc: list[bool] = []
+                for path, text in extract_json_text_entries(
+                    descriptor,
+                    max_depth=64,
+                    max_entries=budget,
+                    truncated=item_trunc,
+                    mask_unknown_keys=True,
+                ):
+                    if text:
+                        server_hits.extend(
+                            _scan_field(text, f"{surface_label}[{item_idx}].{path}", item_subject)
+                        )
+                if item_trunc:
+                    _record_limit(
+                        item_subject,
+                        "text-poisoning scan truncated (descriptor string budget reached)",
+                    )
+    if not server_hits:
+        return [], scan_failures
+    sink = MCPServerComponent(bom_ref="mcp:live", name=safe_origin)
+    _append_consolidated_risks(
+        sink,
+        dedupe_live_hits(
+            [
+                replace(
+                    hit,
+                    surface=safe_origin,
+                    where=redact_text(hit.where, secret_tuple) if hit.where else "",
+                )
+                for hit in server_hits
+            ]
+        ),
+    )
+    return sink.risks, scan_failures
+
+
+def _scan_component_fields(
+    comp: ComponentWithRisks, *, truncated: list[bool] | None = None
+) -> list[TextPoisoningHit]:
     if isinstance(comp, ToolComponent):
         surface = comp.source_path or comp.name
         hits: list[TextPoisoningHit] = []
-        parts: list[str] = []
+        matched_values: list[tuple[str, list[TextPoisoningHit]]] = []
         fields = [("description", comp.description_text), ("description", comp.description)]
         fields += [
             (f"input_schema.{path}", val)
@@ -2805,16 +3796,20 @@ def _scan_component_fields(comp: ComponentWithRisks) -> list[TextPoisoningHit]:
         ]
         for field, text in fields:
             if text:
-                parts.append(text)
-                hits.extend(
-                    scan_text_block(text, surface=surface, is_tool_surface=True, where=field)
+                field_hits = scan_text_block(
+                    text, surface=surface, is_tool_surface=True, where=field
                 )
+                hits.extend(field_hits)
+                if field_hits:
+                    matched_values.append((text, field_hits))
         return hits + check_sidenote_tool_schema(
             comp.input_schema,
-            "\n".join(parts),
+            "",
             comp.annotations,
             surface=surface,
             existing_hits=hits,
+            matched_values=matched_values,
+            truncated=truncated,
         )
     if isinstance(comp, A2AServerComponent):
         surface = comp.source_path or comp.agent_card_path or comp.name
@@ -2891,7 +3886,7 @@ class _DeclarationFindings:
     has_tool_schema: bool
     unresolved: bool
     hits: list[TextPoisoningHit] = field(default_factory=list)
-    text_values: list[str] = field(default_factory=list)
+    poison_by_container: dict[int, TextPoisoningHit] = field(default_factory=dict)
     matched_values: list[tuple[str, list[TextPoisoningHit]]] = field(default_factory=list)
 
 
@@ -2904,6 +3899,7 @@ def _scan_structured_source(
     include_keys: bool = False,
     tool_context: bool | None = None,
     raw_matches: _RawMatches | None = None,
+    truncated: list[bool] | None = None,
 ) -> _SourceFindings:
     """Scan a parsed configuration and evaluate each tool's text alongside its own schema.
 
@@ -2919,7 +3915,7 @@ def _scan_structured_source(
     file_owner = _file_level_owner(comps, root_agent)
     fallback = _fallback_component(comps, root_agent) if comps else root_agent
     groups: dict[tuple[str | None, int], _DeclarationFindings] = {}
-    for pointer, value, owner, is_key in _json_strings_with_owners(
+    for pointer, value, owner, parent_id in _json_strings_with_owners(
         parsed, known_names, keys=include_keys
     ):
         target, node, ambiguous = fallback, None, False
@@ -2971,10 +3967,13 @@ def _scan_structured_source(
             where=pointer or ("$" if include_keys else ""),
         )
         group.hits.extend(hits)
-        if raw_matches is not None and hits:
+        if (raw_matches is not None or has_tool_schema) and hits:
             group.matched_values.append((value, hits))
-        if has_tool_schema and not is_key:
-            group.text_values.append(value)
+        if has_tool_schema and parent_id not in group.poison_by_container:
+            for hit in hits:
+                if hit.category == CATEGORY_TOOL_POISONING:
+                    group.poison_by_container[parent_id] = hit
+                    break
     results: _SourceFindings = []
     for ordinal, group in enumerate(groups.values(), start=1):
         target, hits = group.target, group.hits
@@ -2994,10 +3993,13 @@ def _scan_structured_source(
             )
             hits = hits + check_sidenote_tool_schema(
                 schema if isinstance(schema, dict) else None,
-                "\n".join(group.text_values),
+                "",
                 ann if isinstance(ann, dict) else None,
                 surface=rel_path,
                 existing_hits=hits,
+                matched_values=group.matched_values,
+                source_hits=group.poison_by_container,
+                truncated=truncated,
             )
         unresolved = ordinal if group.unresolved else 0
         if raw_matches is not None and group.matched_values:
@@ -3015,6 +4017,8 @@ def _scan_text_source(
     raw_text: str,
     comps: list[ComponentWithRisks],
     root_agent: AgentComponent | None,
+    *,
+    truncated: list[bool] | None = None,
 ) -> _SourceFindings:
     suffix = PurePosixPath(rel_path).suffix.lower()
     is_tool_ctx = any(
@@ -3059,6 +4063,7 @@ def _scan_text_source(
                 include_keys=True,
                 tool_context=is_tool_ctx,
                 raw_matches=raw_matches,
+                truncated=truncated,
             )
         )
     by_target: dict[str | None, tuple[ComponentWithRisks | None, list[TextPoisoningHit]]] = {}
@@ -3149,6 +4154,7 @@ def apply_text_poisoning_rules(
     own_failures: list[str] = []
     own_exclusions: list[str] = []
     scanned_rel_paths: set[str] = set()
+    sidenote_truncated_refs: set[str] = set()
     added = 0
 
     def failed(subject: str, reason: str) -> None:
@@ -3213,30 +4219,47 @@ def apply_text_poisoning_rules(
                             # read. An instruction file named .json is text to its readers.
                             if not all(isinstance(c, _INSTRUCTION_KINDS) for c in comps):
                                 failed(rel_path, "not JSON")
+                    src_trunc: list[bool] = []
                     owned = (
-                        _scan_structured_source(rel_path, parsed, comps, root_agent)
+                        _scan_structured_source(
+                            rel_path, parsed, comps, root_agent, truncated=src_trunc
+                        )
                         if isinstance(parsed, (dict, list))
-                        else _scan_text_source(rel_path, raw_text, comps, root_agent)
+                        else _scan_text_source(
+                            rel_path, raw_text, comps, root_agent, truncated=src_trunc
+                        )
                     )
                     for target, hits in owned:
                         if target is not None:
+                            if src_trunc and hits:
+                                sidenote_truncated_refs.add(target.bom_ref)
                             remember(target, hits)
                         elif hits:
                             failed(rel_path, "finding has no unambiguous component owner")
                             if failures is None:
                                 # The library caller has no diagnostics sink. Carry the
                                 # explicitly file-level risk on a stable existing record.
-                                remember(min(comps, key=_priority_key), hits)
+                                fallback_comp = min(comps, key=_priority_key)
+                                if src_trunc:
+                                    sidenote_truncated_refs.add(fallback_comp.bom_ref)
+                                remember(fallback_comp, hits)
                 except (ValueError, RecursionError) as exc:
                     failed(rel_path, type(exc).__name__)
 
     for comp in components:
         try:
-            remember(comp, _scan_component_fields(comp))
+            comp_trunc: list[bool] = []
+            remember(comp, _scan_component_fields(comp, truncated=comp_trunc))
+            if comp_trunc:
+                sidenote_truncated_refs.add(comp.bom_ref)
         except (ValueError, RecursionError) as exc:
             failed(comp.bom_ref, type(exc).__name__)
         if comp.bom_ref in located_hits:
-            added += _append_consolidated_risks(comp, list(located_hits.pop(comp.bom_ref).values()))
+            added += _append_consolidated_risks(
+                comp,
+                list(located_hits.pop(comp.bom_ref).values()),
+                sidenote_truncated=comp.bom_ref in sidenote_truncated_refs,
+            )
 
     if surfaces is not None:
         surfaces.extend(sorted(scanned_rel_paths))
