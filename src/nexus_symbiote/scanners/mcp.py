@@ -69,9 +69,6 @@ from nexus_symbiote.scanners.base import (
     sanitized_origin,
     source_collection_bytes,
 )
-
-# Re-exported: sources and tests read it from here.
-from nexus_symbiote.scanners.js_comments import without_js_comments as without_js_comments
 from nexus_symbiote.scanners.mcp_credentials import (
     NAMED_CLASS,
     SCHEME_CLASS,

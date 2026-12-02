@@ -37,7 +37,7 @@ from nexus_symbiote import limits
 from nexus_symbiote.core.enums import TrustTier
 from nexus_symbiote.core.models import MCPClientComponent
 from nexus_symbiote.scanners.base import KnownValues, ScanResult, SourceBudget, parse_python
-from nexus_symbiote.scanners.mcp import without_js_comments
+from nexus_symbiote.scanners.js_comments import without_js_comments
 from nexus_symbiote.scanners.python_tools import (
     _AGENT_FACTORIES,
     _DECORATOR_IMPORTS,
