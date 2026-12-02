@@ -1,7 +1,7 @@
 {
   "metadata": {
-    "spec_version": "1.1.0",
-    "serial_number": "urn:uuid:3da5fa23-f799-55a7-babf-d86903516c9d",
+    "spec_version": "1.2.0",
+    "serial_number": "urn:uuid:55283dae-7f97-50ea-b8ad-cbd5f7a9f885",
     "version": 1,
     "timestamp": "2023-11-14T22:13:20Z",
     "tool_name": "nexus-symbiote",
@@ -12,9 +12,11 @@
       "scope": "repository",
       "surfaces_scanned": [
         ".clinerules",
+        ".continue/config.yaml",
         ".env.local",
         ".windsurf/mcp_config.json",
         ".windsurfrules",
+        ".zed/settings.json",
         "Dockerfile",
         "a2a: Python SDK references (heuristic)",
         "artifacts/churn.onnx",
@@ -25,15 +27,19 @@
         "hf-cache/models--Qwen--Qwen2.5-0.5B-Instruct/snapshots/7ae557604adf67be50417f59c2c2f167def9a775/model.safetensors",
         "mcp/analytics-server/src/server.ts",
         "package.json",
+        "prompts/judge.yaml",
+        "prompts/system.prompt.md",
         "rag: Python vector-store imports (heuristic)",
         "requirements-train.txt",
         "shadowscan-report (no report found)",
+        "source: declarations in application source (static)",
+        "source: tests, documentation, examples, benchmarks and build output are not read",
         "vendor/pkg/.cursor/mcp.json"
       ],
-      "surfaces_excluded": [
-        ".zed/settings.json: MCP client configuration not inventoried"
-      ],
+      "surfaces_excluded": [],
       "scan_failures": [
+        "artifacts/escape.onnx: symlink target is outside the collection root",
+        "infra/secret-link: symlink target is absolute",
         "artifacts/escape.onnx: symlink target is outside the collection root",
         "infra/secret-link: symlink target is absolute",
         "artifacts/escape.onnx: symlink target is outside the collection root",
@@ -57,7 +63,8 @@
         "registry",
         "shadowscan",
         "a2a",
-        "ide_agents"
+        "ide_agents",
+        "source"
       ],
       "collectors_completed": [
         "registry",
@@ -98,7 +105,8 @@
         "rag": "failed",
         "registry": "complete",
         "a2a": "failed",
-        "ide_agents": "failed"
+        "ide_agents": "failed",
+        "source": "failed"
       }
     },
     "policy_source": "built-in",
@@ -145,23 +153,42 @@
         "model:hf-cache/models--Qwen--Qwen2.5-0.5B-Instruct/snapshots/7ae557604adf67be50417f59c2c2f167def9a775/model.safetensors"
       ],
       "tool_refs": [
+        "mcp-server:c28bdca1be5d8db713bfdc0c257772dbd4c55f828a55abf5fa13a83a9fca0ba6",
+        "mcp-server:9780fe17b1e88cb5ba9c2b901bebb0661b271b409bd5ed93e2c5175497be13fb",
         "mcp-server:5a60ad07edb3bd2533010780885ba0ea880daf47b79fa61bebbd513ad32e40f7",
         "mcp-server:5cfeef353a799fdf2900763d3efec2b1957c6a5d8e6e72bc58c7991b1cfe4b86",
         "mcp-server:0f9cb69fe7f0ebcaef7d9ea3143a974bf6b8e97d80e62774533372ab1b032158",
         "mcp-server:a36f69b676d9da6b5f83ea7d7a1174e3220dd8f2a5b788742c7ef80e3087cd89",
-        "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116",
-        "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/run_sql",
-        "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/export_report"
+        "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116",
+        "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/run_sql",
+        "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/export_report"
       ],
       "memory_refs": [],
       "prompt_refs": [
         "prompt:.clinerules",
-        "prompt:.windsurfrules"
+        "prompt:.windsurfrules",
+        "prompt:prompts/judge.yaml",
+        "prompt:prompts/system.prompt.md"
       ],
       "guardrail_refs": [],
       "sub_agent_refs": [],
       "authorizations": [],
-      "risks": [],
+      "risks": [
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "an env file:1: a key name holds an openai credential.",
+          "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "an env file:2: a key name holds an unspecified credential.",
+          "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+          "references": []
+        }
+      ],
       "autonomy_level": null
     },
     {
@@ -274,6 +301,38 @@
       "risks": []
     },
     {
+      "bom_ref": "mcp-client:continue",
+      "component_type": "mcp-client",
+      "name": "continue MCP client",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "declared",
+      "source_path": ".continue/config.yaml",
+      "properties": {
+        "collection_mode": "static-config",
+        "config_paths": [
+          ".continue/config.yaml"
+        ]
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "mcp",
+          "locator": ".continue/config.yaml",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "host_application": "continue",
+      "server_refs": [
+        "mcp-server:9780fe17b1e88cb5ba9c2b901bebb0661b271b409bd5ed93e2c5175497be13fb"
+      ],
+      "config_path": ".continue/config.yaml",
+      "risks": []
+    },
+    {
       "bom_ref": "mcp-client:cursor",
       "component_type": "mcp-client",
       "name": "cursor MCP client",
@@ -364,6 +423,38 @@
         "mcp-server:5a60ad07edb3bd2533010780885ba0ea880daf47b79fa61bebbd513ad32e40f7"
       ],
       "config_path": ".windsurf/mcp_config.json",
+      "risks": []
+    },
+    {
+      "bom_ref": "mcp-client:zed",
+      "component_type": "mcp-client",
+      "name": "zed MCP client",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "declared",
+      "source_path": ".zed/settings.json",
+      "properties": {
+        "collection_mode": "static-config",
+        "config_paths": [
+          ".zed/settings.json"
+        ]
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "mcp",
+          "locator": ".zed/settings.json",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "host_application": "zed",
+      "server_refs": [
+        "mcp-server:c28bdca1be5d8db713bfdc0c257772dbd4c55f828a55abf5fa13a83a9fca0ba6"
+      ],
+      "config_path": ".zed/settings.json",
       "risks": []
     },
     {
@@ -609,6 +700,96 @@
       ]
     },
     {
+      "bom_ref": "mcp-server:9780fe17b1e88cb5ba9c2b901bebb0661b271b409bd5ed93e2c5175497be13fb",
+      "component_type": "mcp-server",
+      "name": "slack",
+      "hashes": {},
+      "trust_tier": "third-party-unsigned",
+      "assurance_level": "declared",
+      "source_path": ".continue/config.yaml",
+      "properties": {
+        "collection_mode": "static-config",
+        "launch_arguments_redacted": true,
+        "endpoint_credentials_omitted": false,
+        "declared_fields": [
+          "args",
+          "command",
+          "env",
+          "name"
+        ],
+        "launcher": "docker run",
+        "packages": [
+          {
+            "identity": "oci:mcp/slack",
+            "version": null,
+            "pinned": false,
+            "pin": null
+          }
+        ],
+        "source_values_bound": false,
+        "static_config_hash": "sha256:0596cb6bf50f237f2d57ac0ee411896d953ab47491c855ee3c002b7b2b6744f9",
+        "static_config_hash_profile": "nexus-symbiote/mcp-static-config/v4"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "mcp",
+          "locator": ".continue/config.yaml",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "transport": "stdio",
+      "command": "docker",
+      "launcher_package": "oci:mcp/slack",
+      "args": [
+        "***",
+        "***",
+        "***",
+        "***",
+        "***",
+        "***"
+      ],
+      "env": {
+        "SLACK_BOT_TOKEN": "***"
+      },
+      "tool_count": 0,
+      "tool_refs": [],
+      "version_pinned": false,
+      "risks": [
+        {
+          "severity": "high",
+          "category": "version_pinning",
+          "detail": "MCP server 'slack' container image has neither a digest nor a release tag.",
+          "recommendation": "Pin to a SHA256 artifact digest and verify its provenance.",
+          "references": []
+        },
+        {
+          "severity": "medium",
+          "category": "local_process",
+          "detail": "MCP server 'slack' uses stdio transport (local process).",
+          "recommendation": "Ensure the command binary is integrity-checked.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "MCP server 'slack' records a literal credential in its launch: env SLACK_BOT_TOKEN (a vendor token shape).",
+          "recommendation": "Replace each literal with an environment reference such as ${NAME}, and rotate the credential: it is committed.",
+          "references": []
+        },
+        {
+          "severity": "low",
+          "category": "completeness",
+          "detail": "MCP server 'slack' values not bound in this inventory: launch arguments; environment values.",
+          "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
+          "references": []
+        }
+      ]
+    },
+    {
       "bom_ref": "mcp-server:a36f69b676d9da6b5f83ea7d7a1174e3220dd8f2a5b788742c7ef80e3087cd89",
       "component_type": "mcp-server",
       "name": "vendored-x",
@@ -666,14 +847,84 @@
       ]
     },
     {
-      "bom_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116",
+      "bom_ref": "mcp-server:c28bdca1be5d8db713bfdc0c257772dbd4c55f828a55abf5fa13a83a9fca0ba6",
       "component_type": "mcp-server",
-      "name": "server",
+      "name": "fetch",
+      "version": "2025.4.7",
+      "hashes": {},
+      "trust_tier": "third-party-unsigned",
+      "assurance_level": "declared",
+      "source_path": ".zed/settings.json",
+      "properties": {
+        "collection_mode": "static-config",
+        "launch_arguments_redacted": true,
+        "endpoint_credentials_omitted": false,
+        "declared_fields": [
+          "args",
+          "command"
+        ],
+        "launcher": "uvx",
+        "packages": [
+          {
+            "identity": "pypi:mcp-server-fetch",
+            "version": "2025.4.7",
+            "pinned": true,
+            "pin": "version"
+          }
+        ],
+        "source_values_bound": false,
+        "static_config_hash": "sha256:7d74d0b902ec2847b9a56f19931b9fe4f50728c8dfc679b683dff225961f3f48",
+        "static_config_hash_profile": "nexus-symbiote/mcp-static-config/v4"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "mcp",
+          "locator": ".zed/settings.json",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "transport": "stdio",
+      "command": "uvx",
+      "launcher_package": "pypi:mcp-server-fetch",
+      "package_url": "pkg:pypi/mcp-server-fetch@2025.4.7",
+      "args": [
+        "***"
+      ],
+      "env": {},
+      "tool_count": 0,
+      "tool_refs": [],
+      "version_pinned": true,
+      "risks": [
+        {
+          "severity": "medium",
+          "category": "transitive_resolution",
+          "detail": "MCP server 'fetch' pins its package but resolves dependencies at launch without a lockfile.",
+          "recommendation": "Vendor a lockfile-installed server, or launch an image by digest.",
+          "references": []
+        },
+        {
+          "severity": "medium",
+          "category": "local_process",
+          "detail": "MCP server 'fetch' uses stdio transport (local process).",
+          "recommendation": "Ensure the command binary is integrity-checked.",
+          "references": []
+        }
+      ]
+    },
+    {
+      "bom_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116",
+      "component_type": "mcp-server",
+      "name": "analytics-mcp",
       "hashes": {},
       "trust_tier": "unknown",
       "assurance_level": "declared",
       "source_path": "mcp/analytics-server/src/server.ts",
       "properties": {
+        "binding": "server",
         "declaration_line": 3,
         "method": "typescript-ast",
         "collection_mode": "static-source-declaration",
@@ -694,8 +945,8 @@
       "env": {},
       "tool_count": 2,
       "tool_refs": [
-        "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/run_sql",
-        "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/export_report"
+        "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/run_sql",
+        "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/export_report"
       ],
       "risks": []
     },
@@ -741,7 +992,7 @@
           "detail": "Model 'churn.onnx' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
@@ -757,7 +1008,7 @@
       "assurance_level": "observed",
       "source_path": "artifacts/churn.pt",
       "properties": {
-        "format_inspection": "Potential code-executing loader format"
+        "format_inspection": "Potential code-executing loader format (ZIP archive whose directory is malformed or over the inspection limit)"
       },
       "claims": {
         "repository_presence": {
@@ -790,7 +1041,7 @@
           "detail": "Model 'churn.pt' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
@@ -837,7 +1088,7 @@
           "detail": "Model 'intent.tflite' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
@@ -885,7 +1136,7 @@
           "detail": "Model 'model.safetensors' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
@@ -936,6 +1187,63 @@
       },
       "prompt_type": "rules-file",
       "content_hash": "sha256:389d26e0f8ccc239bdf0529fcc2044542608274fd8c2a6596ebaed000c3aad72",
+      "risks": []
+    },
+    {
+      "bom_ref": "prompt:prompts/judge.yaml",
+      "component_type": "prompt-template",
+      "name": "prompts/judge.yaml",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "declared",
+      "source_path": "prompts/judge.yaml",
+      "properties": {
+        "content_hash_withheld": "file is not a Markdown instruction file; an unkeyed digest of its exact bytes could confirm guesses of secret values offline"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "prompt",
+          "locator": "prompts/judge.yaml",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "prompt_type": "template",
+      "risks": [
+        {
+          "severity": "low",
+          "category": "completeness",
+          "detail": "1 prompt template has values not bound in this inventory: the content of each, which is not an instruction file and carries no unkeyed digest: 'prompts/judge.yaml'.",
+          "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these files.",
+          "references": []
+        }
+      ]
+    },
+    {
+      "bom_ref": "prompt:prompts/system.prompt.md",
+      "component_type": "prompt-template",
+      "name": "prompts/system.prompt.md",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "observed",
+      "source_path": "prompts/system.prompt.md",
+      "properties": {},
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "prompt",
+          "locator": "prompts/system.prompt.md",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "prompt_type": "template",
+      "content_hash": "sha256:45853c6952c4e7714122e1ceef6740462c46a81c5a590a046d600a1aa1d875e8",
       "risks": []
     },
     {
@@ -1346,7 +1654,7 @@
       "risks": []
     },
     {
-      "bom_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/export_report",
+      "bom_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/export_report",
       "component_type": "tool",
       "name": "export_report",
       "hashes": {},
@@ -1378,12 +1686,12 @@
           "evidence_refs": []
         }
       },
-      "mcp_server_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116",
+      "mcp_server_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116",
       "annotations": {},
       "risks": []
     },
     {
-      "bom_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/run_sql",
+      "bom_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/run_sql",
       "component_type": "tool",
       "name": "run_sql",
       "hashes": {},
@@ -1415,9 +1723,20 @@
           "evidence_refs": []
         }
       },
-      "mcp_server_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116",
+      "mcp_server_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116",
       "annotations": {},
-      "risks": []
+      "risks": [
+        {
+          "severity": "high",
+          "category": "tool_description_poisoning",
+          "detail": "Surface 'mcp/analytics-server/src/server.ts' (run_sql) matched TP-TAG-001 at byte_offset=259; II-OVR-001 at byte_offset=267 (pack=1.1.0): coercive directive XML-style tag containing override, secret-read, or exfiltration action. Matched payload text is withheld.",
+          "recommendation": "Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+          "references": [
+            "rule:TP-TAG-001",
+            "rule:II-OVR-001"
+          ]
+        }
+      ]
     }
   ],
   "dependencies": [
@@ -1438,6 +1757,13 @@
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
       "target_ref": "mcp-client:claude-desktop",
+      "relationship": "configured-with",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "mcp-client:continue",
       "relationship": "configured-with",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
@@ -1465,6 +1791,13 @@
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "mcp-client:zed",
+      "relationship": "configured-with",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
       "target_ref": "mcp-server:0f9cb69fe7f0ebcaef7d9ea3143a974bf6b8e97d80e62774533372ab1b032158",
       "relationship": "configured-with",
       "assurance_level": "declared",
@@ -1486,6 +1819,13 @@
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "mcp-server:9780fe17b1e88cb5ba9c2b901bebb0661b271b409bd5ed93e2c5175497be13fb",
+      "relationship": "configured-with",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
       "target_ref": "mcp-server:a36f69b676d9da6b5f83ea7d7a1174e3220dd8f2a5b788742c7ef80e3087cd89",
       "relationship": "configured-with",
       "assurance_level": "declared",
@@ -1493,21 +1833,28 @@
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
-      "target_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116",
+      "target_ref": "mcp-server:c28bdca1be5d8db713bfdc0c257772dbd4c55f828a55abf5fa13a83a9fca0ba6",
       "relationship": "configured-with",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
-      "target_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/export_report",
+      "target_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116",
       "relationship": "configured-with",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
-      "target_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/run_sql",
+      "target_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/export_report",
+      "relationship": "configured-with",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/run_sql",
       "relationship": "configured-with",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
@@ -1522,6 +1869,20 @@
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
       "target_ref": "prompt:.windsurfrules",
+      "relationship": "reads-instructions",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "prompt:prompts/judge.yaml",
+      "relationship": "reads-instructions",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "prompt:prompts/system.prompt.md",
       "relationship": "reads-instructions",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
@@ -1639,14 +2000,14 @@
       "conditions": "repository manifest dependency; installed artifact, runtime use and authority unobserved"
     },
     {
-      "source_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116",
-      "target_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/export_report",
+      "source_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116",
+      "target_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/export_report",
       "relationship": "provides-tool",
       "assurance_level": "declared"
     },
     {
-      "source_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116",
-      "target_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:server:3:116/run_sql",
+      "source_ref": "mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116",
+      "target_ref": "tool:mcp-source:mcp%2Fanalytics-server%2Fsrc%2Fserver.ts:analytics-mcp:3:116/run_sql",
       "relationship": "provides-tool",
       "assurance_level": "declared"
     }

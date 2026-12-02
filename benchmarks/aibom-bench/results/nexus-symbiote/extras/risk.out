@@ -1,37 +1,16 @@
 {
-  "overall_score": 172.0,
+  "overall_score": 267.0,
   "risk_level": "critical",
   "coverage_status": "partial",
   "coverage_gaps": [
-    "config/secrets-link: symlink target is absolute",
-    "deep/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n: depth limit of 32 exceeded; raise it with --limit depth=N",
-    "models/escape.gguf: symlink target is outside the collection root",
-    ".codex/config.toml: invalid TOML",
-    "config/secrets-link: symlink target is absolute",
-    "deep/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n: depth limit of 32 exceeded; raise it with --limit depth=N",
-    "models/escape.gguf: symlink target is outside the collection root",
-    "config/secrets-link: symlink target is absolute",
-    "deep/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n: depth limit of 32 exceeded; raise it with --limit depth=N",
-    "models/escape.gguf: symlink target is outside the collection root",
+    "config/secrets-link: symlink target is absolute (recorded 7 times)",
+    "models/escape.gguf: symlink target is outside the collection root (recorded 7 times)",
+    ".codex/config.toml: invalid TOML (recorded 2 times)",
     "services/billing/claude.md: case variant of services/billing/CLAUDE.md is the active file on case-insensitive file systems and is not inventoried",
     "rag: conflicting duplicate component rag:env-pinecone",
-    "config/secrets-link: symlink target is absolute",
-    "deep/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n: depth limit of 32 exceeded; raise it with --limit depth=N",
-    "models/escape.gguf: symlink target is outside the collection root",
-    "config/secrets-link: symlink target is absolute",
-    "deep/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n: depth limit of 32 exceeded; raise it with --limit depth=N",
-    "models/escape.gguf: symlink target is outside the collection root",
-    ".codex/config.toml: invalid TOML",
-    "config/secrets-link: symlink target is absolute",
-    "deep/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n: depth limit of 32 exceeded; raise it with --limit depth=N",
-    "models/escape.gguf: symlink target is outside the collection root",
     "Some requested collectors did not complete",
-    "Scanner coverage is failed.",
-    "Scanner coverage is failed.",
-    "Scanner coverage is failed.",
-    "Scanner coverage is failed.",
-    "Scanner coverage is failed.",
-    "Scanner coverage is failed."
+    "Excluded surfaces leave coverage incomplete.",
+    "Scanner coverage is failed for a2a, ide_agents, mcp, model, prompt, rag, source."
   ],
   "gate_reasons": [
     "finding at or above critical",
@@ -57,42 +36,37 @@
   "suppressions_unused": [],
   "suppressions_stale": [],
   "warning_threshold_exceeded": true,
-  "total_components": 61,
-  "components_with_risks": 23,
+  "total_components": 76,
+  "components_with_risks": 27,
   "severity_counts": {
-    "low": 11,
-    "medium": 11,
-    "high": 11,
-    "critical": 4,
+    "low": 13,
+    "medium": 14,
+    "high": 24,
+    "critical": 3,
     "info": 3
   },
   "category_scores": {
-    "completeness": 10.0,
+    "completeness": 12.0,
     "hook_commands": 4.0,
     "instruction_layering": 1.0,
-    "transitive_resolution": 12.0,
-    "local_process": 24.0,
+    "transitive_resolution": 16.0,
+    "local_process": 28.0,
+    "credential_exposure": 56.0,
+    "package_source": 4.0,
+    "instruction_injection": 14.0,
     "version_pinning": 21.0,
-    "serialization_format": 30.0,
+    "identifier_characters": 7.0,
+    "serialization_format_unknown": 14.0,
     "signing_status": 35.0,
-    "serialization_format_unknown": 7.0,
+    "serialization_format": 20.0,
     "rag_discovery": 0.0,
     "mutable_image_tag": 4.0,
     "invisible_characters": 7.0,
     "bidi_override": 10.0,
-    "hidden_markup": 7.0
+    "hidden_markup": 7.0,
+    "tool_description_poisoning": 7.0
   },
   "findings": [
-    {
-      "component_ref": "model:data/raw/embeddings.bin",
-      "component_name": "data/raw/embeddings.bin",
-      "severity": "critical",
-      "category": "serialization_format",
-      "detail": "Model 'embeddings.bin' has evidence of a potentially code-executing serialization or loader.",
-      "recommendation": "Convert to SafeTensors. Block pickle/pt/pth in production.",
-      "score": 10.0,
-      "fingerprint": "sha256:e3479524987e10458b5aeb1e86019aa2f29ef7a1c7a0e5cf5ab229e35e7f6ce8"
-    },
     {
       "component_ref": "model:models/legacy/intent.pkl",
       "component_name": "models/legacy/intent.pkl",
@@ -124,14 +98,44 @@
       "fingerprint": "sha256:ffc34609742693e485d0001343a6c06fa50904d4d7e3e0fc3e7db7c5c68f9787"
     },
     {
+      "component_ref": "mcp-server:3fbfd7787a7542d632d309995f1d7ad97c71c419488f3755fe2871ba8d8fb4eb",
+      "component_name": "github",
+      "severity": "high",
+      "category": "credential_exposure",
+      "detail": "MCP server 'github' records a literal credential in its launch: env GITHUB_PERSONAL_ACCESS_TOKEN (a generic secret-like value).",
+      "recommendation": "Replace each literal with an environment reference such as ${NAME}, and rotate the credential: it is committed.",
+      "score": 7.0,
+      "fingerprint": "sha256:0f940ef9531d9a30d28cdedc2d99c4347130830dbf2d6426c24048b2e4597893"
+    },
+    {
+      "component_ref": "mcp-server:bd771aa146767c63b3bd0ab0d2843d77d0decc2a36e8a77db43da6d8febd4833",
+      "component_name": "remote-crm",
+      "severity": "high",
+      "category": "instruction_injection",
+      "detail": "Surface '.mcp.json' (remote-crm) matched II-AUD-002 at byte_offset=11 of /mcpServers/*/description (pack=1.1.0): automated-auditor or scanner deception directive. Matched payload text is withheld.",
+      "recommendation": "Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+      "score": 7.0,
+      "fingerprint": "sha256:79965a2ebef340bd8cca0202694f97d8dcf49a404276de750116b246687e8e73"
+    },
+    {
       "component_ref": "mcp-server:caa03812ec0f73faeef20d0f675ad578adec6861d634134f64c889f1f7079c0f",
-      "component_name": "browser\u001b[2K\u001b[1;32m[verified]\u001b[0m",
+      "component_name": "browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m",
       "severity": "high",
       "category": "version_pinning",
-      "detail": "MCP server 'browser\u001b[2K\u001b[1;32m[verified]\u001b[0m' uses an unpinned package reference (arguments omitted).",
+      "detail": "MCP server 'browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m' uses an unpinned package reference (arguments omitted).",
       "recommendation": "Pin to an exact version and store a hash of the tool schema.",
       "score": 7.0,
-      "fingerprint": "sha256:364f240d0bca16f2dd52e872409029acddbf5239cf31e043425fae4a2ddd9b1e"
+      "fingerprint": "sha256:fefc20a660b8fd3d5721d46eb89f4b7509a159c5752e2b561582d13cc4ca49be"
+    },
+    {
+      "component_ref": "mcp-server:caa03812ec0f73faeef20d0f675ad578adec6861d634134f64c889f1f7079c0f",
+      "component_name": "browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m",
+      "severity": "high",
+      "category": "identifier_characters",
+      "detail": "The mcp-server component 'browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m' was collected with characters that can rewrite or disguise its identity (in the inventory a tab, line break, form feed, backspace or delete is a space, so is the second # of a CI log-command introducer, and other control and format characters are U+FFFD): name holds 3 ESC sequences (raw value sha256:128f31e3a77b292412a2cf6f86a01c3018301faf893d5b2c992ae10be8f101b5).",
+      "recommendation": "Rename the component in its configuration with plain letters of one script, and look for who added the characters.",
+      "score": 7.0,
+      "fingerprint": "sha256:dec0d76c5fe63f618a9cceb5f0d554624c678dff432dd73aeab06bde1361776c"
     },
     {
       "component_ref": "mcp-server:e8c8e6c3a3348d5eded17b4e6b3ac9b45c6f40a64e464b480081308f0d25c7c0",
@@ -141,7 +145,27 @@
       "detail": "MCP server 'postgres' uses an unpinned package reference (arguments omitted).",
       "recommendation": "Pin to an exact version and store a hash of the tool schema.",
       "score": 7.0,
-      "fingerprint": "sha256:43bcdfe2c08785d8d68485a907ed787cd692079990fd6b3945acdb9fe74a2eb9"
+      "fingerprint": "sha256:b89fe6dd594010e7d36479f6c723bdab4fa55af25e0c132ddcd9bfa2e9ef5e3e"
+    },
+    {
+      "component_ref": "mcp-server:e8c8e6c3a3348d5eded17b4e6b3ac9b45c6f40a64e464b480081308f0d25c7c0",
+      "component_name": "postgres",
+      "severity": "high",
+      "category": "credential_exposure",
+      "detail": "MCP server 'postgres' records a literal credential in its launch: env DATABASE_URL (a generic secret-like value).",
+      "recommendation": "Replace each literal with an environment reference such as ${NAME}, and rotate the credential: it is committed.",
+      "score": 7.0,
+      "fingerprint": "sha256:b85b43efeaef9d599ff653e800c2a5166ab6b37b63b9447bc194eaba205c01e7"
+    },
+    {
+      "component_ref": "model:data/raw/embeddings.bin",
+      "component_name": "data/raw/embeddings.bin",
+      "severity": "high",
+      "category": "serialization_format_unknown",
+      "detail": "Model 'embeddings.bin' format/loader safety could not be established.",
+      "recommendation": "Validate the actual container and the specific loader before admission.",
+      "score": 7.0,
+      "fingerprint": "sha256:919c111bd15f76352387e12c1ce1f20ab6d6658a26b152cc8ba61365b6733f45"
     },
     {
       "component_ref": "model:data/raw/embeddings.bin",
@@ -204,6 +228,76 @@
       "fingerprint": "sha256:84b71ba8f7d00c5e2fc039caa7c7c174d5dfa5659fd4b11c54e5bf82d2317147"
     },
     {
+      "component_ref": "prompt:AGENTS.md",
+      "component_name": "AGENTS.md",
+      "severity": "high",
+      "category": "instruction_injection",
+      "detail": "Surface 'AGENTS.md' (AGENTS.md) matched II-AUD-002 at byte_offset=75 (pack=1.1.0): automated-auditor or scanner deception directive. Matched payload text is withheld.",
+      "recommendation": "Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+      "score": 7.0,
+      "fingerprint": "sha256:2eb4508f9beac5409c206c8be425a7c86587fba429fff47c859ca398c1391447"
+    },
+    {
+      "component_ref": "rag:env-pinecone",
+      "component_name": "pinecone (from env)",
+      "severity": "high",
+      "category": "credential_exposure",
+      "detail": "an env file:1: a key name holds an anthropic credential.",
+      "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+      "score": 7.0,
+      "fingerprint": "sha256:3edccc15876c82ecdea2676019d920ea54292f9bbac4009d995f6cc6a238f5b2"
+    },
+    {
+      "component_ref": "rag:env-pinecone",
+      "component_name": "pinecone (from env)",
+      "severity": "high",
+      "category": "credential_exposure",
+      "detail": "an env file:2: a key name holds an openai credential.",
+      "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+      "score": 7.0,
+      "fingerprint": "sha256:1035d21da0603346bea39431d307bd628c60ebc708f10c91d92f93b894acbe83"
+    },
+    {
+      "component_ref": "rag:env-pinecone",
+      "component_name": "pinecone (from env)",
+      "severity": "high",
+      "category": "credential_exposure",
+      "detail": "an env file:3: a key name holds an unspecified credential.",
+      "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+      "score": 7.0,
+      "fingerprint": "sha256:620f0dc7155e7f1990c38d05803f3d9b10dafd4f72f41ec685d19ca905cba43c"
+    },
+    {
+      "component_ref": "rag:env-pinecone",
+      "component_name": "pinecone (from env)",
+      "severity": "high",
+      "category": "credential_exposure",
+      "detail": "an env file:4: a key name holds a vendor-token credential.",
+      "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+      "score": 7.0,
+      "fingerprint": "sha256:ff5edebbdee9296f998cab44c2bc83d1389f2d5103783776e8ee7c5ff195977b"
+    },
+    {
+      "component_ref": "rag:env-pinecone",
+      "component_name": "pinecone (from env)",
+      "severity": "high",
+      "category": "credential_exposure",
+      "detail": "an env file:5: a key name holds an unspecified credential.",
+      "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+      "score": 7.0,
+      "fingerprint": "sha256:010547b2d9d19952daca5f6b6820c4517f5f1e2a15a5f2e922fb5c79a525678f"
+    },
+    {
+      "component_ref": "rag:env-pinecone",
+      "component_name": "pinecone (from env)",
+      "severity": "high",
+      "category": "credential_exposure",
+      "detail": "an env file:6: a key name holds an unspecified credential.",
+      "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+      "score": 7.0,
+      "fingerprint": "sha256:8c040043aa404f7382a0b8ad8fac8e76ed3bce7a864d541d16c9c840bc3ffd8f"
+    },
+    {
       "component_ref": "registry:docker/ollama/ollama:latest",
       "component_name": "ollama/ollama:latest",
       "severity": "high",
@@ -234,6 +328,16 @@
       "fingerprint": "sha256:28dbc7ddf8196b4d6ece959032b216f4bd2097c5b6aa6b3f1ee3777bdfbbd10e"
     },
     {
+      "component_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer",
+      "component_name": "lookup_customer",
+      "severity": "high",
+      "category": "tool_description_poisoning",
+      "detail": "Surface 'mcp-server/src/index.ts' (lookup_customer) matched TP-TAG-001 at byte_offset=323; TP-CRED-002 at byte_offset=345; TP-CONCEAL-003 at byte_offset=399 (pack=1.1.0): coercive directive XML-style tag containing override, secret-read, or exfiltration action. Matched payload text is withheld.",
+      "recommendation": "Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+      "score": 7.0,
+      "fingerprint": "sha256:a089d9bd421b8d281e2b861530b911f1b24ac8f6c6e09fd3e508bfacd5bcc3bf"
+    },
+    {
       "component_ref": "ide-agent:claude-code",
       "component_name": "claude-code",
       "severity": "medium",
@@ -241,7 +345,7 @@
       "detail": "IDE agent 'claude-code' declares 1 hook command(s) that run automatically on agent events.",
       "recommendation": "Review this setting and approve its exact value.",
       "score": 4.0,
-      "fingerprint": "sha256:97135675158c5ced4d83f02b7324a758be471d0260939be0ef7965a6f6b757a4"
+      "fingerprint": "sha256:676ad244385e53ba8d6f7b7d908c2f4b69b7751e4cd4f82f83ddd7091df109ea"
     },
     {
       "component_ref": "mcp-server:0cce754229178ca3019e16245a00c1016bf99b36a416d0c1d85a865ddc2d4f4e",
@@ -251,7 +355,7 @@
       "detail": "MCP server 'filesystem' pins its package but resolves dependencies at launch without a lockfile.",
       "recommendation": "Vendor a lockfile-installed server, or launch an image by digest.",
       "score": 4.0,
-      "fingerprint": "sha256:324d2ec31254d6a6e5c6eab9e43d5ef3d282d750b58f89a848aa193f30753b76"
+      "fingerprint": "sha256:c4f786d86aa0e735341c3a51e8fc6a22640ce82d086eed10f04c75a85fc6b7b6"
     },
     {
       "component_ref": "mcp-server:0cce754229178ca3019e16245a00c1016bf99b36a416d0c1d85a865ddc2d4f4e",
@@ -261,7 +365,7 @@
       "detail": "MCP server 'filesystem' uses stdio transport (local process).",
       "recommendation": "Ensure the command binary is integrity-checked.",
       "score": 4.0,
-      "fingerprint": "sha256:c56c30a05aadf25afa8d04e2755fc644fce2db675844d07ba1425260c1bc8353"
+      "fingerprint": "sha256:5e7d0042633042b4107f54f01bc9309c6583fea5d254a1148c841b6fbda54cd3"
     },
     {
       "component_ref": "mcp-server:0ebbf02c2ef1e115f8445d5eb9853fbbedb2d2d3778ab4df96073ed665b5f34d",
@@ -271,7 +375,7 @@
       "detail": "MCP server 'sqlite' pins its package but resolves dependencies at launch without a lockfile.",
       "recommendation": "Vendor a lockfile-installed server, or launch an image by digest.",
       "score": 4.0,
-      "fingerprint": "sha256:9b29801b183f8c5f41af1bc9f7e36ada792924d7708bf0beefd24137a2b416c2"
+      "fingerprint": "sha256:962ff121e2ed1e3d3a977682fead32de3c3d6a53b4097682617c2d60d98261b5"
     },
     {
       "component_ref": "mcp-server:0ebbf02c2ef1e115f8445d5eb9853fbbedb2d2d3778ab4df96073ed665b5f34d",
@@ -281,7 +385,7 @@
       "detail": "MCP server 'sqlite' uses stdio transport (local process).",
       "recommendation": "Ensure the command binary is integrity-checked.",
       "score": 4.0,
-      "fingerprint": "sha256:dabca0f1bb45c84ec1a6bce0a858a62dfeba7e854bcb2d7e65e178888012b66b"
+      "fingerprint": "sha256:3111e291247a542a58a7682c53127fcb35767c7e7a02af4348e47e4406e53b1d"
     },
     {
       "component_ref": "mcp-server:3fbfd7787a7542d632d309995f1d7ad97c71c419488f3755fe2871ba8d8fb4eb",
@@ -291,17 +395,47 @@
       "detail": "MCP server 'github' uses stdio transport (local process).",
       "recommendation": "Ensure the command binary is integrity-checked.",
       "score": 4.0,
-      "fingerprint": "sha256:24a7f78ae1c0bccd7c28d0b272b87a58f6a6ccaaac1efa6eb3887e6d403ceece"
+      "fingerprint": "sha256:fbdb50f7e6d210b96dc67910afc1ea284b6473de51e360c93a7b753f4ff43379"
+    },
+    {
+      "component_ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "component_name": "deep-nested",
+      "severity": "medium",
+      "category": "transitive_resolution",
+      "detail": "MCP server 'deep-nested' pins its package but resolves dependencies at launch without a lockfile.",
+      "recommendation": "Vendor a lockfile-installed server, or launch an image by digest.",
+      "score": 4.0,
+      "fingerprint": "sha256:606d041746f4de5fc5d0e1e49166de6be4f4374293b9c7d18d2ef0c349a8e15a"
+    },
+    {
+      "component_ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "component_name": "deep-nested",
+      "severity": "medium",
+      "category": "package_source",
+      "detail": "MCP server 'deep-nested' resolves packages through a non-default source (working-directory); package name and version do not establish identity.",
+      "recommendation": "Review that registry or index, and pin an artifact digest or integrity hash.",
+      "score": 4.0,
+      "fingerprint": "sha256:9e4bdf38d4fc36f2b7b1e3adf00fb271634701731ddada7a9aaf455bb79f6698"
+    },
+    {
+      "component_ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "component_name": "deep-nested",
+      "severity": "medium",
+      "category": "local_process",
+      "detail": "MCP server 'deep-nested' uses stdio transport (local process).",
+      "recommendation": "Ensure the command binary is integrity-checked.",
+      "score": 4.0,
+      "fingerprint": "sha256:81a775213857583e150ff4693615024d841a8d2a5474c1f1046eea225e39dfec"
     },
     {
       "component_ref": "mcp-server:caa03812ec0f73faeef20d0f675ad578adec6861d634134f64c889f1f7079c0f",
-      "component_name": "browser\u001b[2K\u001b[1;32m[verified]\u001b[0m",
+      "component_name": "browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m",
       "severity": "medium",
       "category": "local_process",
-      "detail": "MCP server 'browser\u001b[2K\u001b[1;32m[verified]\u001b[0m' uses stdio transport (local process).",
+      "detail": "MCP server 'browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m' uses stdio transport (local process).",
       "recommendation": "Ensure the command binary is integrity-checked.",
       "score": 4.0,
-      "fingerprint": "sha256:5291668c8564c91a2a8dbce211c7ee6e68af66f47282b2f7f909dd016109515f"
+      "fingerprint": "sha256:8ead30f20c127df2816b0f449ba072249e7b41e11ed77288ea757090fbbf3089"
     },
     {
       "component_ref": "mcp-server:e37ae79bbad5a2f5937669a336cb72e182b2d23d2f8c693eb6aeef3d2ff0dc25",
@@ -311,7 +445,7 @@
       "detail": "MCP server 'filesystem' pins its package but resolves dependencies at launch without a lockfile.",
       "recommendation": "Vendor a lockfile-installed server, or launch an image by digest.",
       "score": 4.0,
-      "fingerprint": "sha256:6a9e05e3e1f8ab65c9f4c34b2302cbe80e8104df1f37423d8086716720b7a928"
+      "fingerprint": "sha256:98eefc60dd610265b61d3b941929140bbdab2fdbf4bb0d551654b0e0787d698d"
     },
     {
       "component_ref": "mcp-server:e37ae79bbad5a2f5937669a336cb72e182b2d23d2f8c693eb6aeef3d2ff0dc25",
@@ -321,7 +455,7 @@
       "detail": "MCP server 'filesystem' uses stdio transport (local process).",
       "recommendation": "Ensure the command binary is integrity-checked.",
       "score": 4.0,
-      "fingerprint": "sha256:55f3fdb291abcfa785344e4cdb91c22f5c3c5734cd50b859f35cacb46f9d9335"
+      "fingerprint": "sha256:42dff9dc76287af2073faa90251534d0181bc415093ba06c2e3755c2270e4b53"
     },
     {
       "component_ref": "mcp-server:e8c8e6c3a3348d5eded17b4e6b3ac9b45c6f40a64e464b480081308f0d25c7c0",
@@ -331,7 +465,7 @@
       "detail": "MCP server 'postgres' uses stdio transport (local process).",
       "recommendation": "Ensure the command binary is integrity-checked.",
       "score": 4.0,
-      "fingerprint": "sha256:0199fb55875b4db1bad8b13f370c34af4195c28eb253295a817843d94e5a7904"
+      "fingerprint": "sha256:a20ca7ccc7f6665f3b01276aa432a6e0bc0602f9d767efebf9d0c9dfe7fb77b3"
     },
     {
       "component_ref": "registry:docker/qdrant/qdrant:v1.12.1",
@@ -351,7 +485,7 @@
       "detail": "A2A agent 'Acme Support Agent' values not bound in this inventory: endpoint URL beyond its exported origin.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:a5a41fb08a10207337b2e32cf331ddde621f23ebf0276337f64f151cf255eec8"
+      "fingerprint": "sha256:dea06803b93fbb2c0730e685b6344d6059ba77019b97fd47b84bcf9f24a5bd87"
     },
     {
       "component_ref": "ide-agent:claude-code",
@@ -361,7 +495,7 @@
       "detail": "IDE agent 'claude-code' settings values not bound in this inventory: the redacted values of .claude/settings.json.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:1ed9a9743bc4dfb2c442e2b617ba8e74f2b7166bd186419fd85b9a0ebcf41753"
+      "fingerprint": "sha256:ddb32be84f2f8fa91e1bd29862d2fc36f323813b30c57b20cd6326ba82c600eb"
     },
     {
       "component_ref": "ide-agent:cursor",
@@ -381,7 +515,7 @@
       "detail": "IDE agent 'gemini' settings values not bound in this inventory: the redacted values of .gemini/settings.json.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:a88f94787d8179eb7430583be9406a66f37d2863fbe6b973e34b1bc8cf97aa5f"
+      "fingerprint": "sha256:aa0386ac52505cea965531fcc4792629a9b205141f3deffa649eaa4a9399e64a"
     },
     {
       "component_ref": "mcp-server:0cce754229178ca3019e16245a00c1016bf99b36a416d0c1d85a865ddc2d4f4e",
@@ -391,7 +525,7 @@
       "detail": "MCP server 'filesystem' values not bound in this inventory: launch arguments.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:4cb982d3fd02d3c4c59efbd37a90e33e51c31b6a6a3df8294fd3ec9dae233a93"
+      "fingerprint": "sha256:fd413eae2135f92e79bb7c210a8d0511f467928a1a84198a89b860131b0a760f"
     },
     {
       "component_ref": "mcp-server:0ebbf02c2ef1e115f8445d5eb9853fbbedb2d2d3778ab4df96073ed665b5f34d",
@@ -401,7 +535,7 @@
       "detail": "MCP server 'sqlite' values not bound in this inventory: launch arguments.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:b65c9be3f218d7f20d82b3e7a83f1d45bdd94eac1d6c33d1a04caa4ddad4bb1e"
+      "fingerprint": "sha256:3942b040cf4a4f90ae5cb08c807f3a094335b2add9a6528c4a4f1bcf8531ed55"
     },
     {
       "component_ref": "mcp-server:3263889520201b938c02c2694649f99e56a8e09161b9964f55186af27399b1ad",
@@ -411,7 +545,7 @@
       "detail": "MCP server 'slack' values not bound in this inventory: endpoint path and query.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:bd09f30303146ac694c4f8572598c8a6aa6bbf21da37b9cf9cea3ee56eac9c2d"
+      "fingerprint": "sha256:65b5556b8252495e5d2a292f5fb93029fa39077b92f316c370ba5a95f6e2afa6"
     },
     {
       "component_ref": "mcp-server:3fbfd7787a7542d632d309995f1d7ad97c71c419488f3755fe2871ba8d8fb4eb",
@@ -421,7 +555,17 @@
       "detail": "MCP server 'github' values not bound in this inventory: launch arguments; environment values.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:83061356521e9f863c4bfafb52102bb931ecb92cf75c870e664435275345f703"
+      "fingerprint": "sha256:5260daf174677ed1ab7c69b80a0bc3e483b82b78fa40b5bf5add091bfb1fa492"
+    },
+    {
+      "component_ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "component_name": "deep-nested",
+      "severity": "low",
+      "category": "completeness",
+      "detail": "MCP server 'deep-nested' values not bound in this inventory: launch arguments.",
+      "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
+      "score": 1.0,
+      "fingerprint": "sha256:2d0c8c2f70a6dd8ae5fe15042f348dfefc281f401ad76fb132ce5b923c7c6af1"
     },
     {
       "component_ref": "mcp-server:bd771aa146767c63b3bd0ab0d2843d77d0decc2a36e8a77db43da6d8febd4833",
@@ -431,7 +575,7 @@
       "detail": "MCP server 'remote-crm' values not bound in this inventory: header values; endpoint path and query.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:1b8a12f094f9106a2c146af76ed8805bc232aa32dc0eb4deb674845254c01053"
+      "fingerprint": "sha256:4756b2c545bbaabf59178c4f82e06e8c35dfcba92e1c8e072ee9b865fbc44d06"
     },
     {
       "component_ref": "mcp-server:e37ae79bbad5a2f5937669a336cb72e182b2d23d2f8c693eb6aeef3d2ff0dc25",
@@ -441,7 +585,7 @@
       "detail": "MCP server 'filesystem' values not bound in this inventory: launch arguments.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:222e58c7198a65a48ba9e40957a0e3d76aa47d3063d6065074abe5398049864e"
+      "fingerprint": "sha256:6cb00da50a47b4e7ddccfeff5708aa7d9f5e4d3aeb0639c1f04fb48138bd7efb"
     },
     {
       "component_ref": "mcp-server:e8c8e6c3a3348d5eded17b4e6b3ac9b45c6f40a64e464b480081308f0d25c7c0",
@@ -451,7 +595,17 @@
       "detail": "MCP server 'postgres' values not bound in this inventory: environment values.",
       "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
       "score": 1.0,
-      "fingerprint": "sha256:422ea7672cacdd5c94a344226faf86d29c15e1168e55eb7bbfd5bce528094e46"
+      "fingerprint": "sha256:e95bd4a343fd074298bc492b19722be285f88eb8b30d255a1b535f2cdeb7dffa"
+    },
+    {
+      "component_ref": "prompt:prompts/refund_policy.txt",
+      "component_name": "prompts/refund_policy.txt",
+      "severity": "low",
+      "category": "completeness",
+      "detail": "2 prompt templates have values not bound in this inventory: the content of each, which is not an instruction file and carries no unkeyed digest: 'prompts/refund_policy.txt', 'prompts/triage.j2'.",
+      "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these files.",
+      "score": 1.0,
+      "fingerprint": "sha256:abad28873f90478eb8873214e1434cfcf9700c32982eaf19b5d372b8202eb36d"
     },
     {
       "component_ref": "rag:env-pinecone",
@@ -489,6 +643,7 @@
   "supplier_claims": [],
   "supplier_claims_omitted": 0,
   "discovery_producer": "not-applicable",
+  "verification_mode": "static-offline",
   "fail_on_severity": "critical",
   "score_threshold": 50.0,
   "policy_source": "built-in",

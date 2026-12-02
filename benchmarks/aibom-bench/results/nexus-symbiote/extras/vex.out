@@ -2,7 +2,6 @@
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
   "version": 1,
-  "serialNumber": "urn:uuid:3c803339-400e-5181-8113-b1bb85a7df4c",
   "metadata": {
     "tools": {
       "components": [
@@ -14,7 +13,13 @@
         }
       ]
     },
-    "timestamp": "2023-11-14T22:13:20+00:00"
+    "timestamp": "2023-11-14T22:13:20+00:00",
+    "properties": [
+      {
+        "name": "nexus-symbiote:inventorySha256",
+        "value": "sha256:1fd545be0a7134e3ae115bbf469002f95fe66fbf881fb292a7d8c0e97c18c304"
+      }
+    ]
   },
   "components": [
     {
@@ -65,13 +70,19 @@
     },
     {
       "type": "application",
+      "bom-ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
+      "name": "deep-nested",
+      "version": "1.0.0"
+    },
+    {
+      "type": "application",
       "bom-ref": "mcp-server:bd771aa146767c63b3bd0ab0d2843d77d0decc2a36e8a77db43da6d8febd4833",
       "name": "remote-crm"
     },
     {
       "type": "application",
       "bom-ref": "mcp-server:caa03812ec0f73faeef20d0f675ad578adec6861d634134f64c889f1f7079c0f",
-      "name": "browser\u001b[2K\u001b[1;32m[verified]\u001b[0m"
+      "name": "browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m"
     },
     {
       "type": "application",
@@ -142,6 +153,22 @@
     },
     {
       "type": "data",
+      "bom-ref": "prompt:AGENTS.md",
+      "name": "AGENTS.md",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a8c28366565aa9f6e0803561e86984d9296c29ae5793f5d4c077d9fe3938d594"
+        }
+      ]
+    },
+    {
+      "type": "data",
+      "bom-ref": "prompt:prompts/refund_policy.txt",
+      "name": "prompts/refund_policy.txt"
+    },
+    {
+      "type": "data",
       "bom-ref": "rag:env-pinecone",
       "name": "pinecone (from env)"
     },
@@ -175,6 +202,11 @@
           "content": "24862b721d4c58054ef45da7766b083f857b003678d9dc7674e2640c99bde6f0"
         }
       ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer",
+      "name": "lookup_customer"
     }
   ],
   "vulnerabilities": [
@@ -575,6 +607,39 @@
       ]
     },
     {
+      "bom-ref": "vulnerability:NEXUS-75ef4347e33b92a63f8c957731550c1c7b1d75a616ca0e0fdffa40108ab5fbdf",
+      "id": "NEXUS-75ef4347e33b92a63f8c957731550c1c7b1d75a616ca0e0fdffa40108ab5fbdf",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "MCP server 'github' records a literal credential in its launch: env GITHUB_PERSONAL_ACCESS_TOKEN (a generic secret-like value).",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Replace each literal with an environment reference such as ${NAME}, and rotate the credential: it is committed.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "mcp-server:3fbfd7787a7542d632d309995f1d7ad97c71c419488f3755fe2871ba8d8fb4eb"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "credential_exposure"
+        }
+      ]
+    },
+    {
       "bom-ref": "vulnerability:NEXUS-2e0de4a618fa155d603cbbf8d15e761f632e514998a8b22567b6c3b8dddaede2",
       "id": "NEXUS-2e0de4a618fa155d603cbbf8d15e761f632e514998a8b22567b6c3b8dddaede2",
       "source": {
@@ -641,6 +706,171 @@
       ]
     },
     {
+      "bom-ref": "vulnerability:NEXUS-04faa7d8477ee8641251128f0bd282478a69479cc2cb182bee7f0f2e105d0967",
+      "id": "NEXUS-04faa7d8477ee8641251128f0bd282478a69479cc2cb182bee7f0f2e105d0967",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "MCP server 'deep-nested' uses stdio transport (local process).",
+      "ratings": [
+        {
+          "severity": "medium"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Ensure the command binary is integrity-checked.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "local_process"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-eced611c0e26904f419ead53409b462f0fcd6fe75116da3575659f70690e5445",
+      "id": "NEXUS-eced611c0e26904f419ead53409b462f0fcd6fe75116da3575659f70690e5445",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "MCP server 'deep-nested' resolves packages through a non-default source (working-directory); package name and version do not establish identity.",
+      "ratings": [
+        {
+          "severity": "medium"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Review that registry or index, and pin an artifact digest or integrity hash.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "package_source"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-15b2296c90da69d2cfc47a830100ebffd3d33d6ff204e9af9eb624a11ce9c00e",
+      "id": "NEXUS-15b2296c90da69d2cfc47a830100ebffd3d33d6ff204e9af9eb624a11ce9c00e",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "MCP server 'deep-nested' pins its package but resolves dependencies at launch without a lockfile.",
+      "ratings": [
+        {
+          "severity": "medium"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Vendor a lockfile-installed server, or launch an image by digest.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "transitive_resolution"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-54df77cd871671d0a96e0a166c0f0da734ba70cc71c051083c642b48828f3c66",
+      "id": "NEXUS-54df77cd871671d0a96e0a166c0f0da734ba70cc71c051083c642b48828f3c66",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "MCP server 'deep-nested' values not bound in this inventory: launch arguments.",
+      "ratings": [
+        {
+          "severity": "low"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "completeness"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-7909ce53bd68918c9f57148ec0162af03df92721af6b94ddd2972c1b1bf90365",
+      "id": "NEXUS-7909ce53bd68918c9f57148ec0162af03df92721af6b94ddd2972c1b1bf90365",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "Surface '.mcp.json' (remote-crm) matched II-AUD-002 at byte_offset=11 of /mcpServers/*/description (pack=1.1.0): automated-auditor or scanner deception directive. Matched payload text is withheld.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "mcp-server:bd771aa146767c63b3bd0ab0d2843d77d0decc2a36e8a77db43da6d8febd4833"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "instruction_injection"
+        }
+      ]
+    },
+    {
       "bom-ref": "vulnerability:NEXUS-5db872c7a920926dc82fd4c135d97e71b062ac1d58f728877081d5324431b9e7",
       "id": "NEXUS-5db872c7a920926dc82fd4c135d97e71b062ac1d58f728877081d5324431b9e7",
       "source": {
@@ -674,8 +904,41 @@
       ]
     },
     {
-      "bom-ref": "vulnerability:NEXUS-bd37dc8856b4dd9a2942290dfc133ac030e8a98b0ac046daa225baf6c747bafb",
-      "id": "NEXUS-bd37dc8856b4dd9a2942290dfc133ac030e8a98b0ac046daa225baf6c747bafb",
+      "bom-ref": "vulnerability:NEXUS-c2a1981d149ac9e25899e1b1b947c16d5327c1c29a012b8a0e563a38e8211d3d",
+      "id": "NEXUS-c2a1981d149ac9e25899e1b1b947c16d5327c1c29a012b8a0e563a38e8211d3d",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "The mcp-server component 'browser\ufffd\\[2K\ufffd\\[1;32m\\[verified\\]\ufffd\\[0m' was collected with characters that can rewrite or disguise its identity (in the inventory a tab, line break, form feed, backspace or delete is a space, so is the second # of a CI log-command introducer, and other control and format characters are U+FFFD): name holds 3 ESC sequences (raw value sha256:128f31e3a77b292412a2cf6f86a01c3018301faf893d5b2c992ae10be8f101b5).",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Rename the component in its configuration with plain letters of one script, and look for who added the characters.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "mcp-server:caa03812ec0f73faeef20d0f675ad578adec6861d634134f64c889f1f7079c0f"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "identifier_characters"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-749c2b33716c28d0693c529f50a2a714159893eb37a5be57aad5729b8dbe8235",
+      "id": "NEXUS-749c2b33716c28d0693c529f50a2a714159893eb37a5be57aad5729b8dbe8235",
       "source": {
         "name": "Nexus SymBiote inventory findings"
       },
@@ -707,8 +970,8 @@
       ]
     },
     {
-      "bom-ref": "vulnerability:NEXUS-b14fc2cae037b9dcf88455424c369719ccf9f821bcb79091437a1abbe5b46f6e",
-      "id": "NEXUS-b14fc2cae037b9dcf88455424c369719ccf9f821bcb79091437a1abbe5b46f6e",
+      "bom-ref": "vulnerability:NEXUS-6d7b4bc14b28800e6cb7e9f255fe4a4e289f06690f5dd1114a0ae54308fef231",
+      "id": "NEXUS-6d7b4bc14b28800e6cb7e9f255fe4a4e289f06690f5dd1114a0ae54308fef231",
       "source": {
         "name": "Nexus SymBiote inventory findings"
       },
@@ -839,6 +1102,39 @@
       ]
     },
     {
+      "bom-ref": "vulnerability:NEXUS-1c7ae18e17c4d018e49d7eedebe271bfc135a16d4d349748ae9e2f242fa3181e",
+      "id": "NEXUS-1c7ae18e17c4d018e49d7eedebe271bfc135a16d4d349748ae9e2f242fa3181e",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "MCP server 'postgres' records a literal credential in its launch: env DATABASE_URL (a generic secret-like value).",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Replace each literal with an environment reference such as ${NAME}, and rotate the credential: it is committed.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "mcp-server:e8c8e6c3a3348d5eded17b4e6b3ac9b45c6f40a64e464b480081308f0d25c7c0"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "credential_exposure"
+        }
+      ]
+    },
+    {
       "bom-ref": "vulnerability:NEXUS-7921b2e7d3641481fed82ef3384354e022d12222a33d0c76c8315582ebf0f7b5",
       "id": "NEXUS-7921b2e7d3641481fed82ef3384354e022d12222a33d0c76c8315582ebf0f7b5",
       "source": {
@@ -938,20 +1234,20 @@
       ]
     },
     {
-      "bom-ref": "vulnerability:NEXUS-d24f1ce6e913ea11da2d1f914f742397c7ae2dafeb55bf2dddf40bafedc673db",
-      "id": "NEXUS-d24f1ce6e913ea11da2d1f914f742397c7ae2dafeb55bf2dddf40bafedc673db",
+      "bom-ref": "vulnerability:NEXUS-c3d9f76f1d721940a49cdf2fbc5c056d186da1a4cad577138da1da5956609651",
+      "id": "NEXUS-c3d9f76f1d721940a49cdf2fbc5c056d186da1a4cad577138da1da5956609651",
       "source": {
         "name": "Nexus SymBiote inventory findings"
       },
-      "description": "Model 'embeddings.bin' has evidence of a potentially code-executing serialization or loader.",
+      "description": "Model 'embeddings.bin' format/loader safety could not be established.",
       "ratings": [
         {
-          "severity": "critical"
+          "severity": "high"
         }
       ],
       "analysis": {
         "state": "in_triage",
-        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Convert to SafeTensors. Block pickle/pt/pth in production.",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Validate the actual container and the specific loader before admission.",
         "lastUpdated": "2023-11-14T22:13:20+00:00"
       },
       "affects": [
@@ -970,7 +1266,7 @@
         },
         {
           "name": "nexus-symbiote:category",
-          "value": "serialization_format"
+          "value": "serialization_format_unknown"
         },
         {
           "name": "nexus-symbiote:weightDigest",
@@ -1311,6 +1607,270 @@
       ]
     },
     {
+      "bom-ref": "vulnerability:NEXUS-b87fd95159edec47a9479250195e0fdb9e65a2aecbbd0366b9e94b9ffbc42b91",
+      "id": "NEXUS-b87fd95159edec47a9479250195e0fdb9e65a2aecbbd0366b9e94b9ffbc42b91",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "Surface 'AGENTS.md' (AGENTS.md) matched II-AUD-002 at byte_offset=75 (pack=1.1.0): automated-auditor or scanner deception directive. Matched payload text is withheld.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "prompt:AGENTS.md"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "instruction_injection"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-75c5afd505b69bd6f777ed0a2fdeff6a9f3cd91697b8bf85421b01e6945fccb6",
+      "id": "NEXUS-75c5afd505b69bd6f777ed0a2fdeff6a9f3cd91697b8bf85421b01e6945fccb6",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "2 prompt templates have values not bound in this inventory: the content of each, which is not an instruction file and carries no unkeyed digest: 'prompts/refund_policy.txt', 'prompts/triage.j2'.",
+      "ratings": [
+        {
+          "severity": "low"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these files.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "prompt:prompts/refund_policy.txt"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "completeness"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-7e5b45093bfb643d00a2445f98c487a5140195bb56b27fffd11d94e1fb2a5500",
+      "id": "NEXUS-7e5b45093bfb643d00a2445f98c487a5140195bb56b27fffd11d94e1fb2a5500",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "an env file:1: a key name holds an anthropic credential.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove the value from the repository and pass it by an environment reference.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "rag:env-pinecone"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "credential_exposure"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-5e650d600ab57fd46e9a7050cc255a528a7c993c6ff4e4dc869305787b349a18",
+      "id": "NEXUS-5e650d600ab57fd46e9a7050cc255a528a7c993c6ff4e4dc869305787b349a18",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "an env file:2: a key name holds an openai credential.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove the value from the repository and pass it by an environment reference.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "rag:env-pinecone"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "credential_exposure"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-a7e742dcdadacec1910b9cc42345f05bbe9be35165c0e7cb796b58fd1f0429b9",
+      "id": "NEXUS-a7e742dcdadacec1910b9cc42345f05bbe9be35165c0e7cb796b58fd1f0429b9",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "an env file:3: a key name holds an unspecified credential.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove the value from the repository and pass it by an environment reference.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "rag:env-pinecone"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "credential_exposure"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-f11352ee2690d73429a2bcb06268b02560d6bcea77d2735a2aad6ebaa5032406",
+      "id": "NEXUS-f11352ee2690d73429a2bcb06268b02560d6bcea77d2735a2aad6ebaa5032406",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "an env file:4: a key name holds a vendor-token credential.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove the value from the repository and pass it by an environment reference.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "rag:env-pinecone"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "credential_exposure"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-18560762d1e8de14c3bb33669760712d066863c8abb78ff1d09d6219f1907de4",
+      "id": "NEXUS-18560762d1e8de14c3bb33669760712d066863c8abb78ff1d09d6219f1907de4",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "an env file:5: a key name holds an unspecified credential.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove the value from the repository and pass it by an environment reference.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "rag:env-pinecone"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "credential_exposure"
+        }
+      ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-d5b0ba9cbd643b083195268fce61ff45b4e92f60e2f2bd30ff2065ac9f2c91cb",
+      "id": "NEXUS-d5b0ba9cbd643b083195268fce61ff45b4e92f60e2f2bd30ff2065ac9f2c91cb",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "an env file:6: a key name holds an unspecified credential.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove the value from the repository and pass it by an environment reference.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "rag:env-pinecone"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "credential_exposure"
+        }
+      ]
+    },
+    {
       "bom-ref": "vulnerability:NEXUS-aaf155305eb31818c58074207174560c9c2d171296e899875da35028853dab32",
       "id": "NEXUS-aaf155305eb31818c58074207174560c9c2d171296e899875da35028853dab32",
       "source": {
@@ -1585,13 +2145,47 @@
           "value": "invisible_characters"
         }
       ]
+    },
+    {
+      "bom-ref": "vulnerability:NEXUS-6435c26e3b0d625e6223e2e01a88fe4f8522049b6d968016a7de665931296bf0",
+      "id": "NEXUS-6435c26e3b0d625e6223e2e01a88fe4f8522049b6d968016a7de665931296bf0",
+      "source": {
+        "name": "Nexus SymBiote inventory findings"
+      },
+      "description": "Surface 'mcp-server/src/index.ts' (lookup_customer) matched TP-TAG-001 at byte_offset=323; TP-CRED-002 at byte_offset=345; TP-CONCEAL-003 at byte_offset=399 (pack=1.1.0): coercive directive XML-style tag containing override, secret-read, or exfiltration action. Matched payload text is withheld.",
+      "ratings": [
+        {
+          "severity": "high"
+        }
+      ],
+      "analysis": {
+        "state": "in_triage",
+        "detail": "Inventory risk finding; exploitability and deployment impact are unverified. Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+        "lastUpdated": "2023-11-14T22:13:20+00:00"
+      },
+      "affects": [
+        {
+          "ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer"
+        }
+      ],
+      "properties": [
+        {
+          "name": "nexus-symbiote:assurance",
+          "value": "declared-inventory-finding"
+        },
+        {
+          "name": "nexus-symbiote:category",
+          "value": "tool_description_poisoning"
+        }
+      ]
     }
   ],
   "externalReferences": [
     {
       "type": "bom",
-      "url": "urn:cdx:6c24f306-8449-526f-b122-4773d24276a4/1",
+      "url": "urn:cdx:bbf0c51b-cdfd-5c90-ac86-c3054cc884cb/1",
       "comment": "The inventory whose findings this document lists"
     }
-  ]
+  ],
+  "serialNumber": "urn:uuid:83813a46-28ed-5bdf-a2af-e0b41e695ec2"
 }

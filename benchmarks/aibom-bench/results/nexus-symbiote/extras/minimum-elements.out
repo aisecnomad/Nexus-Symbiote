@@ -1,11 +1,11 @@
 G7 AI SBOM minimum-element coverage, edition g7-ai-sbom-2026-05-12
 Statement: Coverage is not compliance. The G7 minimum elements are non-binding guidance. This report says which elements the CycloneDX 1.7 export of the inventory carries in standard fields; a value only a nexus-symbiote: property carries does not count, and a present element is a recorded value, not a verified one.
 Evaluated: standard fields of the CycloneDX 1.7 export this build writes for the inventory (projection cyclonedx-1.7/2)
-Subjects: system subject yes; models 5; datasets 0; retrieval sources 3
-Overall: 13 of 39 present (33.3%) among the elements assessable from the BOM; missing 26, explicit unknown 0, needs producer input 11, not applicable 0
+Subjects: system subject yes; models 14; datasets 0; retrieval sources 3
+Overall: 11 of 39 present (28.2%) among the elements assessable from the BOM; missing 28, explicit unknown 0, needs producer input 11, not applicable 0
 Metadata: 8 of 9 present (88.8%); missing 1, explicit unknown 0, needs producer input 1, not applicable 0
   present (generated): SBOM version; SBOM data format name; SBOM data format version; SBOM tool name; SBOM tool version; SBOM generation context; SBOM timestamp
-  present (declared): SBOM dependency relationship (partial; 2 of 62 relationships exported)
+  present (declared): SBOM dependency relationship (partial; 2 of 77 relationships exported)
   missing: SBOM author
     how to supply it: Add the responsible person or organisation to metadata.authors in the inventory; no command records an author, and the tool is not one.
   needs producer input: SBOM author signature
@@ -23,7 +23,7 @@ System Level Properties: 1 of 7 present (14.2%); missing 6, explicit unknown 0, 
     why: CycloneDX 1.7 has no dedicated standard field for this element.
     how to supply it: Not available in this build: CycloneDX 1.7 has no field for when the system was last updated, and the BOM timestamp is not it.
   missing: System data flow
-    only in the inventory's extension: /components/0/endpoint_url, /components/14/endpoint_url, /components/16/endpoint_url
+    only in the inventory's extension: /components/0/endpoint_url, /components/16/endpoint_url, /components/19/endpoint_url
     how to supply it: Not available in this build: it writes no services, so declared MCP, A2A, model and retrieval endpoints stay in the extension.
   needs producer input: System data usage
     how to supply it: Producer documentation: how the system processes and consumes its data, such as data used to improve models and API call logs.
@@ -32,80 +32,183 @@ System Level Properties: 1 of 7 present (14.2%); missing 6, explicit unknown 0, 
   missing: Intended application area
     why: CycloneDX 1.7 has no dedicated standard field for this element.
     how to supply it: Not available in this build: CycloneDX 1.7 has no dedicated field, and a declared purpose is exported as a description, which is not this element.
-Models: 3 of 12 present (25.0%); missing 9, explicit unknown 0, needs producer input 1, not applicable 0
-  present (observed): Model name; Model hash value; Model hash algorithm
-  missing: Model identifier (0 of 5 have it)
+Models: 1 of 12 present (8.3%); missing 11, explicit unknown 0, needs producer input 1, not applicable 0
+  present (declared): Model name
+  missing: Model identifier (0 of 14 have it)
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: Not available in this build: it writes no purl, CPE, SWID tag, OmniBOR or SWHID for a model, and a bom-ref is not an identifier.
-  missing: Model version (0 of 5 have it)
+  missing: Model version (0 of 14 have it)
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: State an exact revision as the model component's version in the inventory; no collector records one, and an alias such as gpt-4o is not a version.
-  missing: Model timestamp (0 of 5 have it)
+  missing: Model timestamp (0 of 14 have it)
     why: CycloneDX 1.7 has no dedicated standard field for this element.
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: Not available in this build: CycloneDX 1.7 has no field for a model's timestamp.
-  missing: Model producer (0 of 5 have it)
+  missing: Model producer (0 of 14 have it)
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: State the producer as the model component's supplier in the inventory; no collector records it, and a hosting provider is not the producer.
-  missing: Model description (0 of 5 have it)
+  missing: Model description (0 of 14 have it)
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: State the model's capabilities and limitations as its description in the inventory; no collector records one.
-  missing: Model properties (0 of 5 have it)
-    only in the inventory's extension: /components/25/properties/gguf_architecture
+  missing: Model hash value (5 of 14 have it)
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
+    how to supply it: Keep the model as a local weight file, which scan hashes; a hosted model has no local artifact, and MD5 or SHA-1 alone does not count.
+  missing: Model hash algorithm (5 of 14 have it)
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
+    how to supply it: Keep the model as a local weight file, which scan hashes with SHA-256; a hosted model has no local artifact.
+  missing: Model properties (0 of 14 have it)
+    only in the inventory's extension: /components/28/properties/gguf_architecture
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: Not available in this build: it writes no model card, so a quantization method or GGUF architecture it records stays in the extension.
-  missing: Model input-output properties (0 of 5 have it)
+  missing: Model input-output properties (0 of 14 have it)
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: Not available in this build: it writes no model card inputs and outputs.
   needs producer input: Model training properties
     how to supply it: Producer documentation: the learning type and post-training techniques.
-  missing: Model license (0 of 5 have it)
+  missing: Model license (0 of 14 have it)
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: Not available in this build: it records no model licence and writes no licenses for models.
-  missing: Model external references (0 of 5 have it)
+  missing: Model external references (0 of 14 have it)
     without it: model:data/raw/embeddings.bin
     without it: model:models/classifier/model.safetensors
     without it: model:models/legacy/intent.pkl
     without it: model:models/legacy/intent.pt
     without it: model:models/llm/acme-intent-tiny.Q8_0.gguf
+    without it: model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest
+    without it: model:source:claude-haiku-4-5
+    without it: model:source:claude-sonnet-4-5
+    without it: model:source:distilbert-base-uncased
+    without it: model:source:distilbert-base-uncased-finetuned-sst-2-english
+    without it: model:source:gpt-4o-prod
+    without it: model:source:meta-llama%2FLlama-Guard-3-1B
+    without it: model:source:sentence-transformers%2Fall-MiniLM-L6-v2
+    without it: model:source:text-embedding-3-small
     how to supply it: Not available in this build: it writes no model card, documentation or paper references for models.
 Datasets Properties: 0 of 7 present (0.0%); missing 7, explicit unknown 0, needs producer input 3, not applicable 0
   note: Retrieval sources (rag-source) are scored as datasets the system uses; this says nothing about the data its models were trained on.
   missing: Dataset name (0 of 3 have it)
     why: No standard field identifies the component as a model (type machine-learning-model) or a dataset (a data[] entry of type dataset, or a dataset tag).
-    only in the inventory's extension: /components/34/name, /components/35/name, /components/36/name
+    only in the inventory's extension: /components/49/name, /components/50/name, /components/51/name
     without it: rag:env-pinecone
     without it: rag:import-chroma
     without it: rag:import-pinecone
@@ -159,7 +262,7 @@ Infrastructure: 1 of 1 present (100.0%); missing 0, explicit unknown 0, needs pr
 Security Properties: 0 of 3 present (0.0%); missing 3, explicit unknown 0, needs producer input 1, not applicable 0
   missing: Security controls
     why: CycloneDX 1.7 has no dedicated standard field for this element.
-    only in the inventory's extension: /components/0/authentication_required
+    only in the inventory's extension: /components/0/authentication_required, /components/2, /components/3
     how to supply it: Not available in this build: CycloneDX 1.7 has no dedicated field; declared guardrail, authentication and encryption settings stay in the extension and do not show that a control works.
   needs producer input: Security compliance
     how to supply it: Producer documentation: the standards, certifications or frameworks the system complies with.

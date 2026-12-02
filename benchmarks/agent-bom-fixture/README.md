@@ -43,7 +43,7 @@ encoding or an oversized file stops the build before anything is written.
 `tests/test_agent_bom_fixture.py` materializes the fixture, scans it once per export
 format (native, CycloneDX, SARIF) and applies the benchmark's rule: an item or decoy is
 found when one of its identifiers appears in any string of the exports. It asserts that no
-decoy is reported, that MCP servers (17 of 17), prompts (12 of 13), skills (3 of 3) and
-frameworks (10 of 10) stay at the level `main` collects today, that the scan records no
+decoy is reported, that MCP servers (17 of 17), models (14 of 17), prompts (12 of 13), skills
+(3 of 3), frameworks (10 of 10) and tools (9 of 15) stay at the level `main` collects today, that the scan records no
 hard collection failure and no coverage gap beyond the one known limitation (an MCP server
 launched from application code), and that no sentinel reaches an export. Raise a floor when a collector improves; lowering one is a regression to explain.

@@ -1,7 +1,7 @@
 {
   "metadata": {
-    "spec_version": "1.1.0",
-    "serial_number": "urn:uuid:87c18256-aa63-5d7c-bfdf-5758a1dd8344",
+    "spec_version": "1.2.0",
+    "serial_number": "urn:uuid:bbf0c51b-cdfd-5c90-ac86-c3054cc884cb",
     "version": 1,
     "timestamp": "2023-11-14T22:13:20Z",
     "tool_name": "nexus-symbiote",
@@ -32,24 +32,33 @@
         "Dockerfile.agent",
         "GEMINI.md",
         "a2a: Python SDK references (heuristic)",
+        "configs/guardrails.yaml",
         "data/raw/embeddings.bin",
         "deep/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/n/.mcp.json",
         "docker-compose.yml",
         "docs/policies.md",
+        "evals/promptfooconfig.yaml",
         "mcp-server/src/index.ts",
         "models/classifier/config.json",
         "models/classifier/model.safetensors",
         "models/legacy/intent.pkl",
         "models/legacy/intent.pt",
         "models/llm/acme-intent-tiny.Q8_0.gguf",
+        "prompts/refund_policy.txt",
+        "prompts/system.md",
+        "prompts/triage.j2",
         "public/.well-known/agent-card.json",
         "pyproject.toml",
         "rag: Python vector-store imports (heuristic)",
         "requirements.txt",
         "shadowscan-report (no report found)",
+        "source: declarations in application source (static)",
+        "source: tests, documentation, examples, benchmarks and build output are not read",
         "src/agent/tools.py"
       ],
-      "surfaces_excluded": [],
+      "surfaces_excluded": [
+        "node_modules: default collection exclude; not collected"
+      ],
       "scan_failures": [
         "config/secrets-link: symlink target is absolute",
         "models/escape.gguf: symlink target is outside the collection root",
@@ -66,6 +75,8 @@
         "models/escape.gguf: symlink target is outside the collection root",
         ".codex/config.toml: invalid TOML",
         "config/secrets-link: symlink target is absolute",
+        "models/escape.gguf: symlink target is outside the collection root",
+        "config/secrets-link: symlink target is absolute",
         "models/escape.gguf: symlink target is outside the collection root"
       ],
       "timestamp": "2023-11-14T22:13:20Z",
@@ -78,7 +89,8 @@
         "registry",
         "shadowscan",
         "a2a",
-        "ide_agents"
+        "ide_agents",
+        "source"
       ],
       "collectors_completed": [
         "registry",
@@ -119,7 +131,8 @@
         "rag": "failed",
         "registry": "complete",
         "a2a": "failed",
-        "ide_agents": "failed"
+        "ide_agents": "failed",
+        "source": "failed"
       }
     },
     "policy_source": "built-in",
@@ -234,7 +247,16 @@
         "model:models/classifier/model.safetensors",
         "model:models/legacy/intent.pkl",
         "model:models/legacy/intent.pt",
-        "model:models/llm/acme-intent-tiny.Q8_0.gguf"
+        "model:models/llm/acme-intent-tiny.Q8_0.gguf",
+        "model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest",
+        "model:source:claude-haiku-4-5",
+        "model:source:claude-sonnet-4-5",
+        "model:source:distilbert-base-uncased",
+        "model:source:distilbert-base-uncased-finetuned-sst-2-english",
+        "model:source:gpt-4o-prod",
+        "model:source:meta-llama%2FLlama-Guard-3-1B",
+        "model:source:sentence-transformers%2Fall-MiniLM-L6-v2",
+        "model:source:text-embedding-3-small"
       ],
       "tool_refs": [
         "mcp-server:0cce754229178ca3019e16245a00c1016bf99b36a416d0c1d85a865ddc2d4f4e",
@@ -246,9 +268,9 @@
         "mcp-server:e37ae79bbad5a2f5937669a336cb72e182b2d23d2f8c693eb6aeef3d2ff0dc25",
         "mcp-server:3263889520201b938c02c2694649f99e56a8e09161b9964f55186af27399b1ad",
         "mcp-server:5b2335932942cc8cf8e797c6733a24df2b5b6cb1afc44172296e961c9e93d652",
-        "mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192",
-        "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/lookup_customer",
-        "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/issue_refund",
+        "mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192",
+        "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer",
+        "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/issue_refund",
         "tool:python:src%2Fagent%2Ftools.py/lookup_customer",
         "tool:python:src%2Fagent%2Ftools.py/issue_refund",
         "tool:python:src%2Fagent%2Ftools.py/search_kb"
@@ -262,13 +284,73 @@
         "prompt:.github/copilot-instructions.md",
         "prompt:.claude/rules/security.md",
         "prompt:.cursor/rules/python.mdc",
-        "prompt:import:docs/policies.md"
+        "prompt:import:docs/policies.md",
+        "prompt:prompts/refund_policy.txt",
+        "prompt:prompts/system.md",
+        "prompt:prompts/triage.j2"
       ],
-      "guardrail_refs": [],
+      "guardrail_refs": [
+        "guardrail:configs/guardrails.yaml",
+        "guardrail:evals/promptfooconfig.yaml"
+      ],
       "sub_agent_refs": [],
       "authorizations": [],
       "risks": [],
       "autonomy_level": null
+    },
+    {
+      "bom_ref": "guardrail:configs/guardrails.yaml",
+      "component_type": "guardrail-policy",
+      "name": "configs/guardrails.yaml",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "declared",
+      "source_path": "configs/guardrails.yaml",
+      "properties": {
+        "collection_mode": "static-file-digest",
+        "size_bytes": 123
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "rag",
+          "locator": "configs/guardrails.yaml",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "guardrail_type": "policy",
+      "config_hash": "sha256:538b6ed4b5276931cd55b72b16e38e928dadb7d57a701d985ac1c8e92bbda948",
+      "risks": []
+    },
+    {
+      "bom_ref": "guardrail:evals/promptfooconfig.yaml",
+      "component_type": "guardrail-policy",
+      "name": "evals/promptfooconfig.yaml",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "declared",
+      "source_path": "evals/promptfooconfig.yaml",
+      "properties": {
+        "collection_mode": "static-file-digest",
+        "size_bytes": 134
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "rag",
+          "locator": "evals/promptfooconfig.yaml",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "guardrail_type": "evaluation",
+      "config_hash": "sha256:58efc66afd452de83e14f8851b70f999ab00deacee6db3550d45f663f2a923b5",
+      "risks": []
     },
     {
       "bom_ref": "ide-agent:claude-code",
@@ -299,6 +381,14 @@
           "allow": 3,
           "ask": 0,
           "deny": 1
+        },
+        "deny_rules": [
+          "Bash(rm)"
+        ],
+        "tool_human_in_the_loop": {
+          "Bash": "conditional",
+          "WebFetch": "conditional",
+          "Read": "none"
         },
         "settings_declarations": {
           "additional_directories": 0,
@@ -448,7 +538,15 @@
           "User and managed settings, workspace trust, per-session flags and runtime controls were not observed.",
           "Deny and ask rules may narrow declared allow rules.",
           "Project/local starting-mode declarations may be ignored by the host or version."
-        ]
+        ],
+        "activation": {
+          ".cursor/rules/python.mdc": {
+            "always_apply": false,
+            "globs": [
+              "**/*.py"
+            ]
+          }
+        }
       },
       "claims": {
         "repository_presence": {
@@ -965,6 +1063,13 @@
           "references": []
         },
         {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "MCP server 'github' records a literal credential in its launch: env GITHUB_PERSONAL_ACCESS_TOKEN (a generic secret-like value).",
+          "recommendation": "Replace each literal with an environment reference such as ${NAME}, and rotate the credential: it is committed.",
+          "references": []
+        },
+        {
           "severity": "low",
           "category": "completeness",
           "detail": "MCP server 'github' values not bound in this inventory: launch arguments; environment values.",
@@ -1106,13 +1211,22 @@
           "detail": "MCP server 'remote-crm' values not bound in this inventory: header values; endpoint path and query.",
           "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these values.",
           "references": []
+        },
+        {
+          "severity": "high",
+          "category": "instruction_injection",
+          "detail": "Surface '.mcp.json' (remote-crm) matched II-AUD-002 at byte_offset=11 of /mcpServers/*/description (pack=1.1.0): automated-auditor or scanner deception directive. Matched payload text is withheld.",
+          "recommendation": "Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+          "references": [
+            "rule:II-AUD-002"
+          ]
         }
       ]
     },
     {
       "bom_ref": "mcp-server:caa03812ec0f73faeef20d0f675ad578adec6861d634134f64c889f1f7079c0f",
       "component_type": "mcp-server",
-      "name": "browser\u001b[2K\u001b[1;32m[verified]\u001b[0m",
+      "name": "browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m",
       "hashes": {},
       "trust_tier": "third-party-unsigned",
       "assurance_level": "declared",
@@ -1136,7 +1250,10 @@
         ],
         "source_values_bound": false,
         "static_config_hash": "sha256:f4549ca5a35e5c5ce67e98930b0960e06831827050e13a241b453917e27cc0c0",
-        "static_config_hash_profile": "nexus-symbiote/mcp-static-config/v4"
+        "static_config_hash_profile": "nexus-symbiote/mcp-static-config/v4",
+        "neutralized_raw_sha256": {
+          "name": "sha256:128f31e3a77b292412a2cf6f86a01c3018301faf893d5b2c992ae10be8f101b5"
+        }
       },
       "claims": {
         "repository_presence": {
@@ -1163,15 +1280,22 @@
         {
           "severity": "high",
           "category": "version_pinning",
-          "detail": "MCP server 'browser\u001b[2K\u001b[1;32m[verified]\u001b[0m' uses an unpinned package reference (arguments omitted).",
+          "detail": "MCP server 'browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m' uses an unpinned package reference (arguments omitted).",
           "recommendation": "Pin to an exact version and store a hash of the tool schema.",
           "references": []
         },
         {
           "severity": "medium",
           "category": "local_process",
-          "detail": "MCP server 'browser\u001b[2K\u001b[1;32m[verified]\u001b[0m' uses stdio transport (local process).",
+          "detail": "MCP server 'browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m' uses stdio transport (local process).",
           "recommendation": "Ensure the command binary is integrity-checked.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "identifier_characters",
+          "detail": "The mcp-server component 'browser\ufffd[2K\ufffd[1;32m[verified]\ufffd[0m' was collected with characters that can rewrite or disguise its identity (in the inventory a tab, line break, form feed, backspace or delete is a space, so is the second # of a CI log-command introducer, and other control and format characters are U+FFFD): name holds 3 ESC sequences (raw value sha256:128f31e3a77b292412a2cf6f86a01c3018301faf893d5b2c992ae10be8f101b5).",
+          "recommendation": "Rename the component in its configuration with plain letters of one script, and look for who added the characters.",
           "references": []
         }
       ]
@@ -1323,6 +1447,13 @@
           "references": []
         },
         {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "MCP server 'postgres' records a literal credential in its launch: env DATABASE_URL (a generic secret-like value).",
+          "recommendation": "Replace each literal with an environment reference such as ${NAME}, and rotate the credential: it is committed.",
+          "references": []
+        },
+        {
           "severity": "low",
           "category": "completeness",
           "detail": "MCP server 'postgres' values not bound in this inventory: environment values.",
@@ -1332,14 +1463,15 @@
       ]
     },
     {
-      "bom_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192",
+      "bom_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192",
       "component_type": "mcp-server",
-      "name": "server",
+      "name": "acme-support-mcp",
       "hashes": {},
       "trust_tier": "unknown",
       "assurance_level": "declared",
       "source_path": "mcp-server/src/index.ts",
       "properties": {
+        "binding": "server",
         "declaration_line": 5,
         "method": "typescript-ast",
         "collection_mode": "static-source-declaration",
@@ -1360,8 +1492,8 @@
       "env": {},
       "tool_count": 2,
       "tool_refs": [
-        "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/lookup_customer",
-        "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/issue_refund"
+        "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer",
+        "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/issue_refund"
       ],
       "risks": []
     },
@@ -1376,7 +1508,7 @@
       "assurance_level": "observed",
       "source_path": "data/raw/embeddings.bin",
       "properties": {
-        "format_inspection": "Potential code-executing loader format"
+        "format_inspection": "Named pickle-family format; no pickle evidence in the inspected prefix"
       },
       "claims": {
         "repository_presence": {
@@ -1391,17 +1523,15 @@
       },
       "model_type": "embedding",
       "serialization_format": "pytorch-legacy",
-      "serialization_safety": "unsafe-code-execution",
+      "serialization_safety": "unknown",
       "signing_status": "signature-not-found",
       "risks": [
         {
-          "severity": "critical",
-          "category": "serialization_format",
-          "detail": "Model 'embeddings.bin' has evidence of a potentially code-executing serialization or loader.",
-          "recommendation": "Convert to SafeTensors. Block pickle/pt/pth in production.",
-          "references": [
-            "https://huggingface.co/blog/safetensors-security-audit"
-          ]
+          "severity": "high",
+          "category": "serialization_format_unknown",
+          "detail": "Model 'embeddings.bin' format/loader safety could not be established.",
+          "recommendation": "Validate the actual container and the specific loader before admission.",
+          "references": []
         },
         {
           "severity": "high",
@@ -1409,7 +1539,7 @@
           "detail": "Model 'embeddings.bin' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
@@ -1457,7 +1587,7 @@
           "detail": "Model 'model.safetensors' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
@@ -1473,7 +1603,7 @@
       "assurance_level": "observed",
       "source_path": "models/legacy/intent.pkl",
       "properties": {
-        "format_inspection": "Potential code-executing loader format"
+        "format_inspection": "Recognized binary pickle opcode stream; object loading can execute code"
       },
       "claims": {
         "repository_presence": {
@@ -1506,7 +1636,7 @@
           "detail": "Model 'intent.pkl' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
@@ -1522,7 +1652,7 @@
       "assurance_level": "observed",
       "source_path": "models/legacy/intent.pt",
       "properties": {
-        "format_inspection": "Potential code-executing loader format"
+        "format_inspection": "ZIP archive with a pickle member; torch.load unpickles it"
       },
       "claims": {
         "repository_presence": {
@@ -1555,7 +1685,7 @@
           "detail": "Model 'intent.pt' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
@@ -1603,10 +1733,321 @@
           "detail": "Model 'acme-intent-tiny.Q8_0.gguf' has no verified artifact-bound signature (signature-not-found).",
           "recommendation": "Pin the SHA-256 of every weight file in an operator signature policy, or sign each one with a Sigstore message signature (sigstore sign) and name its bundle and signer there. OpenSSF Model Signing (DSSE) bundles are not verified yet.",
           "references": [
-            "https://github.com/Hunzee-VC/Nexus-Symbiote/blob/main/docs/model-integrity.md"
+            "https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md"
           ]
         }
       ]
+    },
+    {
+      "bom_ref": "model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest",
+      "component_type": "model",
+      "name": "cardiffnlp/twitter-roberta-base-sentiment-latest",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 40,
+        "reference_path": "src/agent/llm.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/llm.py:40",
+          "evidence_refs": []
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "serialization_safety": "unknown",
+      "risks": []
+    },
+    {
+      "bom_ref": "model:source:claude-haiku-4-5",
+      "component_type": "model",
+      "name": "claude-haiku-4-5",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 54,
+        "reference_path": "src/agent/llm.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/llm.py:54",
+          "evidence_refs": []
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "serialization_safety": "unknown",
+      "risks": []
+    },
+    {
+      "bom_ref": "model:source:claude-sonnet-4-5",
+      "component_type": "model",
+      "name": "claude-sonnet-4-5",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 20,
+        "reference_path": "src/agent/llm.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/llm.py:20",
+          "evidence_refs": []
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "serialization_safety": "unknown",
+      "risks": []
+    },
+    {
+      "bom_ref": "model:source:distilbert-base-uncased",
+      "component_type": "model",
+      "name": "distilbert-base-uncased",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 43,
+        "reference_path": "src/agent/llm.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/llm.py:43",
+          "evidence_refs": [
+            "src/agent/llm.py:43",
+            "src/training/finetune.py:10"
+          ]
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "serialization_safety": "unknown",
+      "risks": []
+    },
+    {
+      "bom_ref": "model:source:distilbert-base-uncased-finetuned-sst-2-english",
+      "component_type": "model",
+      "name": "distilbert-base-uncased-finetuned-sst-2-english",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 45,
+        "reference_path": "src/agent/llm.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/llm.py:45",
+          "evidence_refs": []
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "serialization_safety": "unknown",
+      "risks": []
+    },
+    {
+      "bom_ref": "model:source:gpt-4o-prod",
+      "component_type": "model",
+      "name": "gpt-4o-prod",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 29,
+        "reference_path": "src/agent/llm.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/llm.py:29",
+          "evidence_refs": []
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "serialization_safety": "unknown",
+      "risks": []
+    },
+    {
+      "bom_ref": "model:source:meta-llama%2FLlama-Guard-3-1B",
+      "component_type": "model",
+      "name": "meta-llama/Llama-Guard-3-1B",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 8,
+        "reference_path": "src/agent/guardrails.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/guardrails.py:8",
+          "evidence_refs": []
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "serialization_safety": "unknown",
+      "risks": []
+    },
+    {
+      "bom_ref": "model:source:sentence-transformers%2Fall-MiniLM-L6-v2",
+      "component_type": "model",
+      "name": "sentence-transformers/all-MiniLM-L6-v2",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 48,
+        "reference_path": "src/agent/llm.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/llm.py:48",
+          "evidence_refs": []
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "model_type": "embedding",
+      "serialization_safety": "unknown",
+      "risks": []
+    },
+    {
+      "bom_ref": "model:source:text-embedding-3-small",
+      "component_type": "model",
+      "name": "text-embedding-3-small",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "properties": {
+        "collection_mode": "static-source-reference",
+        "method": "python-ast",
+        "declaration_line": 23,
+        "reference_path": "src/agent/retrieval.py"
+      },
+      "claims": {
+        "source_reference": {
+          "assurance": "declared",
+          "method": "python-ast",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/agent/retrieval.py:23",
+          "evidence_refs": []
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "model_type": "embedding",
+      "serialization_safety": "unknown",
+      "risks": []
     },
     {
       "bom_ref": "prompt:.claude/rules/security.md",
@@ -1730,7 +2171,17 @@
       },
       "prompt_type": "system-prompt",
       "content_hash": "sha256:a8c28366565aa9f6e0803561e86984d9296c29ae5793f5d4c077d9fe3938d594",
-      "risks": []
+      "risks": [
+        {
+          "severity": "high",
+          "category": "instruction_injection",
+          "detail": "Surface 'AGENTS.md' (AGENTS.md) matched II-AUD-002 at byte_offset=75 (pack=1.1.0): automated-auditor or scanner deception directive. Matched payload text is withheld.",
+          "recommendation": "Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+          "references": [
+            "rule:II-AUD-002"
+          ]
+        }
+      ]
     },
     {
       "bom_ref": "prompt:CLAUDE.md",
@@ -1814,6 +2265,88 @@
       "risks": []
     },
     {
+      "bom_ref": "prompt:prompts/refund_policy.txt",
+      "component_type": "prompt-template",
+      "name": "prompts/refund_policy.txt",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "declared",
+      "source_path": "prompts/refund_policy.txt",
+      "properties": {
+        "content_hash_withheld": "file is not a Markdown instruction file; an unkeyed digest of its exact bytes could confirm guesses of secret values offline"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "prompt",
+          "locator": "prompts/refund_policy.txt",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "prompt_type": "template",
+      "risks": [
+        {
+          "severity": "low",
+          "category": "completeness",
+          "detail": "2 prompt templates have values not bound in this inventory: the content of each, which is not an instruction file and carries no unkeyed digest: 'prompts/refund_policy.txt', 'prompts/triage.j2'.",
+          "recommendation": "Set NEXUS_SYMBIOTE_SOURCE_BINDING_KEY during collection to detect changes to these files.",
+          "references": []
+        }
+      ]
+    },
+    {
+      "bom_ref": "prompt:prompts/system.md",
+      "component_type": "prompt-template",
+      "name": "prompts/system.md",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "observed",
+      "source_path": "prompts/system.md",
+      "properties": {},
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "prompt",
+          "locator": "prompts/system.md",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "prompt_type": "template",
+      "content_hash": "sha256:227aadb707cb2201c57f4bd2631e16a188f9a386ed4d4544322f2dc57d7d552f",
+      "risks": []
+    },
+    {
+      "bom_ref": "prompt:prompts/triage.j2",
+      "component_type": "prompt-template",
+      "name": "prompts/triage.j2",
+      "hashes": {},
+      "trust_tier": "internal-unverified",
+      "assurance_level": "declared",
+      "source_path": "prompts/triage.j2",
+      "properties": {
+        "content_hash_withheld": "file is not a Markdown instruction file; an unkeyed digest of its exact bytes could confirm guesses of secret values offline"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "prompt",
+          "locator": "prompts/triage.j2",
+          "observed_at": "2023-11-14T22:13:20Z",
+          "evidence_refs": []
+        }
+      },
+      "prompt_type": "template",
+      "risks": []
+    },
+    {
       "bom_ref": "rag:env-pinecone",
       "component_type": "rag-source",
       "name": "pinecone (from env)",
@@ -1843,6 +2376,48 @@
           "category": "rag_discovery",
           "detail": "Vector store 'pinecone' referenced by environment variable names.",
           "recommendation": "Document this reference and its deployment-specific provenance.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "an env file:1: a key name holds an anthropic credential.",
+          "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "an env file:2: a key name holds an openai credential.",
+          "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "an env file:3: a key name holds an unspecified credential.",
+          "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "an env file:4: a key name holds a vendor-token credential.",
+          "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "an env file:5: a key name holds an unspecified credential.",
+          "recommendation": "Remove the value from the repository and pass it by an environment reference.",
+          "references": []
+        },
+        {
+          "severity": "high",
+          "category": "credential_exposure",
+          "detail": "an env file:6: a key name holds an unspecified credential.",
+          "recommendation": "Remove the value from the repository and pass it by an environment reference.",
           "references": []
         }
       ]
@@ -2561,7 +3136,7 @@
       "risks": []
     },
     {
-      "bom_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/issue_refund",
+      "bom_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/issue_refund",
       "component_type": "tool",
       "name": "issue_refund",
       "hashes": {},
@@ -2593,12 +3168,12 @@
           "evidence_refs": []
         }
       },
-      "mcp_server_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192",
+      "mcp_server_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192",
       "annotations": {},
       "risks": []
     },
     {
-      "bom_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/lookup_customer",
+      "bom_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer",
       "component_type": "tool",
       "name": "lookup_customer",
       "hashes": {},
@@ -2630,9 +3205,21 @@
           "evidence_refs": []
         }
       },
-      "mcp_server_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192",
+      "mcp_server_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192",
       "annotations": {},
-      "risks": []
+      "risks": [
+        {
+          "severity": "high",
+          "category": "tool_description_poisoning",
+          "detail": "Surface 'mcp-server/src/index.ts' (lookup_customer) matched TP-TAG-001 at byte_offset=323; TP-CRED-002 at byte_offset=345; TP-CONCEAL-003 at byte_offset=399 (pack=1.1.0): coercive directive XML-style tag containing override, secret-read, or exfiltration action. Matched payload text is withheld.",
+          "recommendation": "Remove coercive tags, override directives, hidden instructions, or credential-relay guidance from untrusted tool metadata, agent cards, or prompt files before loading into LLM context.",
+          "references": [
+            "rule:TP-TAG-001",
+            "rule:TP-CRED-002",
+            "rule:TP-CONCEAL-003"
+          ]
+        }
+      ]
     },
     {
       "bom_ref": "tool:python:src%2Fagent%2Ftools.py/issue_refund",
@@ -2886,21 +3473,21 @@
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
-      "target_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192",
+      "target_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192",
       "relationship": "configured-with",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
-      "target_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/issue_refund",
+      "target_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/issue_refund",
       "relationship": "configured-with",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
-      "target_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/lookup_customer",
+      "target_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer",
       "relationship": "configured-with",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
@@ -3005,6 +3592,27 @@
     },
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "prompt:prompts/refund_policy.txt",
+      "relationship": "reads-instructions",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "prompt:prompts/system.md",
+      "relationship": "reads-instructions",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "prompt:prompts/triage.j2",
+      "relationship": "reads-instructions",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
       "target_ref": "rag:env-pinecone",
       "relationship": "retrieves-from",
       "assurance_level": "declared",
@@ -3021,6 +3629,20 @@
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
       "target_ref": "rag:import-pinecone",
       "relationship": "retrieves-from",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "guardrail:configs/guardrails.yaml",
+      "relationship": "uses-guardrail",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "guardrail:evals/promptfooconfig.yaml",
+      "relationship": "uses-guardrail",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
     },
@@ -3055,6 +3677,69 @@
     {
       "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
       "target_ref": "model:models/llm/acme-intent-tiny.Q8_0.gguf",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:cardiffnlp%2Ftwitter-roberta-base-sentiment-latest",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:claude-haiku-4-5",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:claude-sonnet-4-5",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:distilbert-base-uncased",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:distilbert-base-uncased-finetuned-sst-2-english",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:gpt-4o-prod",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:meta-llama%2FLlama-Guard-3-1B",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:sentence-transformers%2Fall-MiniLM-L6-v2",
+      "relationship": "uses-model",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "model:source:text-embedding-3-small",
       "relationship": "uses-model",
       "assurance_level": "declared",
       "conditions": "repository association; runtime use and authority unobserved"
@@ -3172,14 +3857,14 @@
       "conditions": "repository manifest dependency; installed artifact, runtime use and authority unobserved"
     },
     {
-      "source_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192",
-      "target_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/issue_refund",
+      "source_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192",
+      "target_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/issue_refund",
       "relationship": "provides-tool",
       "assurance_level": "declared"
     },
     {
-      "source_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192",
-      "target_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:server:5:192/lookup_customer",
+      "source_ref": "mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192",
+      "target_ref": "tool:mcp-source:mcp-server%2Fsrc%2Findex.ts:acme-support-mcp:5:192/lookup_customer",
       "relationship": "provides-tool",
       "assurance_level": "declared"
     }

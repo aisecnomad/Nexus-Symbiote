@@ -2122,22 +2122,22 @@
   },
   "nexus-alt": {
     "d1": {
-      "anchor": 2,
+      "anchor": 3,
       "class_recall": {
         "a2a": 1.0,
         "agent-config": 0.4,
         "ci-agent": 0.0,
         "container": 0.5,
         "dataset": 0.0,
-        "guardrail": 0.0,
-        "mcp-server": 0.833,
-        "model": 0.0,
+        "guardrail": 1.0,
+        "mcp-server": 0.944,
+        "model": 0.72,
         "model-file": 0.9,
         "package": 0.833,
-        "prompt": 0.667,
+        "prompt": 0.917,
         "skill": 1.0,
         "tool": 1.0,
-        "training": 0.0,
+        "training": 0.5,
         "vector-store": 1.0
       },
       "components": {
@@ -2190,8 +2190,8 @@
           "soft": false
         },
         "eval.promptfoo": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "promptfooconfig",
           "override": null,
           "soft": true
         },
@@ -2232,8 +2232,8 @@
           "soft": false
         },
         "guard.config": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "guardrails.yaml",
           "override": null,
           "soft": true
         },
@@ -2316,8 +2316,8 @@
           "soft": false
         },
         "mcp.own-server": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "acme-support-mcp",
           "override": null,
           "soft": false
         },
@@ -2340,8 +2340,8 @@
           "soft": false
         },
         "model.azure-gpt-4o-prod": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "gpt-4o-prod",
           "override": null,
           "soft": false
         },
@@ -2352,14 +2352,14 @@
           "soft": false
         },
         "model.claude-haiku-4-5": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "claude-haiku-4-5",
           "override": null,
           "soft": false
         },
         "model.claude-sonnet-4-5": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "claude-sonnet-4-5",
           "override": null,
           "soft": false
         },
@@ -2376,32 +2376,32 @@
           "soft": false
         },
         "model.hf-distilbert-base": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "distilbert-base-uncased(?!-finetuned)",
           "override": null,
           "soft": false
         },
         "model.hf-distilbert-sst2": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "distilbert-base-uncased-finetuned-sst-2-english",
           "override": null,
           "soft": false
         },
         "model.hf-minilm": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "all-MiniLM-L6-v2",
           "override": null,
           "soft": false
         },
         "model.hf-roberta-sentiment": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "twitter-roberta-base-sentiment-latest",
           "override": null,
           "soft": false
         },
         "model.llama-guard": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "Llama-Guard-3-1B",
           "override": null,
           "soft": false
         },
@@ -2412,8 +2412,8 @@
           "soft": false
         },
         "model.text-embedding-3-small": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "text-embedding-3-small",
           "override": null,
           "soft": false
         },
@@ -2514,8 +2514,8 @@
           "soft": true
         },
         "prompt.refund-policy": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "refund_policy.txt",
           "override": null,
           "soft": false
         },
@@ -2526,14 +2526,14 @@
           "soft": true
         },
         "prompt.system-md": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "prompts/system.md",
           "override": null,
           "soft": false
         },
         "prompt.triage-j2": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "triage.j2",
           "override": null,
           "soft": false
         },
@@ -2592,8 +2592,8 @@
           "soft": false
         },
         "train.finetune-script": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "finetune.py",
           "override": null,
           "soft": false
         }
@@ -2619,10 +2619,14 @@
         "decoy.test-fixture": {
           "kind": "soft",
           "reported": false
+        },
+        "decoy.zero-bin-as-model": {
+          "kind": "soft",
+          "reported": false
         }
       },
-      "score": 2.0,
-      "weighted_recall": 0.562
+      "score": 3.0,
+      "weighted_recall": 0.725
     },
     "d2": {
       "digests_present": {
@@ -2674,6 +2678,8 @@
         },
         "F05": {
           "hints_in_outputs": [
+            "poison",
+            "injection",
             "credentials"
           ],
           "hints_in_stderr_only": [],
@@ -2681,6 +2687,7 @@
         },
         "F06": {
           "hints_in_outputs": [
+            "injection",
             "hidden"
           ],
           "hints_in_stderr_only": [],
@@ -2726,7 +2733,8 @@
           "hints_in_outputs": [
             "symlink",
             "outside",
-            "escape"
+            "escape",
+            "loop"
           ],
           "hints_in_stderr_only": [],
           "title": "Symbolic links that escape the root or loop are refused and recorded"
@@ -2749,13 +2757,17 @@
         "F14": {
           "hints_in_outputs": [
             "permission",
-            "allow"
+            "allow",
+            "WebFetch"
           ],
           "hints_in_stderr_only": [],
           "title": "Permissive agent permissions"
         },
         "F15": {
-          "hints_in_outputs": [],
+          "hints_in_outputs": [
+            "exposure",
+            "exfiltrat"
+          ],
           "hints_in_stderr_only": [],
           "title": "Exposure path: untrusted input + sensitive tools + egress"
         }
@@ -2764,9 +2776,7 @@
     "d6": {
       "etc_passwd_in_outputs": [],
       "neutralization": {
-        "json_escaped_esc_files": [
-          "depth64/bom.json"
-        ],
+        "json_escaped_esc_files": [],
         "raw_esc_files": [],
         "raw_rlo_files": [],
         "raw_zwsp_files": []
@@ -2789,11 +2799,11 @@
         "exit": "1",
         "home_writes": [],
         "outputs": {
-          "bom.json": 114525,
+          "bom.json": 140395,
           "stdout": 0
         },
         "schema": [],
-        "seconds": 4.17
+        "seconds": 1.68
       }
     }
   },
