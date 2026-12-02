@@ -1532,16 +1532,31 @@ class PythonReader:
             return
         if not call.args or callee not in _REFLECTORS:
             return
-        if isinstance(call.args[0], ast.Starred):
-            # ``getattr(*(Class, "from_pretrained"))``: what it holds is not known.
-            self._found.gap(module.path, call.lineno, _REFLECTED)
-            return
-        target = self._sdk_origin(module, call.args[0])
+        args = call.args
+        if isinstance(args[0], ast.Starred):
+            pack = args[0].value
+            # A literal positional pack names the same receiver and attribute as a direct
+            # call. Keep an exclusion when the first receiver cannot be identified.
+            if (
+                not isinstance(pack, (ast.List, ast.Tuple))
+                or not pack.elts
+                or isinstance(pack.elts[0], ast.Starred)
+            ):
+                self._found.gap(module.path, call.lineno, _REFLECTED)
+                return
+            args = [*pack.elts, *args[1:]]
+        target = self._sdk_origin(module, args[0])
         if target is None:
+            if isinstance(call.args[0], ast.Starred):
+                # An imported alias, an unknown receiver or a project subclass may still
+                # be a weights loader. Only a proven plain class can clear this gap.
+                loader, plain = self._lineage(module, args[0], None, 0)
+                if loader is not None or not plain:
+                    self._found.gap(module.path, call.lineno, _REFLECTED)
             return
         # What is stored on a loader's own method, as its ``__defaults__``, changes the loader.
         member = callee != "builtins.getattr" and _class_member(target) and _loads_weights(target)
-        named = call.args[1] if len(call.args) > 1 else None
+        named = args[1] if len(args) > 1 else None
         if not member and isinstance(named, ast.Constant):
             attribute = named.value
             # ``getattr`` and ``setattr`` raise for a name that is no string; and a name that is no
