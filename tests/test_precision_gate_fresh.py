@@ -8,6 +8,8 @@ this checkout and applies the class recall floors to that run.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,37 @@ import scripts.check_precision_gate as precision_gate
 from nexus_symbiote.scanner_catalog import BUILTIN_SCANNER_NAMES
 
 COMMITTED = precision_gate.BENCH_DIR / "results" / "scores.json"
+
+
+def test_archived_corpora_do_not_appear_as_tools(tmp_path: Path) -> None:
+    results = tmp_path / "results"
+    for name in (
+        "tool/airgap",
+        "alternate/depth64",
+        "alt/nested/airgap",
+        "corpus-b/nested/network",
+    ):
+        capture = results / name
+        capture.mkdir(parents=True)
+        (capture / "exit").write_text("0\n", encoding="utf-8")
+
+    bench = precision_gate.BENCH_DIR
+    scored = tmp_path / "scores.json"
+    subprocess.run(  # noqa: S603 - the repository scorer reads local fixture files
+        [
+            sys.executable,
+            str(bench / "score.py"),
+            "--results",
+            str(results),
+            "--schemas",
+            str(bench / "schemas"),
+            "--out",
+            str(scored),
+        ],
+        check=True,
+        timeout=30,
+    )
+    assert set(json.loads(scored.read_text(encoding="utf-8"))) == {"tool", "alternate"}
 
 
 def test_fresh_scan_uses_the_checkout_with_a_symlinked_temp_root(
