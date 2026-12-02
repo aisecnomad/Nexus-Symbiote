@@ -88,7 +88,11 @@ an inventory against its checkout.
 A key name is exported only when it reads as a name: one case (`OPENAI_API_KEY`,
 `http_proxy`), at most 64 characters, and words of at most 15 characters between
 underscores. Any other is shown as `a key name`, and so is a name with nothing after
-the `=`, or only a comment: that is how the last line of a wrapped value reads. An
+the `=`, or only a comment: that is how the last line of a wrapped value reads.
+For this privacy check, any leading whitespace before `#` counts, including
+non-breaking spaces and form feeds. A prefix containing an invisible Unicode
+format character before `#` also withholds the label if its other characters
+are whitespace or `=` padding. An
 unquoted `EMPTY=` therefore loses its name, and `EMPTY=""` keeps it. A later line of a
 wrapped value that has text after an `=` (`name=value` inside a value) still shows `name`,
 never the value; base32 and base64 pad only at the end, so wrapped encodings do not reach
