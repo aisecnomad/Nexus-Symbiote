@@ -28,6 +28,7 @@ from nexus_symbiote.core.models import (
 )
 from nexus_symbiote.crosswalk_cli import register_crosswalk_commands
 from nexus_symbiote.digest_cli import register_digest_commands, source_date_epoch
+from nexus_symbiote.discovery_policy import DiscoveryExpectations
 from nexus_symbiote.env_credentials import apply_env_credential_findings
 from nexus_symbiote.export_standard_cli import register_export_standard_commands
 from nexus_symbiote.graph import validate_graph
@@ -856,6 +857,37 @@ def _apply_options(func: _F, *options: Callable[[_F], _F]) -> _F:
     return func
 
 
+def _discovery_binding_options(func: _F) -> _F:
+    return _apply_options(
+        func,
+        click.option(
+            "--expected-repository",
+            help="Exact repository identifier required in the signed report.",
+        ),
+        click.option("--expected-commit", help="Full Git commit ID required in the signed report."),
+        click.option(
+            "--max-report-age-seconds",
+            type=click.IntRange(min=1),
+            help="Maximum age of the signed report's observation time in seconds.",
+        ),
+    )
+
+
+def _discovery_expectations(
+    bundle: str | None, repository: str | None, commit: str | None, age: int | None
+) -> DiscoveryExpectations | None:
+    if repository is None and commit is None and age is None:
+        return None
+    if bundle is None:
+        raise click.UsageError(
+            "Discovery binding options require --bundle, --signer-identity and --issuer"
+        )
+    try:
+        return DiscoveryExpectations(repository, commit, age)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+
+
 def _exit_code_options(func: _F) -> _F:
     return _apply_options(
         func,
@@ -1429,6 +1461,9 @@ def scan(
     scanner_status: dict[str, str] = dict.fromkeys(all_scanners, "unknown")
     # AIBOM lookups scan the whole list; a project can declare tens of thousands of
     # tools, so index what this loop adds instead of searching for each component.
+    from nexus_symbiote.scanners.workflow import join_workflow_edges
+
+    workflow_edges = []
     collected: dict[str, Any] = {}
     for name in selected:
         if name == "model":
@@ -1464,6 +1499,7 @@ def scan(
                 source_unmapped_indexes = result.source_unmapped_indexes
                 discovery_verification = result.discovery_verification
             _merge_scan_result(name, result, aibom, collected, scan_failures)
+            workflow_edges.extend(result.workflow_edges)
             surfaces_scanned.extend(result.surfaces_scanned)
             surfaces_excluded.extend(result.surfaces_excluded)
             accepted_default_exclusions.update(result.accepted_default_exclusions)
@@ -1495,6 +1531,7 @@ def scan(
             scan_failures.append(f"{name}: {summary}")
             failures_by[name] = scan_failures[failure_count:]
             scanner_status[name] = "failed"
+    join_workflow_edges(aibom, workflow_edges)
     failure_count, exclusion_count = len(scan_failures), len(surfaces_excluded)
     try:
         # Manifest problems are recorded like collector failures; the inventory is still written.
@@ -1799,6 +1836,7 @@ def scan(
     is_flag=True,
     help="Accept unverified discovery evidence explicitly (still warns); required in CI.",
 )
+@_discovery_binding_options
 def import_shadowscan(
     report_path: str,
     output: str,
@@ -1807,6 +1845,9 @@ def import_shadowscan(
     bundle: str | None = None,
     signer_identity: str | None = None,
     issuer: str | None = None,
+    expected_repository: str | None = None,
+    expected_commit: str | None = None,
+    max_report_age_seconds: int | None = None,
     fail_on_unsigned_discovery: bool = False,
     allow_unsigned_discovery: bool = False,
 ) -> None:
@@ -1831,6 +1872,9 @@ def import_shadowscan(
     ):
         raise click.UsageError("--bundle, --signer-identity and --issuer must be supplied together")
 
+    expectations = _discovery_expectations(
+        bundle, expected_repository, expected_commit, max_report_age_seconds
+    )
     collected_at = source_date_epoch()
     importer = ShadowScanImporter()
     try:
@@ -1855,6 +1899,11 @@ def import_shadowscan(
             raise click.ClickException(
                 "ShadowScan report signature or signer policy verification failed"
             ) from exc
+
+        if expectations is not None and (
+            problem := expectations.problem(record, conflicts=imported.binding_conflicts)
+        ):
+            raise click.ClickException(problem)
 
     aibom = imported.to_native_bom()
     aibom.metadata.timestamp = collected_at
@@ -2095,6 +2144,7 @@ def verify_artifact(
     "--trust-root-sha256",
     help="Pinned SHA-256 (sha256:<hex>) the explicit trust root must match.",
 )
+@_discovery_binding_options
 def verify_discovery(
     aibom_path: str,
     report_path: str,
@@ -2104,6 +2154,9 @@ def verify_discovery(
     issuer: str | None,
     trust_root: str | None,
     trust_root_sha256: str | None,
+    expected_repository: str | None = None,
+    expected_commit: str | None = None,
+    max_report_age_seconds: int | None = None,
 ) -> None:
     """Verify source bytes and optionally their native projection and producer."""
     import hashlib
@@ -2120,6 +2173,9 @@ def verify_discovery(
         raise click.UsageError("--bundle, --signer-identity and --issuer must be supplied together")
     if not bundle and (trust_root or trust_root_sha256):
         raise click.UsageError("--trust-root and --trust-root-sha256 require --bundle")
+    expectations = _discovery_expectations(
+        bundle, expected_repository, expected_commit, max_report_age_seconds
+    )
     if bundle:
         _check_unpinned_trust_root(
             trust_root,
@@ -2147,9 +2203,14 @@ def verify_discovery(
     actual = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
     if not hmac.compare_digest(actual, expected):
         raise click.ClickException("Discovery report digest mismatch")
+    report_binding = None
+    binding_conflicts: frozenset[str] = frozenset()
     if projection or bundle:
         try:
-            projected = ShadowScanImporter().parse_report(text).to_native_bom().to_dict()
+            imported = ShadowScanImporter().parse_report(text)
+            report_binding = imported.discovery_verification
+            binding_conflicts = imported.binding_conflicts
+            projected = imported.to_native_bom().to_dict()
             # The serial is derived from content on each run and no import
             # time is stamped any more. Everything else, including unknown
             # fields in the original JSON, must match. The import-time
@@ -2205,6 +2266,10 @@ def verify_discovery(
                 "ShadowScan report signature or signer policy verification failed"
                 + (f": {verified.error}" if verified.error else "")
             )
+        if expectations is not None and (
+            problem := expectations.problem(report_binding, conflicts=binding_conflicts)
+        ):
+            raise click.ClickException(problem)
         trust_root_path = (verified.details or {}).get("trust_root_path", "unavailable")
         echo_line(
             "Report signer and direct native projection verified. Trust root: ",

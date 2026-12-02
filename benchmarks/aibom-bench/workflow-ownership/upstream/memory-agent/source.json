@@ -1,0 +1,14 @@
+{
+  "repository": "langchain-ai/memory-agent",
+  "revision": "d825fc518761b53f62faf7605d205df22a380b24",
+  "sha256": {
+    "langgraph.json": "6e48ad7654977c1ddf21559ded296cb77fb6d1428eab1e419535e39c999c768e",
+    "src/memory_agent/__init__.py": "1527b3674b6244ef78a288c94c0d9d044a1e4f79c5a3f0b52261a19bdaaa8074",
+    "src/memory_agent/context.py": "7a67fe56f49908edee83cc865fe513567ddfc9b139fc5e4442746bc95b56d333",
+    "src/memory_agent/graph.py": "844de38aa1295f6b3dcd5883cff426951f85d6c150163bdd22b3c1ec45f61e9f",
+    "src/memory_agent/prompts.py": "b1556177b06bb56ed5687516e15608c4a87fe9ece8ec23e8afaf5b35d4900216",
+    "src/memory_agent/state.py": "1a2f07b4e0b2c386a9dd2ba486025c2694b4c6e4bccf6022f8658065f95394bb",
+    "src/memory_agent/tools.py": "9aa2757f3c11387ae69d50e9e3dcba4a26cfaab9566760a995483ea663378d8d",
+    "src/memory_agent/utils.py": "acdc4ed3df541e3df1e5926f0cc41cc9a9235e6e4cfacf9949cd44a02ae637f2"
+  }
+}

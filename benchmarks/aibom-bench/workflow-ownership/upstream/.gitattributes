@@ -1,0 +1,2 @@
+# Preserve exact upstream bytes, including a trailing space in an upstream prompt.
+*.fixture -text whitespace=-blank-at-eol

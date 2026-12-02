@@ -1,4 +1,4 @@
-"""Tests for CycloneDX projection 3, SPDX 3.0.1 AI/Dataset projection 4, ISO 22989, and agent.yaml 1.1."""
+"""Tests for typed CycloneDX and SPDX exports, ISO 22989, and agent.yaml 1.1."""
 
 from __future__ import annotations
 
@@ -39,7 +39,8 @@ from nexus_symbiote.generators.cyclonedx import (
     CycloneDXGenerator,
 )
 from nexus_symbiote.generators.spdx import PROJECTION as SPDX_V3
-from nexus_symbiote.generators.spdx import PROJECTION_V4, SPDXGenerator
+from nexus_symbiote.generators.spdx import PROJECTION_V4, PROJECTION_V5, SPDXGenerator
+from nexus_symbiote.generators.validation import spdx_errors
 from nexus_symbiote.policy import PolicyError
 from nexus_symbiote.spdx_profiles import (
     ISO_22989_AUTOMATION_TABLE,
@@ -343,11 +344,11 @@ def test_cyclonedx_projection_v3_standard_fields_schema_and_roundtrip() -> None:
             CycloneDXGenerator.recover(tampered)
 
 
-def test_spdx_projection_v4_typed_relationships_profiles_and_deserializer() -> None:
+def test_spdx_typed_relationships_profiles_and_deserializer() -> None:
     bom = _rich_aibom()
-    with pytest.raises(ValueError, match="projection_version must be 3 or 4"):
-        SPDXGenerator(projection_version=5)
-    with pytest.raises(ValueError, match="requires projection_version=4"):
+    with pytest.raises(ValueError, match="projection_version must be 3, 4 or 5"):
+        SPDXGenerator(projection_version=6)
+    with pytest.raises(ValueError, match="requires projection_version=5"):
         SPDXGenerator(projection_version=3, author="Jane")
 
     doc_v3 = SPDXGenerator(namespace="https://example.com/spdx").generate(bom)
@@ -358,31 +359,31 @@ def test_spdx_projection_v4_typed_relationships_profiles_and_deserializer() -> N
     }
     assert v3_props["nexus-symbiote:projection"] == SPDX_V3
 
-    gen_v4 = SPDXGenerator(
-        namespace="https://example.com/spdx", projection_version=4, author="Lead Reviewer"
+    generator = SPDXGenerator(
+        namespace="https://example.com/spdx", projection_version=5, author="Lead Reviewer"
     )
-    raw_v4 = gen_v4.generate_json(bom)
-    doc_v4 = json.loads(raw_v4)
+    raw_typed = generator.generate_json(bom)
+    typed = json.loads(raw_typed)
 
-    spdx_doc = next(item for item in doc_v4["@graph"] if item["type"] == "SpdxDocument")
-    v4_props = {
+    spdx_doc = next(item for item in typed["@graph"] if item["type"] == "SpdxDocument")
+    typed_props = {
         p["extension_cdxPropName"]: p["extension_cdxPropValue"]
         for p in spdx_doc["extension"][0]["extension_cdxProperty"]
     }
-    assert v4_props["nexus-symbiote:projection"] == PROJECTION_V4
+    assert typed_props["nexus-symbiote:projection"] == PROJECTION_V5
     assert "ai" in spdx_doc["profileConformance"]
-    assert "dataset" in spdx_doc["profileConformance"]
+    assert "dataset" not in spdx_doc["profileConformance"]
     assert "simpleLicensing" in spdx_doc["profileConformance"]
 
-    persons = {item["name"] for item in doc_v4["@graph"] if item["type"] == "Person"}
+    persons = {item["name"] for item in typed["@graph"] if item["type"] == "Person"}
     assert persons == {"Platform Security Team", "Lead Reviewer"}
 
     by_name = {
         item["name"]: item["spdxId"]
-        for item in doc_v4["@graph"]
+        for item in typed["@graph"]
         if "name" in item and "spdxId" in item
     }
-    rels = [item for item in doc_v4["@graph"] if item["type"] == "Relationship"]
+    rels = [item for item in typed["@graph"] if item["type"] == "Relationship"]
     rel_types = {item["relationshipType"] for item in rels}
     assert {
         "trainedOn",
@@ -401,23 +402,78 @@ def test_spdx_projection_v4_typed_relationships_profiles_and_deserializer() -> N
 
     object_set = spdx.SHACLObjectSet()
     deserializer = spdx.JSONLDDeserializer()
-    deserializer.read(io.StringIO(raw_v4), object_set)
+    deserializer.read(io.StringIO(raw_typed), object_set)
     ai_pkgs = list(object_set.foreach_type(spdx.ai_AIPackage))
     ds_pkgs = list(object_set.foreach_type(spdx.dataset_DatasetPackage))
     assert len(ai_pkgs) == 3
     assert len(ds_pkgs) == 2
 
-    recovered = SPDXGenerator.recover(doc_v4)
+    recovered = SPDXGenerator.recover(typed)
     assert len(recovered.components) == len(bom.components)
 
     incomplete_bom = _rich_aibom()
     for comp in incomplete_bom.components:
         comp.properties.pop("declared_release_time", None)
-    doc_incomplete = gen_v4.generate(incomplete_bom)
+    doc_incomplete = generator.generate(incomplete_bom)
     spdx_incomplete = next(
         item for item in doc_incomplete["@graph"] if item["type"] == "SpdxDocument"
     )
     assert "ai" not in spdx_incomplete["profileConformance"]
+
+
+def test_dataset_claim_is_rejected_for_new_exports_and_recoverable_on_legacy_projection() -> None:
+    bom = _rich_aibom()
+    # Keep old callers working, with the corrected output and marker.
+    document = SPDXGenerator(projection_version=4).generate(bom)
+    assert document == SPDXGenerator(projection_version=5).generate(bom)
+    header = next(node for node in document["@graph"] if node["type"] == "SpdxDocument")
+    profiles = header["profileConformance"]
+    profiles.insert(profiles.index("ai") + 1, "dataset")
+
+    errors = spdx_errors(document)
+    assert any("Dataset profile requires builtTime" in error for error in errors)
+    assert any("Dataset profile requires one originatedBy" in error for error in errors)
+    with pytest.raises(ValueError, match="conflicts with the embedded native document"):
+        SPDXGenerator.recover(document)
+
+    marker = next(
+        prop
+        for prop in header["extension"][0]["extension_cdxProperty"]
+        if prop["extension_cdxPropName"] == "nexus-symbiote:projection"
+    )
+    marker["extension_cdxPropValue"] = PROJECTION_V4
+    assert len(SPDXGenerator.recover(document).components) == len(bom.components)
+
+
+def test_dataset_profile_follows_collection_membership_and_stops_at_unrelated_packages() -> None:
+    document = SPDXGenerator(projection_version=5).generate(_rich_aibom())
+    graph = document["@graph"]
+    sbom = next(node for node in graph if node["type"] == "software_Sbom")
+    first, second = [node for node in graph if node["type"] == "dataset_DatasetPackage"]
+    bundle = {
+        "type": "Bundle",
+        "spdxId": "urn:example:dataset-collection",
+        "creationInfo": sbom["creationInfo"],
+        "element": [first["spdxId"], sbom["spdxId"]],
+        "rootElement": [first["spdxId"]],
+    }
+    graph.append(bundle)
+    sbom["element"] = sbom["rootElement"] = [bundle["spdxId"]]
+    assert spdx_errors(document) == []
+
+    sbom["profileConformance"] = ["dataset"]
+    errors = spdx_errors(document)
+    assert f"SPDX Dataset profile requires builtTime on {first['spdxId']}" in errors
+    assert all(second["spdxId"] not in error for error in errors)
+
+    first.update(
+        builtTime="2026-11-01T00:00:00Z",
+        originatedBy=[next(node["spdxId"] for node in graph if node["type"] == "Person")],
+        releaseTime="2026-11-01T00:00:00Z",
+        software_downloadLocation="https://example.com/dataset",
+        software_primaryPurpose="data",
+    )
+    assert spdx_errors(document) == []
 
 
 def test_observed_fields_and_autonomy_never_overridden_by_declarations(tmp_path: Path) -> None:

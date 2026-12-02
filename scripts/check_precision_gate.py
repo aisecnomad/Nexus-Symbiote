@@ -33,13 +33,16 @@ from nexus_symbiote.diff.differ import AIBOMDiffer  # noqa: E402
 
 # Recorded Corpus A / Corpus B per-class recall floors on main before ShadowScan pair merge.
 DEFAULT_CLASS_FLOORS: dict[str, float] = {
-    "model-file": 0.80,
-    "mcp-server": 0.65,
-    "tool": 0.65,
-    "skill": 1.00,
     "a2a": 1.00,
+    "guardrail": 1.00,
+    "mcp-server": 0.90,
+    "model": 0.70,
+    "model-file": 0.85,
     "package": 0.60,
-    "vector-store": 0.50,
+    "prompt": 0.70,
+    "skill": 1.00,
+    "tool": 0.80,
+    "vector-store": 0.65,
 }
 
 

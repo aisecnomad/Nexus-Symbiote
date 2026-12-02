@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from click.testing import CliRunner
 from nexus_symbiote.cli import main
 from nexus_symbiote.core.aibom import AIBOM
 from nexus_symbiote.policy import Policy
+from nexus_symbiote.signature_policy import SignaturePolicyError, load_signature_policies
 from nexus_symbiote.utils.crypto import SIGSTORE_MISSING, VerificationResult
 from nexus_symbiote.validators.completeness import (
     discovery_producer_check,
@@ -434,3 +436,90 @@ def test_a_policy_requiring_the_signature_fails_without_a_project_to_check(
     operator.write_text(UNGATED)
     relaxed = CliRunner().invoke(main, args)
     assert relaxed.exit_code == 0, relaxed.output
+
+
+REPO = "acme/widgets"
+COMMIT = "abcd" * 10
+
+
+def _write_binding(tmp_path, extra, artifact=".shadowscan/report.json"):
+    policy = _signers(tmp_path, artifact=artifact)
+    data = json.loads(policy.read_text())
+    data["version"] = 2
+    data["artifacts"][0].update(kind="sigstore-message-signature", **extra)
+    policy.write_text(json.dumps(data))
+    return policy
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"expected_repository": "unknown"}, "expected_repository"),
+        ({"expected_commit": "abc"}, "expected_commit"),
+        ({"expected_commit": None}, "cannot be null"),
+        ({"max_report_age_seconds": True}, "positive integer"),
+        ({"max_report_age_seconds": 0}, "positive integer"),
+    ],
+)
+def test_invalid_binding_policy_is_rejected(tmp_path, extra, reason):
+    project, _ = _project(tmp_path, GATED)
+    with pytest.raises(SignaturePolicyError, match=reason):
+        load_signature_policies(_write_binding(tmp_path, extra), project)
+
+
+def test_binding_on_an_unrelated_artifact_is_rejected(tmp_path):
+    project, _ = _project(tmp_path, GATED)
+    policy = _write_binding(tmp_path, {"expected_repository": REPO}, artifact=".mcp.json")
+    with pytest.raises(SignaturePolicyError, match="ShadowScan report path"):
+        load_signature_policies(policy, project)
+
+
+def test_project_gates_use_only_the_reread_signed_report_for_expectations(tmp_path, monkeypatch):
+    _verifier(monkeypatch)
+    project, bom = _project(tmp_path, UNGATED)
+    policy = _write_binding(
+        tmp_path,
+        {"expected_repository": REPO, "expected_commit": COMMIT, "max_report_age_seconds": 3600},
+    )
+    runner = CliRunner()
+    opt = ["--signature-policy", str(policy), "--accept-project-policy"]
+    validate = ["validate", str(bom), "--project", str(project)]
+    risk = ["risk", str(bom), "--project", str(project), "--json-output"]
+    scan = ["scan", str(project), "--check"]
+    # An older source report has no repository/commit; even a matching claim in the BOM is insufficient.
+    inventory = json.loads(bom.read_text())
+    inventory["metadata"]["completeness"]["discovery_verification"].update(
+        repository=REPO, commit=COMMIT
+    )
+    bom.write_text(json.dumps(inventory))
+    for cmd in (scan, validate, risk):
+        failed = runner.invoke(main, cmd + opt + ["--allow-unsigned-discovery"])
+        assert failed.exit_code == 1 and "expected_repository" in failed.output, failed.output
+    report = project / ".shadowscan/report.json"
+    data = json.loads(report.read_text())
+    data.update(repository=REPO, commit=COMMIT, finished_at=datetime.now(UTC).isoformat())
+    report.write_text(json.dumps(data))
+    collected = runner.invoke(main, ["scan", str(project), "--no-project-policy", "-o", str(bom)])
+    assert collected.exit_code == 0, collected.output
+    accepted = runner.invoke(main, validate + opt)
+    assert accepted.exit_code == 0, accepted.output
+    _write_binding(tmp_path, {"expected_commit": "0" * 40})
+    refused = runner.invoke(main, validate + opt)
+    assert refused.exit_code == 1 and "expected_commit" in refused.output
+
+
+def test_project_gate_rejects_conflicting_signed_cyclonedx_repository(tmp_path, monkeypatch):
+    _verifier(monkeypatch)
+    project, _ = _project(tmp_path, UNCHECKED)
+    bom_path = tmp_path / "cdx-bom.json"
+    report = project / ".shadowscan/report.json"
+    data = json.loads((FIXTURES / "shadowscan-producer/cyclonedx-agent-model.json").read_bytes())
+    data["repository"] = "elsewhere/widgets"
+    data["metadata"]["properties"].append({"name": "shadowscan:repository", "value": REPO})
+    report.write_text(json.dumps(data))
+    CliRunner().invoke(main, ["scan", str(project), "--report-only", "-o", str(bom_path)])
+    bom = AIBOM.load(bom_path)
+    policy = _write_binding(tmp_path, {"expected_repository": REPO})
+    policies = load_signature_policies(policy, project)
+    status, problems = discovery_producer_check(bom, project, policies)
+    assert status == "failed" and any("conflicting repository" in p for p in problems)

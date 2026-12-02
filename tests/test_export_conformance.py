@@ -193,6 +193,54 @@ def test_cdx_independent_consumer_round_trip():
     assert native_document(CycloneDXGenerator.recover(output)) == native_document(original)
 
 
+def test_cli_export_survives_reader_added_time_without_changing_evidence(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from cyclonedx.model.bom import Bom
+    from cyclonedx.output.json import JsonV1Dot7
+
+    from nexus_symbiote.cli import main
+    from nexus_symbiote.generators.recovery import load_export
+
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    demo = Path(__file__).resolve().parents[1] / "examples/demo-agent"
+    path = tmp_path / "demo.cdx.json"
+    result = CliRunner().invoke(main, ["scan", str(demo), "-f", "cyclonedx", "-o", str(path)])
+    assert result.exit_code == 0, result.output
+    original = load_export(path)
+    assert original.metadata.timestamp is None
+    consumed = Bom.from_json(json.loads(path.read_bytes()))
+    assert consumed is not None
+    path.write_text(JsonV1Dot7(consumed).output_as_string(), encoding="utf-8")
+    rendered = json.loads(path.read_bytes())
+    assert rendered["metadata"]["timestamp"]
+    with pytest.raises(ValueError, match="conflicts"):
+        load_export(path)
+    assert native_document(load_export(path, allow_reader_timestamp=True)) == native_document(
+        original
+    )
+    rendered["version"] += 1
+    with pytest.raises(ValueError, match="conflicts"):
+        CycloneDXGenerator.recover(rendered, allow_reader_timestamp=True)
+
+
+def test_reader_time_never_overrides_native_time_or_accepts_malformed_time():
+    original = fixture_bom()
+    document = CycloneDXGenerator().generate(original)
+    assert document["metadata"]["timestamp"]
+    document["metadata"]["timestamp"] = "2001-01-01T00:00:00Z"
+    with pytest.raises(ValueError, match="conflicts"):
+        CycloneDXGenerator.recover(document, allow_reader_timestamp=True)
+    del document["metadata"]["timestamp"]
+    with pytest.raises(ValueError, match="conflicts"):
+        CycloneDXGenerator.recover(document, allow_reader_timestamp=True)
+
+    original.metadata.timestamp = None
+    document = CycloneDXGenerator().generate(original)
+    document["metadata"]["timestamp"] = "yesterday"
+    with pytest.raises(ValueError):
+        CycloneDXGenerator.recover(document, allow_reader_timestamp=True)
+
+
 @pytest.mark.parametrize("generator", [CycloneDXGenerator, SPDXGenerator])
 def test_invalid_hash_and_reference_fail_closed(generator):
     bom = fixture_bom()

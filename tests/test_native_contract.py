@@ -21,11 +21,11 @@ from nexus_symbiote.core.models import NATIVE_SPEC_VERSION, AgentComponent, Capa
 # tagged; from then on it is frozen (docs/releasing.md, step 1, re-verifies the pin).
 PINNED_NATIVE_SCHEMA_BYTES_SHA256: dict[str, str] = {
     "1.1.0": "876a82dcd9737a21d391201be3762ebbbff562badeb44646ce570c71445ce64f",
-    "1.2.0": "f4261752a959a1b6fb0a43365f5194b7894d305b25d9c04475c9d8f04fd8974c",
+    "1.2.0": "bf38ee2c44d6f08752788b6ed2f124236cf635a79b7b26b32db4a3af2d5c2432",
 }
 PINNED_NATIVE_SCHEMA_CANONICAL_SHA256: dict[str, str] = {
     "1.1.0": "59cbd2c45069fd66039d034fd692c2944f28bf3b83d1cf457d879fd164fff309",
-    "1.2.0": "e2df31eebd2ebfd277217c453ecc8042cd9f605da1b32797b490bea0eea6ced5",
+    "1.2.0": "d135ee5b8cda8b8e1a64481b24389deab739626a5b8ed21323445d37c68431ac",
 }
 
 

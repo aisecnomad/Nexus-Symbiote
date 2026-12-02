@@ -34,6 +34,8 @@ from typing import Any
 from nexus_symbiote.core.enums import RiskSeverity, TrustTier
 from nexus_symbiote.core.hashing import canonical_json, hash_canonical, parse_json_strict
 from nexus_symbiote.core.models import (
+    UNBOUND_VALUES_DETAIL,
+    AgentComponent,
     IDEAgentComponent,
     ModelComponent,
     RiskAssessment,
@@ -58,11 +60,24 @@ from nexus_symbiote.settings_precedence import (
     scan_subagent_and_rule_frontmatter,
 )
 from nexus_symbiote.utils.confined import ConfinedCollection, fold_name
+from nexus_symbiote.utils.github_actions import workflow_steps
 from nexus_symbiote.utils.jsonc import strip_jsonc
 from nexus_symbiote.utils.markdown import front_matter_candidates
 from nexus_symbiote.utils.secrets import REDACTED, redact_keyed_text, redact_text
 from nexus_symbiote.utils.terminal import neutralize
 from nexus_symbiote.utils.toml import loads as load_toml
+
+_WORKFLOW_DIRECTORY = Path(".github/workflows")
+_CI_AGENT_ACTIONS = frozenset(
+    {
+        "anthropics/claude-code-action",
+        "anthropics/claude-code-base-action",
+        "google-github-actions/run-gemini-cli",
+        "openai/codex-action",
+    }
+)
+_LITERAL_ACTION_REF = re.compile(r"[A-Za-z0-9._/+-]{1,255}")
+_COMMIT_PIN = re.compile(r"[0-9a-fA-F]{40}")
 
 IDE_AGENT_CONFIGS: dict[str, dict[str, Any]] = {
     "claude-code": {
@@ -3665,6 +3680,8 @@ class IDEAgentScanner(Scanner):
             nested: dict[str, list[str]] = {}
             links: list[Path] = []
             for path in files.iter_files(directory_links=links):
+                if path.parent == _WORKFLOW_DIRECTORY and path.suffix in {".yml", ".yaml"}:
+                    self._workflow_agents(files, path, result)
                 if len(path.parts) <= 2 or fold_name(path.parts[-2]) != ".claude":
                     continue
                 name = _FOLDED_SETTINGS_NAMES.get(fold_name(path.name))
@@ -3685,6 +3702,81 @@ class IDEAgentScanner(Scanner):
         if not result.components and not result.scan_failures and not result.surfaces_excluded:
             result.surfaces_scanned.append("ide-agents (no IDE agent configs found)")
         return result
+
+    def _workflow_agents(self, files: ConfinedCollection, path: Path, result: ScanResult) -> None:
+        """Inventory exact agent action declarations without persisting step inputs or refs."""
+        raw = files.read_bytes(path, target_gap=credential_gap)
+        if raw is None:
+            return
+        source = path.as_posix()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            result.scan_failures.append(f"{source}: invalid UTF-8")
+            return
+        doc = self._parse_yaml_mapping(path, text, result, workflow_actions=_CI_AGENT_ACTIONS)
+        if doc is None:
+            return
+        uses_by_action: dict[str, dict[str, dict[str, str]]] = {}
+        unsupported_ref = False
+        for job, index, step in workflow_steps(doc):
+            uses = step.get("uses")
+            if not isinstance(uses, str):
+                continue
+            slug, _, ref = uses.partition("@")
+            if not slug.isascii():
+                continue
+            slug = slug.lower()
+            if slug not in _CI_AGENT_ACTIONS:
+                continue
+            if not _LITERAL_ACTION_REF.fullmatch(ref):
+                unsupported_ref = True
+                continue
+            uses_by_action.setdefault(slug, {}).setdefault(job, {})[str(index)] = ref
+        if unsupported_ref:
+            result.scan_failures.append(
+                f"{source}: allowlisted CI agent action has an unsupported ref"
+            )
+        result.surfaces_scanned.append(source)
+        for slug, positions in sorted(uses_by_action.items()):
+            refs = [ref for steps in positions.values() for ref in steps.values()]
+            try:
+                binding = value_binding(
+                    "github-actions-agent-refs-v1",
+                    {"workflow": source, "action": slug, "positions": positions},
+                )
+            except BindingError as exc:
+                result.scan_failures.append(f"{source}: {exc}")
+                binding = {}
+            risks = (
+                []
+                if binding
+                else [
+                    RiskAssessment(
+                        severity=RiskSeverity.LOW,
+                        category="completeness",
+                        detail=f"CI agent action {UNBOUND_VALUES_DETAIL}: workflow step refs.",
+                        recommendation=f"Set {SOURCE_BINDING_KEY_ENV} to detect ref changes.",
+                    )
+                ]
+            )
+            result.components.append(
+                AgentComponent(
+                    bom_ref=f"ci-agent:{slug}@{source}",
+                    name=slug,
+                    source_path=source,
+                    deployment_status="declared",
+                    risks=risks,
+                    properties={
+                        "collection_mode": "static-workflow-declaration",
+                        "execution_platform": "github-actions",
+                        "step_count": len(refs),
+                        "commit_shaped_refs": sum(bool(_COMMIT_PIN.fullmatch(ref)) for ref in refs),
+                        "source_values_bound": bool(binding),
+                        **binding,
+                    },
+                )
+            )
 
     def _agent(
         self,

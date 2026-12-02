@@ -1,0 +1,186 @@
+{
+  "scope": "documented names in four pinned MCP tool surfaces",
+  "manifest_sha256": "4df68a4a9ab88c95353105bf5e2a811d36d200464009bb4b8c27c655e47b1a15",
+  "scanner_version": "0.2.0",
+  "scanner_materials_sha256": "76c4ffcd63bf52e62d10b970f25faf897fca3c1019919a2f5e1a439dc7bc0c00",
+  "python": "3.12.16",
+  "counts": {
+    "tp": 6,
+    "fp": 0,
+    "tn": 2,
+    "fn": 10,
+    "unknown_positive_labels": 2,
+    "unknown_negative_labels": 0
+  },
+  "label_bounds": {
+    "recall": {
+      "label_count": 18,
+      "observed_count": 16,
+      "unknown_count": 2,
+      "lower": 0.3333333333333333,
+      "upper": 0.4444444444444444
+    },
+    "specificity": {
+      "label_count": 2,
+      "observed_count": 2,
+      "unknown_count": 0,
+      "lower": 1.0,
+      "upper": 1.0
+    }
+  },
+  "unlabeled_predictions": 0,
+  "cases": [
+    {
+      "case": "mcp-time",
+      "revision": "2b97691152e14ce05c7148ee2e8e1647230b19ee",
+      "expected_not_found": [
+        "convert_time",
+        "get_current_time"
+      ],
+      "explicit_decoys_reported": [],
+      "counts": {
+        "tp": 0,
+        "fn": 0,
+        "fp": 0,
+        "tn": 0,
+        "unknown_positive_labels": 2,
+        "unknown_negative_labels": 0,
+        "unexpected_unlabeled": []
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 2,
+          "observed_count": 0,
+          "unknown_count": 2,
+          "lower": 0.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "coverage_gaps": [
+        "src/time/src/mcp_server_time/server.py: low-level MCP server tool list uncollected"
+      ],
+      "collection_failures": []
+    },
+    {
+      "case": "aws-documentation",
+      "revision": "d80b52d8a8892f312c9191c5f6f9fe43bd85cd78",
+      "expected_not_found": [],
+      "explicit_decoys_reported": [],
+      "counts": {
+        "tp": 6,
+        "fn": 0,
+        "fp": 0,
+        "tn": 0,
+        "unknown_positive_labels": 0,
+        "unknown_negative_labels": 0,
+        "unexpected_unlabeled": []
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 6,
+          "observed_count": 6,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "coverage_gaps": [
+        "src/aws-documentation-mcp-server/awslabs/aws_documentation_mcp_server/server_aws.py: Python MCP server reachable through a request context",
+        "src/aws-documentation-mcp-server/awslabs/aws_documentation_mcp_server/server_aws_cn.py: Python MCP server reachable through a request context"
+      ],
+      "collection_failures": []
+    },
+    {
+      "case": "gcp-cloud-run",
+      "revision": "b3628fd8fda139ffafa961c3e2889c82af01891c",
+      "expected_not_found": [
+        "create-project",
+        "deploy-file-contents",
+        "deploy-local-folder",
+        "get-service",
+        "get-service-log",
+        "list-projects",
+        "list-services"
+      ],
+      "explicit_decoys_reported": [],
+      "counts": {
+        "tp": 0,
+        "fn": 7,
+        "fp": 0,
+        "tn": 2,
+        "unknown_positive_labels": 0,
+        "unknown_negative_labels": 0,
+        "unexpected_unlabeled": []
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 7,
+          "observed_count": 7,
+          "unknown_count": 0,
+          "lower": 0.0,
+          "upper": 0.0
+        },
+        "specificity": {
+          "label_count": 2,
+          "observed_count": 2,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        }
+      },
+      "coverage_gaps": [],
+      "collection_failures": []
+    },
+    {
+      "case": "github-context",
+      "revision": "5a1a3866d4a681d771162d35680d6c7219eac3b0",
+      "expected_not_found": [
+        "get_me",
+        "get_team_members",
+        "get_teams"
+      ],
+      "explicit_decoys_reported": [],
+      "counts": {
+        "tp": 0,
+        "fn": 3,
+        "fp": 0,
+        "tn": 0,
+        "unknown_positive_labels": 0,
+        "unknown_negative_labels": 0,
+        "unexpected_unlabeled": []
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 3,
+          "observed_count": 3,
+          "unknown_count": 0,
+          "lower": 0.0,
+          "upper": 0.0
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "coverage_gaps": [],
+      "collection_failures": []
+    }
+  ]
+}

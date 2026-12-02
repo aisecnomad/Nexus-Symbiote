@@ -1564,7 +1564,7 @@
     },
     "DataSourceComponent": {
       "additionalProperties": false,
-      "description": "A training or fine-tuning dataset.\n\nReserved: no built-in collector emits this type; it appears only in supplied inventories.",
+      "description": "A declared dataset.\n\nThe rag collector records dataset manifest IDs and tabular DVC outputs. It reads the\ndeclaration only; the dataset's role, contents, rights and use remain unknown.",
       "properties": {
         "bom_ref": {
           "description": "Unique reference within this BOM",

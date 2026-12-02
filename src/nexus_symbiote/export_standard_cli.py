@@ -82,10 +82,10 @@ def _resolve_project_root(value: Path, *, label: str) -> Path:
 )
 @click.option(
     "--spdx-projection",
-    type=click.Choice(["3", "4"]),
-    default="4",
+    type=click.Choice(["3", "4", "5"]),
+    default="5",
     show_default=True,
-    help="SPDX 3.0.1 projection version (4 emits typed AI/Dataset relationships and profile conformance).",
+    help="SPDX 3.0.1 projection (5 emits typed relationships; 4 is an alias for 5).",
 )
 @click.option(
     "--spdx-namespace",
@@ -127,7 +127,7 @@ def export_standard_cmd(
     if project is not None and agent_yaml is None:
         raise click.UsageError("--project requires --agent-yaml")
     if output_format == "spdx" and spdx_projection == "3" and author:
-        raise click.UsageError("--author with --format spdx requires --spdx-projection 4")
+        raise click.UsageError("--author with --format spdx requires --spdx-projection 5 or 4")
     if output_format == "cyclonedx" and spec_version == "1.6" and cyclonedx_projection == "2":
         raise click.UsageError("--spec-version 1.6 requires --cyclonedx-projection 3")
 
@@ -148,7 +148,7 @@ def export_standard_cmd(
             echo_line("Declaration notice: ", notice, err=True)
     # Projections that fill a standard download field from source_uri drop an unsafe one.
     v3_cdx = output_format == "cyclonedx" and cyclonedx_projection == "3"
-    if v3_cdx or (output_format == "spdx" and spdx_projection == "4"):
+    if v3_cdx or (output_format == "spdx" and spdx_projection != "3"):
         for comp in bom.components:
             uri = getattr(comp, "source_uri", None)
             if uri and _clean_url(uri) is None:

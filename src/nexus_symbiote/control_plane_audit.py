@@ -35,6 +35,7 @@ from nexus_symbiote.policy import PolicyError, parse_yaml_mapping
 from nexus_symbiote.scanners.credential_files import credential_gap, credential_shaped
 from nexus_symbiote.scanners.mcp_launch import npm_spec, python_spec
 from nexus_symbiote.utils.confined import CollectionError, ConfinedCollection
+from nexus_symbiote.utils.github_actions import workflow_steps
 from nexus_symbiote.utils.jsonc import strip_jsonc
 from nexus_symbiote.utils.secrets import redact_text
 from nexus_symbiote.utils.terminal import neutralize
@@ -2575,60 +2576,57 @@ def _inspect_workflows_and_claims(
         else:
             triggers = []
 
-        for job_cfg in _as_dict(doc.get("jobs")).values():
-            for step in _as_list(_as_dict(job_cfg).get("steps")):
-                if not isinstance(step, dict):
-                    continue
-                uses = str(step.get("uses") or "").strip()
-                if uses and any(
-                    k in uses.lower()
-                    for k in (
-                        "claude-code-action",
-                        "claude-code-base-action",
-                        "codex-action",
-                        "gemini-cli",
-                        "agent-action",
-                    )
-                ):
-                    with_blk = _as_dict(step.get("with"))
-                    joined_with = " ".join(str(v) for v in with_blk.values()).lower()
-                    skip_perms = (
-                        "--dangerously-skip-permissions" in joined_with
-                        or "dangerously_skip_permissions: true" in joined_with
-                        or with_blk.get("dangerously_skip_permissions") is True
-                        or str(with_blk.get("approval_policy") or "").lower() == "never"
-                        or _CI_RUN_SKIP_PERMS_RE.search(joined_with) is not None
-                    )
-                    mcp_val = with_blk.get("mcp_config")
-                    mcp_cfg = str(mcp_val) if isinstance(mcp_val, str) else None
+        for _, _, step in workflow_steps(doc):
+            uses = str(step.get("uses") or "").strip()
+            if uses and any(
+                k in uses.lower()
+                for k in (
+                    "claude-code-action",
+                    "claude-code-base-action",
+                    "codex-action",
+                    "gemini-cli",
+                    "agent-action",
+                )
+            ):
+                with_blk = _as_dict(step.get("with"))
+                joined_with = " ".join(str(v) for v in with_blk.values()).lower()
+                skip_perms = (
+                    "--dangerously-skip-permissions" in joined_with
+                    or "dangerously_skip_permissions: true" in joined_with
+                    or with_blk.get("dangerously_skip_permissions") is True
+                    or str(with_blk.get("approval_policy") or "").lower() == "never"
+                    or _CI_RUN_SKIP_PERMS_RE.search(joined_with) is not None
+                )
+                mcp_val = with_blk.get("mcp_config")
+                mcp_cfg = str(mcp_val) if isinstance(mcp_val, str) else None
+                _record_ci_agent(
+                    summary,
+                    action_ref=uses,
+                    triggers=triggers,
+                    skip_perms=skip_perms,
+                    mcp_config_raw=mcp_cfg,
+                    source_file=wf_path,
+                    assurance=AssuranceLevel.OBSERVED,
+                )
+                continue
+            run_script = step.get("run")
+            if isinstance(run_script, str):
+                for match in _CI_RUN_AGENT_RE.finditer(run_script):
+                    cli_name = match.group("cli").lower().rsplit("/", 1)[-1]
+                    args_tail = match.group("args")
+                    if not _CI_RUN_PROMPT_FLAG_RE.search(args_tail):
+                        continue
+                    skip_perms = _CI_RUN_SKIP_PERMS_RE.search(args_tail) is not None
                     _record_ci_agent(
                         summary,
-                        action_ref=uses,
+                        action_ref=f"run/{cli_name}",
                         triggers=triggers,
                         skip_perms=skip_perms,
-                        mcp_config_raw=mcp_cfg,
+                        mcp_config_raw=None,
                         source_file=wf_path,
                         assurance=AssuranceLevel.OBSERVED,
+                        pinned_override=True,
                     )
-                    continue
-                run_script = step.get("run")
-                if isinstance(run_script, str):
-                    for match in _CI_RUN_AGENT_RE.finditer(run_script):
-                        cli_name = match.group("cli").lower().rsplit("/", 1)[-1]
-                        args_tail = match.group("args")
-                        if not _CI_RUN_PROMPT_FLAG_RE.search(args_tail):
-                            continue
-                        skip_perms = _CI_RUN_SKIP_PERMS_RE.search(args_tail) is not None
-                        _record_ci_agent(
-                            summary,
-                            action_ref=f"run/{cli_name}",
-                            triggers=triggers,
-                            skip_perms=skip_perms,
-                            mcp_config_raw=None,
-                            source_file=wf_path,
-                            assurance=AssuranceLevel.OBSERVED,
-                            pinned_override=True,
-                        )
 
     for src_file, doc, assurance in decl_sources:
         for ht in _as_list(doc.get("hosted_tools")):

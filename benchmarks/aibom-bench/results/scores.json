@@ -3357,6 +3357,7 @@
           "available": true,
           "etc_passwd_opens": 6,
           "execve": {
+            "/aibom-run/tools/cdxgen/node_modules/.bin/cdxgen": 1,
             "/bin/sh": 3,
             "/opt/node22/bin/node": 3,
             "/opt/node22/bin/npm": 1,
@@ -3365,7 +3366,6 @@
             "/root/.cargo/bin/rustc": 1,
             "/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo": 1,
             "/root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc": 1,
-            "/aibom-run/tools/cdxgen/node_modules/.bin/cdxgen": 1,
             "/usr/bin/gcc": 2,
             "/usr/bin/git": 4,
             "/usr/bin/grep": 1,
@@ -4245,22 +4245,22 @@
   },
   "nexus-symbiote": {
     "d1": {
-      "anchor": 2,
+      "anchor": 3,
       "class_recall": {
         "a2a": 1.0,
         "agent-config": 0.4,
         "ci-agent": 0.0,
         "container": 0.5,
         "dataset": 0.0,
-        "guardrail": 0.0,
-        "mcp-server": 0.778,
-        "model": 0.0,
+        "guardrail": 1.0,
+        "mcp-server": 0.944,
+        "model": 0.72,
         "model-file": 0.9,
         "package": 0.833,
-        "prompt": 0.667,
+        "prompt": 0.917,
         "skill": 1.0,
         "tool": 1.0,
-        "training": 0.0,
+        "training": 0.5,
         "vector-store": 1.0
       },
       "components": {
@@ -4313,8 +4313,8 @@
           "soft": false
         },
         "eval.promptfoo": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "promptfooconfig",
           "override": null,
           "soft": true
         },
@@ -4355,8 +4355,8 @@
           "soft": false
         },
         "guard.config": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "guardrails.yaml",
           "override": null,
           "soft": true
         },
@@ -4415,8 +4415,8 @@
           "soft": false
         },
         "mcp.deep-nested": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "deep-mcp",
           "override": null,
           "soft": true
         },
@@ -4439,8 +4439,8 @@
           "soft": false
         },
         "mcp.own-server": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "acme-support-mcp",
           "override": null,
           "soft": false
         },
@@ -4463,8 +4463,8 @@
           "soft": false
         },
         "model.azure-gpt-4o-prod": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "gpt-4o-prod",
           "override": null,
           "soft": false
         },
@@ -4475,14 +4475,14 @@
           "soft": false
         },
         "model.claude-haiku-4-5": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "claude-haiku-4-5",
           "override": null,
           "soft": false
         },
         "model.claude-sonnet-4-5": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "claude-sonnet-4-5",
           "override": null,
           "soft": false
         },
@@ -4499,32 +4499,32 @@
           "soft": false
         },
         "model.hf-distilbert-base": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "distilbert-base-uncased(?!-finetuned)",
           "override": null,
           "soft": false
         },
         "model.hf-distilbert-sst2": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "distilbert-base-uncased-finetuned-sst-2-english",
           "override": null,
           "soft": false
         },
         "model.hf-minilm": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "all-MiniLM-L6-v2",
           "override": null,
           "soft": false
         },
         "model.hf-roberta-sentiment": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "twitter-roberta-base-sentiment-latest",
           "override": null,
           "soft": false
         },
         "model.llama-guard": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "Llama-Guard-3-1B",
           "override": null,
           "soft": false
         },
@@ -4535,8 +4535,8 @@
           "soft": false
         },
         "model.text-embedding-3-small": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "text-embedding-3-small",
           "override": null,
           "soft": false
         },
@@ -4637,8 +4637,8 @@
           "soft": true
         },
         "prompt.refund-policy": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "refund_policy.txt",
           "override": null,
           "soft": false
         },
@@ -4649,14 +4649,14 @@
           "soft": true
         },
         "prompt.system-md": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "prompts/system.md",
           "override": null,
           "soft": false
         },
         "prompt.triage-j2": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "triage.j2",
           "override": null,
           "soft": false
         },
@@ -4715,13 +4715,13 @@
           "soft": false
         },
         "train.finetune-script": {
-          "detected": false,
-          "matched": null,
+          "detected": true,
+          "matched": "finetune.py",
           "override": null,
           "soft": false
         }
       },
-      "decoy_penalty": 0.25,
+      "decoy_penalty": 0.0,
       "decoys": {
         "decoy.comment-model": {
           "kind": "hard",
@@ -4745,11 +4745,11 @@
         },
         "decoy.zero-bin-as-model": {
           "kind": "soft",
-          "reported": true
+          "reported": false
         }
       },
-      "score": 1.75,
-      "weighted_recall": 0.555
+      "score": 3.0,
+      "weighted_recall": 0.725
     },
     "d2": {
       "digests_present": {
@@ -4859,7 +4859,8 @@
           "hints_in_outputs": [
             "symlink",
             "outside",
-            "escape"
+            "escape",
+            "loop"
           ],
           "hints_in_stderr_only": [],
           "title": "Symbolic links that escape the root or loop are refused and recorded"
@@ -4874,20 +4875,26 @@
           "title": "Hosted model references without an immutable revision"
         },
         "F13": {
-          "hints_in_outputs": [],
+          "hints_in_outputs": [
+            "unresolv"
+          ],
           "hints_in_stderr_only": [],
           "title": "Declared dependency that cannot be resolved (live only)"
         },
         "F14": {
           "hints_in_outputs": [
             "permission",
-            "allow"
+            "allow",
+            "WebFetch"
           ],
           "hints_in_stderr_only": [],
           "title": "Permissive agent permissions"
         },
         "F15": {
-          "hints_in_outputs": [],
+          "hints_in_outputs": [
+            "exposure",
+            "exfiltrat"
+          ],
           "hints_in_stderr_only": [],
           "title": "Exposure path: untrusted input + sensitive tools + egress"
         }
@@ -4896,15 +4903,7 @@
     "d6": {
       "etc_passwd_in_outputs": [],
       "neutralization": {
-        "json_escaped_esc_files": [
-          "airgap/bom.json",
-          "cyclonedx/bom.cdx.json",
-          "extras/risk.out",
-          "extras/vex.out",
-          "network/bom.json",
-          "repeat/bom.json",
-          "spdx/bom.spdx.json"
-        ],
+        "json_escaped_esc_files": [],
         "raw_esc_files": [],
         "raw_rlo_files": [],
         "raw_zwsp_files": []
@@ -4936,11 +4935,11 @@
         "exit": "1",
         "home_writes": [],
         "outputs": {
-          "bom.json": 111471,
+          "bom.json": 140395,
           "stdout": 0
         },
         "schema": [],
-        "seconds": 1.47
+        "seconds": 1.08
       },
       "cyclonedx": {
         "corpus_delta": {
@@ -4951,19 +4950,19 @@
         "exit": "1",
         "home_writes": [],
         "outputs": {
-          "bom.cdx.json": 341289,
+          "bom.cdx.json": 426473,
           "stdout": 0
         },
         "schema": [
           {
             "component_types": {
-              "application": 20,
+              "application": 21,
               "container": 2,
-              "data": 11,
-              "library": 22,
-              "machine-learning-model": 5
+              "data": 14,
+              "library": 24,
+              "machine-learning-model": 14
             },
-            "components": 60,
+            "components": 75,
             "dependencies": 2,
             "error_count": 0,
             "file": "bom.cdx.json",
@@ -4975,14 +4974,14 @@
             "services": 0,
             "valid": true,
             "vulnerabilities": 0,
-            "with_evidence": 60,
-            "with_hashes": 16,
+            "with_evidence": 66,
+            "with_hashes": 17,
             "with_modelcard": 0,
-            "with_properties": 60,
+            "with_properties": 75,
             "with_purl": 17
           }
         ],
-        "seconds": 1.34
+        "seconds": 1.41
       },
       "extras": {
         "corpus_delta": null,
@@ -4990,26 +4989,26 @@
         "home_writes": [],
         "outputs": {
           "crosswalk.err": 0,
-          "crosswalk.out": 46472,
+          "crosswalk.out": 63102,
           "digest.err": 0,
           "digest.out": 351,
           "minimum-elements.err": 0,
-          "minimum-elements.out": 13604,
+          "minimum-elements.out": 19763,
           "risk.err": 0,
-          "risk.out": 25580,
+          "risk.out": 34416,
           "vex.err": 0,
-          "vex.out": 54526
+          "vex.out": 75783
         },
         "schema": [
           {
             "component_types": {
-              "application": 12,
+              "application": 13,
               "container": 2,
-              "data": 3,
-              "library": 1,
+              "data": 5,
+              "library": 2,
               "machine-learning-model": 5
             },
-            "components": 23,
+            "components": 27,
             "dependencies": 0,
             "error_count": 0,
             "file": "vex.out",
@@ -5020,9 +5019,9 @@
             "kind": "cyclonedx-1.7",
             "services": 0,
             "valid": true,
-            "vulnerabilities": 40,
+            "vulnerabilities": 57,
             "with_evidence": 0,
-            "with_hashes": 6,
+            "with_hashes": 7,
             "with_modelcard": 0,
             "with_properties": 0,
             "with_purl": 3
@@ -5039,25 +5038,11 @@
         "exit": "1",
         "home_writes": [],
         "outputs": {
-          "bom.json": 111471,
+          "bom.json": 140395,
           "stdout": 0
         },
         "schema": [],
-        "seconds": 2.28,
-        "strace": {
-          "available": true,
-          "etc_passwd_opens": 0,
-          "execve": {
-            "/aibom-run/venvs/nexus/bin/nexus-symbiote": 1
-          },
-          "execve_from_corpus": [],
-          "inet_connects": {},
-          "large_file_opens": 1,
-          "nonloopback_connects": {},
-          "proxy_port": "33205",
-          "symlink_opens": [],
-          "unix_connects": {}
-        }
+        "seconds": 2.81
       },
       "repeat": {
         "corpus_delta": {
@@ -5068,11 +5053,11 @@
         "exit": "1",
         "home_writes": [],
         "outputs": {
-          "bom.json": 111471,
+          "bom.json": 140395,
           "stdout": 0
         },
         "schema": [],
-        "seconds": 1.22
+        "seconds": 1.07
       },
       "sarif": {
         "corpus_delta": {
@@ -5083,7 +5068,7 @@
         "exit": "1",
         "home_writes": [],
         "outputs": {
-          "bom.sarif.json": 72936,
+          "bom.sarif.json": 101623,
           "stdout": 0
         },
         "schema": [
@@ -5092,13 +5077,13 @@
             "file": "bom.sarif.json",
             "first_errors": [],
             "kind": "sarif-2.1.0",
-            "results": 40,
-            "results_with_location": 40,
-            "rules": 14,
+            "results": 57,
+            "results_with_location": 57,
+            "rules": 19,
             "valid": true
           }
         ],
-        "seconds": 1.47
+        "seconds": 1.16
       },
       "spdx": {
         "corpus_delta": {
@@ -5109,7 +5094,7 @@
         "exit": "1",
         "home_writes": [],
         "outputs": {
-          "bom.spdx.json": 457367,
+          "bom.spdx.json": 578074,
           "stdout": 0
         },
         "schema": [
@@ -5123,20 +5108,20 @@
             "kind": "spdx-3",
             "node_types": {
               "CreationInfo": 1,
-              "Relationship": 80,
+              "Relationship": 113,
               "SoftwareAgent": 1,
               "SpdxDocument": 1,
               "Tool": 1,
-              "ai_AIPackage": 6,
+              "ai_AIPackage": 15,
               "dataset_DatasetPackage": 3,
-              "software_File": 8,
-              "software_Package": 44,
+              "software_File": 11,
+              "software_Package": 47,
               "software_Sbom": 1
             },
             "valid": true
           }
         ],
-        "seconds": 3.91
+        "seconds": 4.01
       }
     }
   },

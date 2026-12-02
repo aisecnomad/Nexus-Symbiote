@@ -467,7 +467,9 @@ def _contains_lone_surrogate(value: str) -> bool:
     return any("\ud800" <= char <= "\udfff" for char in value)
 
 
-def parse_yaml_mapping(text: str, *, max_nodes: int | None = None) -> dict[str, Any]:
+def parse_yaml_mapping(
+    text: str, *, max_nodes: int | None = None, github_workflow: bool = False
+) -> dict[str, Any]:
     """Parse one YAML mapping with unique string keys, refusing anchors and aliases.
 
     ``max_nodes`` bounds the nodes composed; ``None`` sets no node budget, so callers
@@ -508,7 +510,17 @@ def parse_yaml_mapping(text: str, *, max_nodes: int | None = None) -> dict[str, 
     def mapping(loader: Any, node: Any) -> dict[str, Any]:
         data: dict[str, Any] = {}
         for key_node, value_node in node.value:
-            key = loader.construct_object(key_node)
+            # Actions workflow event keys such as `on` are strings. The default
+            # YAML 1.1 resolver calls them booleans. Interpret the key node itself
+            # so flow-style mappings and quoted or multiline script text stay intact.
+            if (
+                github_workflow
+                and key_node.tag == "tag:yaml.org,2002:bool"
+                and key_node.value.lower() in {"on", "off", "yes", "no"}
+            ):
+                key = key_node.value
+            else:
+                key = loader.construct_object(key_node)
             if not isinstance(key, str) or _contains_lone_surrogate(key) or key in data:
                 raise PolicyError("YAML mapping keys must be unique strings")
             data[key] = loader.construct_object(value_node)

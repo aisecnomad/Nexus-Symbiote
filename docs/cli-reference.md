@@ -242,6 +242,8 @@ Both paths are relative to the project. In version 1 every record needs exactly 
 four fields. Version 2 names a `kind` on every entry: `sigstore-message-signature`
 takes these four fields and an optional `expected_sha256`, and `digest-pin` takes only
 `artifact_path` and `expected_sha256`; see [model integrity](model-integrity.md#operator-signature-policy).
+A signature entry for a supported ShadowScan report can also set `expected_repository`,
+`expected_commit` and `max_report_age_seconds`. See the [signed report policy](shadowscan-integration.md#require-a-signed-report-in-ci).
 Unknown fields, duplicate keys or artifacts, symbolic links and missing files are
 refused.
 
@@ -761,6 +763,9 @@ nexus-symbiote import-shadowscan [OPTIONS] REPORT_PATH
 | `--bundle` `FILE` | Verify the report producer's Sigstore bundle over the exact report bytes; requires `--signer-identity` and `--issuer`, and records the evidence as verified in the BOM |
 | `--signer-identity` `TEXT` | Expected report signer, with `--bundle` and `--issuer` |
 | `--issuer` `TEXT` | Expected OIDC issuer, with `--bundle` and `--signer-identity` |
+| `--expected-repository` `TEXT` | Require this exact repository identifier in the signed report. Requires `--bundle`. |
+| `--expected-commit` `TEXT` | Require this full 40- or 64-hex Git commit ID in the signed report. Requires `--bundle`. |
+| `--max-report-age-seconds` `INTEGER` | Require a signed observation time within this many seconds of the verifier's current time. Requires `--bundle`. |
 | `--fail-on-unsigned-discovery` | Exit with status 1 when the imported discovery evidence is unverified |
 | `--allow-unsigned-discovery` | Accept unverified discovery evidence explicitly (still warns); required in CI |
 
@@ -1322,6 +1327,9 @@ nexus-symbiote verify-discovery [OPTIONS] AIBOM_PATH REPORT_PATH
 | `--bundle` `FILE` | Verify the report producer's Sigstore bundle and the direct native projection. |
 | `--signer-identity` `TEXT` | Expected report signer from operator policy. |
 | `--issuer` `TEXT` | Expected OIDC issuer from operator policy. |
+| `--expected-repository` `TEXT` | Require this exact repository identifier in the signed report. Requires `--bundle`. |
+| `--expected-commit` `TEXT` | Require this full 40- or 64-hex Git commit ID in the signed report. Requires `--bundle`. |
+| `--max-report-age-seconds` `INTEGER` | Require a signed observation time within this many seconds of the verifier's current time. Requires `--bundle`. |
 | `--trust-root` `PATH` | Explicit Sigstore trusted_root.json file (or directory holding one); overrides `NEXUS_SYMBIOTE_SIGSTORE_TRUST_ROOT` and the user cache; requires `--bundle` |
 | `--trust-root-sha256` `TEXT` | Pinned SHA-256 (sha256:\<hex\>) the explicit trust root must match; requires `--bundle` |
 
@@ -1481,9 +1489,9 @@ nexus-symbiote export-standard [OPTIONS] AIBOM_PATH
 | `-o`, `--output` `PATH` | Write the exported document to this file instead of standard output. |
 | `--cyclonedx-projection` `2\|3` | CycloneDX projection version (`3` default emits typed AI relationships, `services`, `modelCard`, `pedigree` and `licenses`). |
 | `--spec-version` `1.6\|1.7` | CycloneDX specification version when `--format cyclonedx` is selected (`1.7` default; `1.6` requires `--cyclonedx-projection 3`). |
-| `--spdx-projection` `3\|4` | SPDX 3.0.1 projection version (`4` default emits typed AI/Dataset `RelationshipType` values and conditional profile conformance). |
+| `--spdx-projection` `3\|4\|5` | SPDX 3.0.1 projection version (`5` is the default typed projection, `4` is an alias for `5`). |
 | `--spdx-namespace` `URI` | Explicit HTTPS namespace base URI for SPDX 3.0.1 element IDs. |
-| `--author` `TEXT` | Repeatable operator-supplied author name recorded in CycloneDX `metadata.authors` or SPDX `Person` + `CreationInfo.createdBy` (with `--format spdx`, requires `--spdx-projection 4`). |
+| `--author` `TEXT` | Repeatable operator-supplied author name recorded in CycloneDX `metadata.authors` or SPDX `Person` + `CreationInfo.createdBy` (with `--format spdx`, requires the typed projection). |
 | `--agent-yaml` `PATH` | Relative path under `--project` to an `agent.yaml` (`1.0` or `1.1`) producer declaration file; recorded at `declared` assurance (`declaration_conflict` on contradiction). |
 | `--project` `DIR` | Trusted project root used to confine `--agent-yaml` declarations (requires `--agent-yaml`). |
 
@@ -1491,7 +1499,7 @@ nexus-symbiote export-standard [OPTIONS] AIBOM_PATH
 
 ```bash
 nexus-symbiote scan examples/demo-agent -f json --report-only -o /tmp/demo-aibom.json
-nexus-symbiote export-standard /tmp/demo-aibom.json -f spdx --spdx-projection 4 -o /tmp/demo.spdx.json
+nexus-symbiote export-standard /tmp/demo-aibom.json -f spdx --spdx-projection 5 -o /tmp/demo.spdx.json
 ```
 
 ### `audit-control-plane`

@@ -511,6 +511,16 @@ def score_tool(
     }
 
 
+def has_recorded_mode(tool_dir: Path) -> bool:
+    """Recognize a tool by a mode directory containing its captured files."""
+    return any(
+        artifact.is_file()
+        for mode in tool_dir.iterdir()
+        if mode.is_dir()
+        for artifact in mode.iterdir()
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", required=True, type=Path)
@@ -540,7 +550,7 @@ def main() -> None:
         for ov in json.loads(args.overrides.read_text())["overrides"]:
             overrides_all[ov["tool"]][ov["id"]] = ov
     scores = {}
-    for tool_dir in sorted(p for p in args.results.iterdir() if p.is_dir()):
+    for tool_dir in sorted(p for p in args.results.iterdir() if p.is_dir() and has_recorded_mode(p)):
         scores[tool_dir.name] = score_tool(
             tool_dir,
             gt,

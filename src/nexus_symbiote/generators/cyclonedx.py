@@ -377,7 +377,11 @@ class CycloneDXGenerator(Generator):
 
     @classmethod
     def recover(
-        cls, document: dict[str, Any], *, allow_legacy_relationships: bool = False
+        cls,
+        document: dict[str, Any],
+        *,
+        allow_legacy_relationships: bool = False,
+        allow_reader_timestamp: bool = False,
     ) -> AIBOM:
         """Require agreement with the embedded inventory under the declared projection.
 
@@ -385,15 +389,22 @@ class CycloneDXGenerator(Generator):
         projection. Legacy mode also accepts, for such a document only, the exact edge
         projection of the historical exporter as a whole: every edge in ``dependsOn``
         and no conditional flag. A mixture is rejected. Malformed input raises
-        ValueError.
+        ValueError. For SDK reserialization of an untimestamped export, pass
+        allow_reader_timestamp to discard a schema-valid public render timestamp.
+        The recovered inventory still has no collection timestamp.
         """
         try:
-            return cls._recover(document, allow_legacy_relationships)
+            return cls._recover(document, allow_legacy_relationships, allow_reader_timestamp)
         except (RecursionError, Unresolvable, KeyError, TypeError, AttributeError) as exc:
             raise ValueError("CycloneDX document cannot be recovered") from exc
 
     @classmethod
-    def _recover(cls, document: dict[str, Any], allow_legacy_relationships: bool) -> AIBOM:
+    def _recover(
+        cls,
+        document: dict[str, Any],
+        allow_legacy_relationships: bool,
+        allow_reader_timestamp: bool,
+    ) -> AIBOM:
         properties = document.get("metadata", {}).get("properties", [])
         projection = declared_projection(properties)
         if projection == PROJECTION_V3_16 and document.get("specVersion") == "1.6":
@@ -420,7 +431,16 @@ class CycloneDXGenerator(Generator):
             ]
         else:
             raise ValueError("unsupported CycloneDX projection version")
-        actual = unordered_projection(cls._public_view(document))
+        public = cls._public_view(document)
+        if (
+            allow_reader_timestamp
+            and projection is not None
+            and recovered.metadata.timestamp is None
+        ):
+            # The SDK supplies the current time when it reads a BOM with no timestamp.
+            # Schema validation above checked its format. Discard it only in this view.
+            public["metadata"] = {k: v for k, v in public["metadata"].items() if k != "timestamp"}
+        actual = unordered_projection(public)
         if not any(
             actual == unordered_projection(cls._expected_view(candidate, document))
             for candidate in candidates

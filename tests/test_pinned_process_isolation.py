@@ -2742,16 +2742,23 @@ def test_opt_out_reports_a_tree_it_could_not_confirm_empty(
     try:
         assert proc.stdout is not None and proc.stdout.readline() == b"ready\n"
         launcher = _host_pid(marker)
+        expect_teardown_error = fault in {"proc-unreadable", "wrapper-died"}
         if fault == "passes-exhausted":
             monkeypatch.setattr(pinned_process, "_SWEEP_PASSES", 0)
         elif fault == "proc-scan-unreadable":
+            # Without CONFIG_PROC_CHILDREN the injected fault removes the only
+            # remaining way to confirm that the wrapper's child list is empty.
+            try:
+                Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_bytes()
+            except (FileNotFoundError, PermissionError):
+                expect_teardown_error = True
             monkeypatch.setattr(pinned_process, "_children_by_parent", unreadable)
         elif fault == "proc-unreadable":
             monkeypatch.setattr(pinned_process, "_children_by_parent", unreadable)
             monkeypatch.setattr(pinned_process, "open", no_children_list, raising=False)
         else:
             monkeypatch.setattr(pinned_process, "_kill_descendants", wrapper_dies_first)
-        if fault in {"proc-unreadable", "wrapper-died"}:
+        if expect_teardown_error:
             with pytest.raises(pinned_process.PinnedProcessError) as failed:
                 pinned_process.terminate_process_group(proc)
             assert failed.value.reason == "isolation-teardown-failed"

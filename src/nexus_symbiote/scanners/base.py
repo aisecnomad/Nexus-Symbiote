@@ -192,6 +192,7 @@ class ScanResult:
     scanner_name: str
     components: list[AnyComponent] = field(default_factory=list)
     dependencies: list[DependencyEdge] = field(default_factory=list)
+    workflow_edges: list[DependencyEdge] = field(default_factory=list, kw_only=True)
     surfaces_scanned: list[str] = field(default_factory=list)
     surfaces_excluded: list[str] = field(default_factory=list)
     accepted_default_exclusions: list[str] = field(
@@ -209,6 +210,7 @@ class ScanResult:
     source_unmapped_indexes: list[int] = field(default_factory=list)
     discovery_verification: DiscoveryVerification | None = None
     accepted_default_names: set[str] = field(default_factory=set)
+    binding_conflicts: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.scan_failures, BoundedRecords):
@@ -341,6 +343,7 @@ class Scanner(ABC):
         result: ScanResult,
         *,
         inert_without: frozenset[str] | None = None,
+        workflow_actions: frozenset[str] | None = None,
     ) -> dict[str, Any] | None:
         """Parse ``text`` read from ``path`` as a bounded static YAML mapping.
 
@@ -368,18 +371,29 @@ class Scanner(ABC):
                 if index >= YAML_TOKEN_LIMIT:
                     raise ValueError("YAML token limit exceeded")
                 if isinstance(token, (yaml.AliasToken, yaml.AnchorToken, yaml.TagToken)):
-                    if inert_without is None:
+                    if inert_without is None and workflow_actions is None:
                         raise ValueError("unsupported YAML graph")
                     graph = True
                 elif isinstance(token, yaml.ScalarToken):
-                    named = named or (inert_without is not None and token.value in inert_without)
+                    if workflow_actions is not None:
+                        # An alias can point at an action name, including an escaped YAML
+                        # scalar. A document that never names an allowlisted action
+                        # cannot gain one through an alias, so no graph needs composing.
+                        slug, separator, _ = token.value.partition("@")
+                        named = named or bool(separator and slug.lower() in workflow_actions)
+                    else:
+                        named = named or (
+                            inert_without is not None and token.value in inert_without
+                        )
                 if not isinstance(token, frame):
                     content = True
-            if inert_without is not None and (not content or (graph and not named)):
+            if (inert_without is not None or workflow_actions is not None) and (
+                not content or (graph and not named)
+            ):
                 return {}
             if graph:
                 raise ValueError("unsupported YAML graph")
-            data = parse_yaml_mapping(text)
+            data = parse_yaml_mapping(text, github_workflow=workflow_actions is not None)
         except (ValueError, RecursionError, OverflowError, IndexError, yaml.YAMLError):
             result.scan_failures.append(
                 f"{path.as_posix()}: YAML mapping parse failed or unsupported"
