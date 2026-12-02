@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from sigstore.models import TrustedRoot
 
     from nexus_symbiote.core.models import ClaimEvidence
+    from nexus_symbiote.discovery_policy import DiscoveryExpectations
 
 MAX_BUNDLE_BYTES = 4 * 1024 * 1024
 MAX_TRUST_ROOT_BYTES = 4 * 1024 * 1024
@@ -111,6 +112,7 @@ class SigstoreArtifactPolicy:
     allow_oms_dsse: bool = False
     rekor_root_hash: str | None = None
     minimum_rekor_tree_size: int | None = None
+    discovery_expectations: DiscoveryExpectations | None = None
 
     def __post_init__(self) -> None:
         if (

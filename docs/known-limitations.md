@@ -62,7 +62,7 @@ Bypassing a documented control in a way not described here warrants a [private v
 
 ## ShadowScan
 
-- **Producer-bound `declared` claims.** Imported [Nexus-ShadowScan](shadowscan-integration.md) reports record Sigstore producer verification (`import-shadowscan --bundle`), failing closed in CI when unsigned unless `--allow-unsigned-discovery` is set. Signatures authenticate the producer (not the git commit or freshness — pin per-repo signer identities or `expected_sha256` and set `SHADOWSCAN_IDENTITY_KEY` across reruns). Only `agent-config` (`coding-agent-config`), `framework-usage` (`project`), and line-confirmed model citations map to components; unmapped secret/infra/runtime findings remain gate-closing coverage gaps. `export-inventory` approves only the root project location (sign exported files with `attest` outside the scanned checkout).
+- **Producer-bound `declared` claims.** Imported [Nexus-ShadowScan](shadowscan-integration.md) reports record Sigstore producer verification (`import-shadowscan --bundle`), failing closed in CI when unsigned unless `--allow-unsigned-discovery` is set. The optional operator fields `expected_repository`, `expected_commit` and `max_report_age_seconds` enforce the producer's signed assertions about the target and time. A signature alone authenticates only the producer and bytes. Only `agent-config` (`coding-agent-config`), `framework-usage` (`project`), and line-confirmed model citations map to components; unmapped secret/infra/runtime findings remain gate-closing coverage gaps. `export-inventory` approves only the root project location (sign exported files with `attest` outside the scanned checkout).
 
 ## Signatures
 

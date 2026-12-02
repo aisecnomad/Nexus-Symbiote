@@ -209,6 +209,7 @@ class ScanResult:
     source_unmapped_indexes: list[int] = field(default_factory=list)
     discovery_verification: DiscoveryVerification | None = None
     accepted_default_names: set[str] = field(default_factory=set)
+    binding_conflicts: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.scan_failures, BoundedRecords):

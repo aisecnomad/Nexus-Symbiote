@@ -1311,6 +1311,12 @@ def discovery_producer_check(
         and hmac.compare_digest(str(verified.details.get("artifact_digest", "")), recorded)
     ):
         problems.append("ShadowScan report signature or signer policy verification failed.")
+    elif policy.discovery_expectations is not None:
+        problem = policy.discovery_expectations.problem(
+            local.discovery_verification, conflicts=local.binding_conflicts
+        )
+        if problem:
+            problems.append(problem)
     return ("failed" if problems else "verified"), problems
 
 

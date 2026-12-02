@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from nexus_symbiote.core.hashing import normalize_digest, open_regular_file, parse_json_strict
+from nexus_symbiote.discovery_policy import REPORT_PATHS, DiscoveryExpectations
 from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.utils.crypto import (
     MAX_BUNDLE_BYTES,
@@ -41,9 +42,10 @@ OMS_DSSE_KIND = "openssf-model-signing-dsse"
 DIGEST_PIN_KIND = "digest-pin"
 _FIELDS = frozenset({"artifact_path", "bundle_path", "expected_identity", "expected_issuer"})
 _SIGSTORE_OPTIONAL = frozenset({"expected_sha256", "rekor_root_hash", "minimum_rekor_tree_size"})
+_DISCOVERY_FIELDS = frozenset({"expected_repository", "expected_commit", "max_report_age_seconds"})
 # Version 2: required fields and optional fields for each kind.
 _KINDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
-    SIGSTORE_KIND: (_FIELDS | {"kind"}, _SIGSTORE_OPTIONAL),
+    SIGSTORE_KIND: (_FIELDS | {"kind"}, _SIGSTORE_OPTIONAL | _DISCOVERY_FIELDS),
     OMS_DSSE_KIND: (_FIELDS | {"kind"}, _SIGSTORE_OPTIONAL),
     DIGEST_PIN_KIND: (frozenset({"kind", "artifact_path", "expected_sha256"}), frozenset()),
 }
@@ -140,6 +142,26 @@ def _minimum_rekor_tree_size(record: dict[str, Any]) -> int | None:
             "Signature policy minimum_rekor_tree_size must be a positive integer"
         )
     return value
+
+
+def _discovery_expectations(record: dict[str, Any], artifact: Path) -> DiscoveryExpectations | None:
+    fields = record.keys() & _DISCOVERY_FIELDS
+    if not fields:
+        return None
+    if artifact.as_posix() not in REPORT_PATHS:
+        raise SignaturePolicyError(
+            "Discovery expectations require a supported ShadowScan report path"
+        )
+    if any(record[key] is None for key in fields):
+        raise SignaturePolicyError("Discovery expectations cannot be null")
+    try:
+        return DiscoveryExpectations(
+            record.get("expected_repository"),
+            record.get("expected_commit"),
+            record.get("max_report_age_seconds"),
+        )
+    except ValueError as exc:
+        raise SignaturePolicyError(str(exc)) from exc
 
 
 def _record(record: object, version: int) -> tuple[str, dict[str, Any]]:
@@ -274,6 +296,7 @@ def load_signature_policies(policy_path: Path, project_root: Path) -> SignatureP
                     allow_oms_dsse=(kind == OMS_DSSE_KIND),
                     rekor_root_hash=_rekor_root_hash(record),
                     minimum_rekor_tree_size=_minimum_rekor_tree_size(record),
+                    discovery_expectations=_discovery_expectations(record, artifact),
                 )
             elif pin is not None:
                 entry = DigestPinPolicy(files.root / artifact, pin, digest)
