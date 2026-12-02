@@ -19,7 +19,12 @@ from urllib.parse import urlsplit
 from nexus_symbiote.core.enums import RiskSeverity, TrustTier
 from nexus_symbiote.core.hashing import hash_bytes, hash_canonical
 from nexus_symbiote.core.identifiers import reference_text
-from nexus_symbiote.core.models import GuardrailComponent, RAGSourceComponent, RiskAssessment
+from nexus_symbiote.core.models import (
+    DataSourceComponent,
+    GuardrailComponent,
+    RAGSourceComponent,
+    RiskAssessment,
+)
 from nexus_symbiote.policy import bounded_flow_loader, read_sexagesimal_integers_as_text
 from nexus_symbiote.scanners.base import (
     Scanner,
@@ -34,6 +39,7 @@ from nexus_symbiote.scanners.source_binding import (
     ORIGIN_PATHS,
     BindingError,
     beyond_origin,
+    origin,
     url_shape,
     value_binding,
     whatwg_form,
@@ -129,6 +135,9 @@ _MAX_DEPTH = 32
 _MAX_NAME = 256
 _MAX_URI = 4096
 _MAX_PYTHON_CHARACTERS = 262_144
+_DATASET_MANIFESTS = {Path("data/datasets.yaml"), Path("data/datasets.yml")}
+_TABULAR_OUTPUTS = {".arrow", ".avro", ".csv", ".feather", ".ndjson", ".orc", ".parquet", ".tsv"}
+_DATASET_ID = re.compile(r"[\w.-]+(?:/[\w.-]+)*", re.ASCII)
 # Identifiers such as store types, embedding models and collection names; anything
 # else may be a locator with credentials and is exported only as a redaction marker.
 # A ":" is the shape of user:password and host:port, neither of which is an identifier.
@@ -409,6 +418,10 @@ class RAGScanner(Scanner):
             for path in files.iter_files():
                 if path.name in RAG_CONFIG_PATTERNS:
                     result.components.extend(self._scan_rag_config(path, files, result))
+                elif path in _DATASET_MANIFESTS or (
+                    path.parts[0] in {"data", "datasets"} and path.suffix == ".dvc"
+                ):
+                    self._scan_datasets(path, files, result)
                 elif fold_name(path.name) in _FOLDED_CONFIG_NAMES:
                     self._config_variant(path, files, result)
                 elif fold_name(path.name) in _FOLDED_GUARDRAIL_NAMES:
@@ -430,6 +443,74 @@ class RAGScanner(Scanner):
         if not result.components and not result.scan_failures and not result.surfaces_excluded:
             result.surfaces_scanned.append("rag (no RAG configuration found)")
         return result
+
+    def _scan_datasets(self, path: Path, files: ConfinedCollection, result: ScanResult) -> None:
+        """Collect explicit manifest IDs and DVC output paths without opening the datasets."""
+        relative = path.as_posix()
+        if _exported_uri(relative)[0] != relative:
+            result.scan_failures.append("dataset declaration: source file name withheld")
+            return
+        data = self._read_config(path, files, result)
+        if data is None:
+            return
+        manifest = path in _DATASET_MANIFESTS
+        key, field = ("datasets", "id") if manifest else ("outs", "path")
+        result.surfaces_scanned.append(relative)
+        if not isinstance(data, dict) or key not in data:
+            result.scan_failures.append(f"{relative}: expected a {key} list")
+            return
+        if not manifest and data.get("wdir", ".") != ".":
+            result.scan_failures.append(f"{relative}: DVC working directory is unsupported")
+            return
+        entries = data[key]
+        if not isinstance(entries, list) or len(entries) > _MAX_ENTRIES:
+            result.scan_failures.append(f"{relative}: invalid or oversized {key} list")
+            return
+        for index, entry in enumerate(entries):
+            where = f"{key}[{index}].{field}"
+            raw = entry.get(field) if isinstance(entry, dict) else None
+            if (
+                not isinstance(raw, str)
+                or not raw.strip()
+                or len(raw) > _MAX_URI
+                or not raw.isprintable()
+                or any(c in raw for c in "${}")
+            ):
+                result.scan_failures.append(f"{relative}: {where} is not a static identifier")
+                continue
+            raw = raw.strip()
+            if not manifest:
+                output = Path(raw)
+                if output.suffix.lower() not in _TABULAR_OUTPUTS:
+                    continue
+                if output.is_absolute() or ".." in output.parts or ":" in raw or "\\" in raw:
+                    result.scan_failures.append(f"{relative}: {where} is not a local output path")
+                    continue
+                value, unbound = _exported_uri((path.parent / output).as_posix())
+            elif "://" in raw:
+                value = origin(raw)
+                unbound = beyond_origin(raw, ORIGIN_PATHS)
+                if value != _REDACTED and _has_bare_secret_segment(
+                    urlsplit(raw).netloc.rpartition("@")[2]
+                ):
+                    value, unbound = _REDACTED, True
+            else:
+                if not _DATASET_ID.fullmatch(raw):
+                    result.scan_failures.append(f"{relative}: {where} is not a literal dataset ID")
+                    continue
+                value = _identifier(raw, "id") or _REDACTED
+                unbound = value == _REDACTED
+            if unbound:
+                result.scan_failures.append(f"{relative}: {where} is redacted or origin-only")
+            result.components.append(
+                DataSourceComponent(
+                    bom_ref=f"dataset:{reference_text(relative)}#{where}",
+                    name=value,
+                    source_uri=value if (not manifest or "://" in raw) else None,
+                    source_path=relative,
+                    properties={"collection_mode": "static-config", "declaration": where},
+                )
+            )
 
     def _scan_guardrails(
         self,

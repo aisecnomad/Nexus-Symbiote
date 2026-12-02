@@ -467,9 +467,10 @@ class RAGSourceComponent(ComponentBase):
 
 
 class DataSourceComponent(ComponentBase):
-    """A training or fine-tuning dataset.
+    """A declared dataset.
 
-    Reserved: no built-in collector emits this type; it appears only in supplied inventories.
+    The rag collector records dataset manifest IDs and tabular DVC outputs. It reads the
+    declaration only; the dataset's role, contents, rights and use remain unknown.
     """
 
     component_type: Literal[ComponentType.DATA_SOURCE] = ComponentType.DATA_SOURCE
