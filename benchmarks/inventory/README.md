@@ -94,7 +94,7 @@ for case in manifest['cases']:
     snapshot = dest / case['id']
     subprocess.run(['git', 'init', '--bare', str(snapshot)], check=True, timeout=30)
     subprocess.run(
-        ['git', '-C', str(snapshot), 'fetch', '--no-tags', '--depth=1',
+        ['git', '--git-dir', str(snapshot), 'fetch', '--no-tags', '--depth=1',
          'https://github.com/' + case['repository'] + '.git', case['revision']],
         check=True, timeout=300,
     )
