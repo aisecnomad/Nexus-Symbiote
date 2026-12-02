@@ -48,6 +48,7 @@ Notable changes to Nexus SymBiote, newest release first. Follows [Keep a Changel
 
 ### Fixed
 
+- **SPDX Dataset profile:** Typed exports use `spdx-3.0.1/5` and withhold Dataset profile conformance when required originator and build-time evidence is unavailable. Existing projection 4 exports still recover against their embedded native inventory. The `4` export option is an alias for the corrected projection.
 - **`diff` and recorded offline advisories:** an inventory whose advisory entry carries a non-string `db_sha256` (for example `true`) no longer compares as unchanged against a bound entry. Such an entry leaves the CycloneDX and VEX exports, so `diff` now reports it as a high `properties.advisories` change. The same holds when only a snapshot's receipt digest is rewritten and its entries are left unchanged: the entries are compared by their binding even when their text is identical.
 - **`validate --project`:** the local assembly now imports the edges a collector records between the components it accepted, as `scan` does, so an inventory from a collector that records `uses-model` or `invokes` edges no longer fails reconciliation with "Supplied relationship between local components has no local evidence". An edge the collector did not record is still unevidenced.
 

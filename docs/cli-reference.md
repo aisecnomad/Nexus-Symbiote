@@ -1481,9 +1481,9 @@ nexus-symbiote export-standard [OPTIONS] AIBOM_PATH
 | `-o`, `--output` `PATH` | Write the exported document to this file instead of standard output. |
 | `--cyclonedx-projection` `2\|3` | CycloneDX projection version (`3` default emits typed AI relationships, `services`, `modelCard`, `pedigree` and `licenses`). |
 | `--spec-version` `1.6\|1.7` | CycloneDX specification version when `--format cyclonedx` is selected (`1.7` default; `1.6` requires `--cyclonedx-projection 3`). |
-| `--spdx-projection` `3\|4` | SPDX 3.0.1 projection version (`4` default emits typed AI/Dataset `RelationshipType` values and conditional profile conformance). |
+| `--spdx-projection` `3\|4\|5` | SPDX 3.0.1 projection version (`5` is the default typed projection, `4` is an alias for `5`). |
 | `--spdx-namespace` `URI` | Explicit HTTPS namespace base URI for SPDX 3.0.1 element IDs. |
-| `--author` `TEXT` | Repeatable operator-supplied author name recorded in CycloneDX `metadata.authors` or SPDX `Person` + `CreationInfo.createdBy` (with `--format spdx`, requires `--spdx-projection 4`). |
+| `--author` `TEXT` | Repeatable operator-supplied author name recorded in CycloneDX `metadata.authors` or SPDX `Person` + `CreationInfo.createdBy` (with `--format spdx`, requires the typed projection). |
 | `--agent-yaml` `PATH` | Relative path under `--project` to an `agent.yaml` (`1.0` or `1.1`) producer declaration file; recorded at `declared` assurance (`declaration_conflict` on contradiction). |
 | `--project` `DIR` | Trusted project root used to confine `--agent-yaml` declarations (requires `--agent-yaml`). |
 
@@ -1491,7 +1491,7 @@ nexus-symbiote export-standard [OPTIONS] AIBOM_PATH
 
 ```bash
 nexus-symbiote scan examples/demo-agent -f json --report-only -o /tmp/demo-aibom.json
-nexus-symbiote export-standard /tmp/demo-aibom.json -f spdx --spdx-projection 4 -o /tmp/demo.spdx.json
+nexus-symbiote export-standard /tmp/demo-aibom.json -f spdx --spdx-projection 5 -o /tmp/demo.spdx.json
 ```
 
 ### `audit-control-plane`

@@ -308,11 +308,17 @@ def validate_spdx(document: dict[str, Any]) -> list[str]:
     return spdx_errors(document)
 
 
-def spdx_errors(document: dict[str, Any], *, legacy_license: str | None = None) -> list[str]:
+def spdx_errors(
+    document: dict[str, Any],
+    *,
+    legacy_license: str | None = None,
+    legacy_dataset_profile: bool = False,
+) -> list[str]:
     """SPDX schema and graph errors.
 
     ``legacy_license`` admits one more license-relationship target; recovery of
     0.1.0 exports, which used an IRI SPDX does not define, passes it.
+    ``legacy_dataset_profile`` is for recovery of a matching projection 4 export.
     """
     errors = _schema_errors(document, "spdx")
     if errors:
@@ -323,6 +329,13 @@ def spdx_errors(document: dict[str, Any], *, legacy_license: str | None = None) 
         errors.append("missing or duplicate SPDX graph identifier")
     known = set(ids)
     individuals = spdx_named_individuals()
+    dataset_members = {
+        member
+        for node in graph
+        if node.get("type") == "SpdxDocument" and "dataset" in node.get("profileConformance", [])
+        for member in node.get("element", [])
+        if isinstance(member, str)
+    }
     licenses: dict[tuple[Any, str], list[dict[str, Any]]] = {}
     for node in graph:
         if node.get("type") in SPDX_COLLECTIONS and not set(node.get("rootElement", [])).issubset(
@@ -340,6 +353,7 @@ def spdx_errors(document: dict[str, Any], *, legacy_license: str | None = None) 
             "createdBy",
             "createdUsing",
             "suppliedBy",
+            "originatedBy",
             "element",
             "rootElement",
             "from",
@@ -363,10 +377,26 @@ def spdx_errors(document: dict[str, Any], *, legacy_license: str | None = None) 
     for package in graph:
         if package.get("type") not in {"ai_AIPackage", "dataset_DatasetPackage"}:
             continue
+        package_id = package.get("spdxId")
+        if (
+            not legacy_dataset_profile
+            and package_id in dataset_members
+            and package["type"] == "dataset_DatasetPackage"
+        ):
+            for field in (
+                "builtTime",
+                "releaseTime",
+                "software_downloadLocation",
+                "software_primaryPurpose",
+            ):
+                if not package.get(field):
+                    errors.append(f"SPDX Dataset profile requires {field} on {package_id}")
+            if len(package.get("originatedBy", [])) != 1:
+                errors.append(f"SPDX Dataset profile requires one originatedBy on {package_id}")
         for kind in ("hasDeclaredLicense", "hasConcludedLicense"):
-            relations = licenses.get((package.get("spdxId"), kind), [])
+            relations = licenses.get((package_id, kind), [])
             if len(relations) != 1 or len(relations[0].get("to", [])) != 1:
-                errors.append(f"SPDX {package.get('spdxId')} requires exactly one {kind} target")
+                errors.append(f"SPDX {package_id} requires exactly one {kind} target")
     return errors
 
 
