@@ -4204,6 +4204,7 @@ def test_a_model_given_when_a_partial_is_called_is_read(tmp_path: Path):
         },
     )
     assert set(models(result)) == {"gpt-4o", "o3"}
+    assert [*result.surfaces_excluded, *result.scan_failures] == []
 
 
 def test_the_variables_of_one_model_are_listed_up_to_the_bound(tmp_path: Path):
@@ -5709,22 +5710,28 @@ def test_a_subclass_that_defines_its_own_constructor_is_not_read_as_the_sdk_clas
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "count"),
     [
-        "\n".join(
-            (
-                "AutoModel.from_pretrained = partial(AutoModel.from_pretrained, trust_remote_code=True)",
-                "AutoModel.from_pretrained('org/model')",
-            )
+        # The assignment is a gap, and so is the partial that sets the flag and names no model.
+        (
+            "\n".join(
+                (
+                    "AutoModel.from_pretrained = partial(AutoModel.from_pretrained, "
+                    "trust_remote_code=True)",
+                    "AutoModel.from_pretrained('org/model')",
+                )
+            ),
+            2,
         ),
-        "SentenceTransformer.__init__ = lambda self, name: None",
-        "AutoModel.__new__ = staticmethod(lambda cls, *args: object.__new__(cls))",
-        "AutoModel.from_pretrained, other = print, 2",
+        ("SentenceTransformer.__init__ = lambda self, name: None", 1),
+        ("AutoModel.__new__ = staticmethod(lambda cls, *args: object.__new__(cls))", 1),
+        ("AutoModel.from_pretrained, other = print, 2", 1),
     ],
 )
-def test_assigning_an_attribute_of_a_weights_loader_is_a_gap(tmp_path: Path, body: str):
+def test_assigning_an_attribute_of_a_weights_loader_is_a_gap(tmp_path: Path, body: str, count: int):
     _, gaps = _loader_scan(tmp_path, body + "\n")
-    assert len(gaps) == 1 and gaps[0].startswith("app.py:") and _ASSIGNED in gaps[0]
+    assert len(gaps) == count and all(gap.startswith("app.py:") for gap in gaps)
+    assert sum(_ASSIGNED in gap for gap in gaps) == 1
 
 
 @pytest.mark.parametrize(
@@ -6887,3 +6894,337 @@ def test_a_dict_of_options_given_by_position_is_read_as_the_keyword_is(
     found, gaps = _loader_scan(tmp_path, "args = []\n" + body + "\n")
     assert found == {"org/model": remote}
     assert [gap.split(": ", 2)[-1] for gap in gaps] == ([REMOTE] if gap else [])
+
+
+# Forms that load a model, or change what loads it, and were silent (issue #496, rows 8 to 11 and
+# 17 to 21 and 23). Each gap case fails on the collector before the change and passes after it,
+# and each quiet case is what ordinary code does and gives no gap.
+_PASSED = "a model loader of an SDK is given to a call that runs it later"
+_UNRESOLVED = "a model is loaded by a loader method of an object the collector cannot resolve"
+MORE = (
+    "from sentence_transformers import MultiVectorEncoder, SparseEncoder\n"
+    "from threading import Thread\n"
+    "import operator\n"
+)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Thread(target=AutoModel.from_pretrained, args=('org/model',),"
+        " kwargs={'trust_remote_code': True}).start()",
+        "list(map(AutoModel.from_pretrained, ['org/model']))",
+        "load = AutoModel.from_pretrained\nThread(target=load, args=('org/model',)).start()",
+        "import concurrent.futures as cf\ncf.ThreadPoolExecutor().map(AutoModel.from_pretrained, [])",
+        "import multiprocessing\nmultiprocessing.Pool().apply_async(AutoModel.from_pretrained, ())",
+        "async def go(loop):\n    await loop.run_in_executor(None, AutoModel.from_pretrained, 'm')",
+        "Thread(target=SentenceTransformer, args=('org/model',)).start()",
+        "list(map(SentenceTransformer, ['org/model']))",
+        "import itertools\nlist(itertools.starmap(SentenceTransformer, [('org/model',)]))",
+        "import multiprocessing\nmultiprocessing.Process(target=SentenceTransformer, args=('m',))",
+        "import threading\nthreading.Timer(1, SentenceTransformer, args=('org/model',))",
+        "import concurrent.futures as cf\ncf.ThreadPoolExecutor().map(SentenceTransformer, ['m'])",
+        "import multiprocessing\nmultiprocessing.Pool().apply_async(SentenceTransformer, ('m',))",
+        "async def go(loop):\n    await loop.run_in_executor(None, SentenceTransformer, 'm')",
+        # A loader method is given on to any call, a class only to one that runs it.
+        "registry = []\nregistry.append(AutoModel.from_pretrained)",
+        "dispatch(AutoModel.from_pretrained)",
+        "table = dict(load=AutoModel.from_pretrained)",
+    ],
+)
+def test_a_model_loader_given_to_a_call_that_runs_it_later_is_a_gap(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, MORE + body + "\n")
+    assert found == {}
+    assert len(gaps) == 1 and _PASSED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "threading.Thread(target=SentenceTransformer)",
+        "threading.Timer(1, SentenceTransformer)",
+        "multiprocessing.Process(target=SentenceTransformer)",
+        "list(map(SentenceTransformer, []))",
+        "itertools.starmap(SentenceTransformer, [])",
+        "starmap(SentenceTransformer, [])",
+        *(
+            f"pool.{name}(SentenceTransformer, [])"
+            for name in (
+                "apply",
+                "apply_async",
+                "imap",
+                "imap_unordered",
+                "map",
+                "map_async",
+                "run_in_executor",
+                "starmap",
+                "starmap_async",
+                "submit",
+            )
+        ),
+    ],
+)
+def test_each_call_that_runs_what_it_is_given_makes_a_loader_class_given_to_it_a_gap(
+    tmp_path: Path, call: str
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        f"import itertools, multiprocessing, threading\nfrom itertools import starmap\n{call}\n",
+    )
+    assert found == {}
+    assert len(gaps) == 1 and _PASSED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "print(AutoModel.from_pretrained)",
+        "hasattr(AutoModel, 'from_pretrained')",
+        "isinstance(object(), AutoModel)",
+        "Thread(target=print, args=('x',)).start()",
+        "list(map(str, [1]))",
+        "register(AutoModel)",
+        "register(SentenceTransformer)",
+        "class CrossEncoder: ...\nlist(map(CrossEncoder, [1]))",
+        "from openai import OpenAI\nlist(map(OpenAI, ['key']))",
+        "class Mine:\n    @classmethod\n    def from_pretrained(cls, n): ...\nlist(map(Mine.from_pretrained, ['m']))",
+        "import typing\nx = typing.cast('object', AutoModel.from_pretrained)",
+        # A class of that name in a library that is no AI SDK is no weights loader.
+        "from myhub import AutoModel as Hub\nThread(target=Hub.from_pretrained, args=('m',))",
+        "from myhub import SentenceTransformer as Hub\nlist(map(Hub, ['m']))",
+        # A resolved receiver is no object the reader cannot resolve.
+        "from myhub import AutoModel as Hub\nHub.from_pretrained('org/model', trust_remote_code=True)",
+        "import foo\nfoo.bar.baz.from_pretrained('org/model', trust_remote_code=True)",
+    ],
+)
+def test_a_loader_given_where_nothing_runs_it_later_is_no_gap(tmp_path: Path, body: str):
+    assert _loader_scan(tmp_path, MORE + body + "\n") == ({}, [])
+
+
+def test_a_loader_given_to_an_executor_that_submits_it_is_read_as_a_call(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "import concurrent.futures as cf\n"
+        "cf.ThreadPoolExecutor().submit(AutoModel.from_pretrained, 'org/model')\n",
+    )
+    assert found == {"org/model": None}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "list(map(partial(AutoModel.from_pretrained, trust_remote_code=True), ['org/model']))",
+        "load = partial(SentenceTransformer, trust_remote_code=True)\nload('org/model')",
+    ],
+)
+def test_a_partial_that_sets_the_flag_and_names_no_model_is_a_gap(tmp_path: Path, body: str):
+    _, gaps = _loader_scan(tmp_path, body + "\n")
+    assert sum(_PARTIAL in gap for gap in gaps) == 1
+
+
+def test_a_partial_that_names_the_model_and_the_flag_is_read(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path, "partial(AutoModel.from_pretrained, 'org/model', trust_remote_code=True)\n"
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def cls():\n    return AutoModel\ncls().from_pretrained('org/model', trust_remote_code=True)",
+        "reg = {'m': AutoModel}\nreg['m'].from_pretrained('org/model')",
+        "class K:\n    def __init__(self):\n        self.kind = AutoModel\n    def load(self):\n"
+        "        return self.kind.from_pretrained(pretrained_model_name_or_path='org/model')",
+        "def load(factory):\n    return factory().from_pretrained(trust_remote_code=True)",
+    ],
+)
+def test_a_loader_method_called_on_an_object_the_reader_cannot_resolve_is_a_gap(
+    tmp_path: Path, body: str
+):
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {}
+    assert len(gaps) == 1 and _UNRESOLVED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def load(tok, path):\n    return tok.from_pretrained(path)",
+        "def load(factory, name):\n    return factory().from_pretrained(name)",
+        "def load(factory):\n    return factory().from_pretrained('')",
+        "def load(factory):\n    return factory().from_pretrained(trust_remote_code=False)",
+        "def load(factory, flag):\n    return factory().from_pretrained(trust_remote_code=flag)",
+        "def load(factory, path, flag):\n    return factory().from_pretrained(path, trust_remote_code=flag)",
+        "reg = {}\nreg['m'].from_defaults(None)",
+        "class Mine:\n    @classmethod\n    def from_pretrained(cls, name): ...\nMine.from_pretrained('m')",
+    ],
+)
+def test_a_loader_method_on_an_unresolved_object_without_a_model_is_no_gap(
+    tmp_path: Path, body: str
+):
+    assert _loader_scan(tmp_path, body + "\n") == ({}, [])
+
+
+def test_a_loader_method_on_an_unresolved_object_in_a_file_with_no_weights_loader_is_no_gap(
+    tmp_path: Path,
+):
+    result = scan(
+        tmp_path, {"app.py": "from openai import OpenAI\nreg = {}\nreg['m'].from_pretrained('x')\n"}
+    )
+    assert [*result.surfaces_excluded, *result.scan_failures] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "getattr(*(AutoModel, 'from_pretrained'))('org/model', trust_remote_code=True)",
+        "getattr(*pair)",
+        "getattr(AutoModel, *names)",
+        "operator.attrgetter('from_pretrained')(AutoModel)('org/model')",
+        "get = operator.attrgetter('from_pretrained')\nget(AutoModel)('org/model')",
+        "operator.methodcaller('from_pretrained', 'org/model', trust_remote_code=True)(AutoModel)",
+        "vars(AutoModel)['from_pretrained']('org/model')",
+        "AutoModel.__dict__['from_pretrained'].__func__(AutoModel, 'org/model')",
+        "type.__setattr__(AutoModel, 'from_pretrained', print)",
+        "object.__setattr__(SentenceTransformer, '__init__', print)",
+        "type.__delattr__(AutoModel, 'from_pretrained')",
+        "object.__delattr__(AutoModel, 'from_pretrained')",
+        "delattr(AutoModel, 'from_pretrained')",
+        "setattr(SentenceTransformer, '__new__', print)",
+        "setattr(SentenceTransformer.__init__, '__defaults__', (None,) * 7)",
+    ],
+)
+def test_reaching_or_changing_an_sdk_loader_by_name_in_any_way_is_a_gap(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, MORE + body + "\n")
+    assert found == {}
+    assert len(gaps) == 1 and _NOT_NAMED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "getattr(AutoModel, 'config_class', None)",
+        "setattr(SentenceTransformer, 'note', 1)",
+        "getattr(SentenceTransformer.__init__, '__doc__')",
+        "operator.attrgetter('a.b')(object())",
+        "vars(object())['x'] if False else None",
+        "vars(object())['x']()",
+        "class Plain:\n    def m(self): ...\nvars(Plain)['m'](Plain())\nPlain.__dict__['m'](Plain())",
+        "class Plain: ...\ntype.__setattr__(Plain, 'x', 1)",
+        "getattr()\nsetattr()\ndelattr()",
+    ],
+)
+def test_reaching_what_is_no_loader_is_no_gap_and_a_call_without_arguments_is_no_failure(
+    tmp_path: Path, body: str
+):
+    assert _loader_scan(tmp_path, MORE + body + "\n") == ({}, [])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "for AutoModel.from_pretrained in [print]:\n    pass",
+        "import contextlib\nwith contextlib.nullcontext(print) as AutoModel.from_pretrained:\n    pass",
+        "[0 for AutoModel.from_pretrained in [print]]",
+        "del AutoModel.from_pretrained",
+        "AutoModel.from_pretrained += 1",
+        "SentenceTransformer.__init__.__defaults__ = (None, None, None, None, None, None, True)",
+        "SentenceTransformer.__init__.__kwdefaults__ = {'trust_remote_code': True}",
+        "SentenceTransformer.__init__.__code__ = (lambda *a: 0).__code__",
+        "AutoModel.from_pretrained.__func__.__defaults__ = (True,)",
+        "async def go(ctx):\n    async with ctx as AutoModel.from_pretrained:\n        pass",
+    ],
+)
+def test_storing_on_a_weights_loader_or_its_method_in_any_position_is_a_gap(
+    tmp_path: Path, body: str
+):
+    found, gaps = _loader_scan(tmp_path, body + "\n")
+    assert found == {}
+    assert len(gaps) == 1 and _ASSIGNED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    ("body", "remote"),
+    [
+        ("SparseEncoder('org/model')", None),
+        (f"SparseEncoder('org/model', {_nones(6)}True)", True),
+        (f"SparseEncoder('org/model', {_nones(6)}False)", None),
+        *(
+            case
+            for places in (11, 12, 13)
+            for case in (
+                (f"SparseEncoder('org/model', {_nones(places)}{FLAGGED})", True),
+                (f"SparseEncoder('org/model', {_nones(places)}{UNFLAGGED})", None),
+            )
+        ),
+        ("SparseEncoder(model_name_or_path='org/model', trust_remote_code=True)", True),
+        ("MultiVectorEncoder('org/model')", None),
+        ("MultiVectorEncoder('org/model', trust_remote_code=True)", True),
+        (f"class Mine(SparseEncoder): ...\nMine('org/model', {_nones(6)}True)", True),
+    ],
+)
+def test_the_sparse_and_multi_vector_encoders_are_read_by_position(
+    tmp_path: Path, body: str, remote: bool | None
+):
+    found, gaps = _loader_scan(tmp_path, MORE + body + "\n")
+    assert found == {"org/model": remote}
+    assert gaps == []
+
+
+def test_a_sparse_encoder_given_another_parameter_at_the_flag_place_is_a_gap(tmp_path: Path):
+    found, gaps = _loader_scan(tmp_path, MORE + f"SparseEncoder('org/model', {_nones(6)}'cuda')\n")
+    assert found == {"org/model": None}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == [REMOTE]
+
+
+@pytest.mark.parametrize("method", ["__init__", "__new__", "from_pretrained"])
+def test_the_body_of_an_async_method_binds_nothing_in_its_class(tmp_path: Path, method: str):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        "class Mine(SentenceTransformer):\n"
+        f"    async def go(self):\n        {method} = 1\n"
+        "Mine(model_name_or_path='org/model')\n",
+    )
+    assert found == {"org/model": None}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
+
+
+def test_a_call_with_two_model_arguments_through_its_bases_counts_both(tmp_path: Path):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        "class Mine(SentenceTransformer): ...\nMine(model='a/b', model_name_or_path='c/d')\n",
+    )
+    assert set(found) == {"a/b", "c/d"}
+    assert [gap.split(": ", 2)[-1] for gap in gaps] == [
+        f"2 model arguments are {THROUGH}; not inventoried"
+    ]
+
+
+def test_the_names_that_are_given_only_to_sdk_calls_are_worked_out_again_in_each_file(
+    tmp_path: Path,
+):
+    # ``opts`` goes only to an SDK call in a.py. In b.py it is also given to another call as
+    # options, which may change it, so its dict is not read and the flag it holds is not taken:
+    # what an earlier file found out about a name must not carry over to a file that uses the
+    # name again.
+    head = "from sentence_transformers import SentenceTransformer\n"
+    result = scan(
+        tmp_path,
+        {
+            "a.py": head + "opts = {'device': 'cpu'}\nSentenceTransformer('org/a', **opts)\n",
+            "b.py": head
+            + "opts = {'trust_remote_code': True}\nother(model_kwargs=opts)\n"
+            + "SentenceTransformer('org/b', **opts)\n",
+        },
+    )
+    assert {name: model.trust_remote_code for name, model in models(result).items()} == {
+        "org/a": None,
+        "org/b": None,
+    }
+    assert [gap.split(": ", 2)[:2] for gap in result.surfaces_excluded] == [
+        ["a.py:3", REMOTE],
+        ["b.py:4", REMOTE],
+    ]

@@ -79,7 +79,30 @@ _TRANSFORMS: dict[str, Callable[[str], str]] = {
 _BUILTINS = frozenset(dir(builtins))
 _ANYTHING = frozenset({"builtins.object", "typing.Any", "typing_extensions.Any"})
 MAX_INHERITANCE = 4
-_REFLECTORS = frozenset({"builtins.getattr", "builtins.setattr"})
+# What reads an attribute by its name, or changes or deletes one, and what a getter or setter
+# object gives a class or module to: the attribute they reach is not one the reader sees.
+_REFLECTORS = frozenset(
+    {
+        "builtins.delattr", "builtins.getattr", "builtins.object.__delattr__",
+        "builtins.object.__setattr__", "builtins.setattr", "builtins.type.__delattr__",
+        "builtins.type.__setattr__",
+    }
+)  # fmt: skip
+_GETTERS = frozenset({"operator.attrgetter()", "operator.methodcaller()"})
+# Calls that run what they are given on their own: a thread, a process, a pool or an executor.
+_RUNNERS = frozenset({"builtins.map", "itertools.starmap", "multiprocessing.Process",
+                      "threading.Thread", "threading.Timer"})  # fmt: skip
+_RUNNING = frozenset({"apply", "apply_async", "imap", "imap_unordered", "map", "map_async",
+                      "run_in_executor", "starmap", "starmap_async", "submit"})  # fmt: skip
+# What a loader may be given to without a later call of it: a test of what it is, text, or ``cast``.
+_INSPECTORS = frozenset(
+    {
+        "builtins.callable", "builtins.dir", "builtins.hasattr", "builtins.help", "builtins.id",
+        "builtins.isinstance", "builtins.issubclass", "builtins.print", "builtins.repr",
+        "builtins.str", "builtins.type", "inspect.getsource", "inspect.isfunction",
+        "inspect.ismethod", "inspect.signature", "typing.cast", "typing_extensions.cast",
+    }
+)  # fmt: skip
 # The attributes of a weights loader that a call loads a model through: assigning one changes it.
 _LOADING = CLASS_METHODS | MODEL_CALLS | frozenset({"__new__"})
 _ACCESSORS = frozenset({"builtins.getattr", "typing.cast", "typing_extensions.cast"})
@@ -128,6 +151,14 @@ _REPLACED = (
 _DEFERRED = (
     "a model loader is bound with functools.partial, whose later call may set options the "
     "collector cannot read; whether it may run its own code is not known"
+)
+_PASSED = (
+    "a model loader of an SDK is given to a call that runs it later, so what it loads is not "
+    "read; not inventoried"
+)
+_UNRESOLVED = (
+    "a model is loaded by a loader method of an object the collector cannot resolve, so what "
+    "it loads is not read; not inventoried"
 )
 
 
@@ -1440,8 +1471,9 @@ class PythonReader:
         for node in module.nodes:
             if isinstance(node, ast.Call):
                 self._reflected(module, node)
+                self._passed(module, node)
                 self._models(module, node)
-            elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 self._replaced(module, node)
         self._summarise(module, self._unread, _UNREAD)
         self._summarise(module, self._given, _GIVEN)
@@ -1469,41 +1501,111 @@ class PythonReader:
         directory = module.path.rpartition("/")[0]
         return dotted is not None and self._project_file(dotted, directory) is not None
 
+    def _sdk_origin(self, module: Module, node: ast.expr) -> str | None:
+        """The dotted name of an SDK's class or module that an expression is, or None."""
+        target = self.origin(module, node)
+        if target is None or "(" in target or target.startswith(LOCAL) or not _sdk(target):
+            return None
+        return target
+
     def _reflected(self, module: Module, call: ast.Call) -> None:
-        """A gap where ``getattr`` or ``setattr`` takes an SDK class or module, which it may
-        give back or change: the call that follows is not one the reader sees."""
-        if not call.args or self.origin(module, call.func) not in _REFLECTORS:
+        """A gap where an SDK class or module is reached by name, or changed, as ``getattr``,
+        ``setattr``, ``type.__setattr__``, ``operator.attrgetter`` and ``vars(Class)[name]`` do:
+        the call that follows is not one the reader sees."""
+        function = call.func
+        while isinstance(function, ast.Attribute) and function.attr.startswith("__"):
+            function = function.value  # ``vars(C)["m"].__func__(C, ...)``
+        if isinstance(function, ast.Subscript):
+            table = function.value
+            if isinstance(table, ast.Call) and self.origin(module, table.func) == "builtins.vars":
+                table = table.args[0] if table.args else table
+            elif isinstance(table, ast.Attribute) and table.attr == "__dict__":
+                table = table.value
+            if table is not function.value and self._sdk_origin(module, table) is not None:
+                self._found.gap(module.path, call.lineno, _REFLECTED)
             return
+        callee = self.origin(module, call.func)
+        if callee in _GETTERS:
+            # The name an ``attrgetter`` was made with is no longer in sight at its call.
+            if call.args and self._sdk_origin(module, call.args[0]) is not None:
+                self._found.gap(module.path, call.lineno, _REFLECTED)
+            return
+        if not call.args or callee not in _REFLECTORS:
+            return
+        if isinstance(call.args[0], ast.Starred):
+            # ``getattr(*(Class, "from_pretrained"))``: what it holds is not known.
+            self._found.gap(module.path, call.lineno, _REFLECTED)
+            return
+        target = self._sdk_origin(module, call.args[0])
+        if target is None:
+            return
+        # What is stored on a loader's own method, as its ``__defaults__``, changes the loader.
+        member = callee != "builtins.getattr" and _class_member(target) and _loads_weights(target)
         named = call.args[1] if len(call.args) > 1 else None
-        if isinstance(named, ast.Constant):
+        if not member and isinstance(named, ast.Constant):
             attribute = named.value
             # ``getattr`` and ``setattr`` raise for a name that is no string; and a name that is no
             # class, loader or call of an SDK's, such as ``get_num_gpus``, is no model to load.
             if not isinstance(attribute, str) or not (
-                attribute in CLASS_METHODS or attribute in MODEL_CALLS or attribute[:1].isupper()
+                attribute in _LOADING or attribute[:1].isupper()
             ):
                 return
-        target = self.origin(module, call.args[0])
-        if target is not None and "(" not in target and not target.startswith(LOCAL):
-            if _sdk(target):
-                self._found.gap(module.path, call.lineno, _REFLECTED)
+        self._found.gap(module.path, call.lineno, _REFLECTED)
 
-    def _replaced(self, module: Module, node: ast.Assign | ast.AugAssign | ast.AnnAssign) -> None:
-        """A gap where a weights loader's attribute is assigned, as ``AutoModel.from_pretrained
-        = partial(...)`` does: its later calls take what the assignment gave them."""
-        targets: list[ast.expr] = (
-            list(node.targets) if isinstance(node, ast.Assign) else [node.target]
+    def _passed(self, module: Module, call: ast.Call) -> None:
+        """A gap where a model loader of an SDK is given to a call that runs it later, as
+        ``Thread(target=AutoModel.from_pretrained, args=...)`` and ``pool.map`` do: the call
+        of it is not one the reader sees. ``functools.partial`` is read as a call."""
+        callee = self.origin(module, call.func)
+        if callee in FORWARDERS or callee in _INSPECTORS:
+            return
+        running = callee in _RUNNERS or (
+            isinstance(call.func, ast.Attribute) and call.func.attr in _RUNNING
         )
-        while targets:
-            target = targets.pop()
-            if isinstance(target, (ast.Tuple, ast.List)):
-                targets.extend(target.elts)
-            elif isinstance(target, ast.Attribute) and target.attr in _LOADING:
+        for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
+            origin = self.origin(module, argument)
+            if origin is None or not _sdk(origin) or not _loads_weights(origin):
+                continue
+            if origin.rsplit(".", 1)[-1] in CLASS_METHODS or running:
+                self._found.gap(module.path, call.lineno, _PASSED)
+                return
+
+    def _unresolved(self, module: Module, call: ast.Call) -> None:
+        """A gap where a loader method is called on an object the reader cannot resolve, a helper's
+        result or an item of a container, with a model name or the flag: ``loaders["m"]
+        .from_pretrained("org/model")`` loads a model whatever class the container holds."""
+        function = call.func
+        if not isinstance(function, ast.Attribute) or function.attr not in CLASS_METHODS:
+            return
+        receiver = self.origin(module, function.value)
+        if receiver is not None and "(" not in receiver:
+            return
+        if not any(_loads_weights(dotted) for dotted in module.imports.values()):
+            return
+        text = call.args[:1] + [k.value for k in call.keywords if k.arg in MODEL_KEYWORDS]
+        flag = _keywords(call).get("trust_remote_code")
+        # A flag written as ``True`` or a model written out; a flag a variable holds, or a model
+        # a name holds, is a pass-through of what the caller gave, which no reading could know.
+        if (isinstance(flag, ast.Constant) and bool(flag.value)) or any(
+            isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value
+            for value in text
+        ):
+            self._found.gap(module.path, call.lineno, _UNRESOLVED)
+
+    def _replaced(self, module: Module, node: ast.Attribute) -> None:
+        """A gap where an attribute of a weights loader, or of one of its methods, is stored or
+        deleted, as ``AutoModel.from_pretrained = partial(...)``, ``for AutoModel.from_pretrained
+        in ...`` and ``SentenceTransformer.__init__.__defaults__ = ...`` do: its later calls take
+        what was given."""
+        target: ast.expr = node
+        while isinstance(target, ast.Attribute):
+            if target.attr in _LOADING:
                 owner = self.origin(module, target.value)
                 if owner is not None and not owner.startswith(LOCAL) and _sdk(owner):
                     if _loads_weights(owner):
                         self._found.gap(module.path, node.lineno, _REPLACED)
                         return
+            target = target.value
 
     def _inherited(
         self, module: Module, function: ast.expr, method: str | None = None
@@ -1599,6 +1701,7 @@ class PythonReader:
             # Another library's or Python's function, or a method of its class or of what it gives.
             return
         if not local and not _sdk(origin) and not _model_call(function):
+            self._unresolved(module, call)
             # Of an unknown object, a metrics label or a query's field is no model.
             return
         base = "" if origin is None else origin.split("()", 1)[0]
@@ -1715,10 +1818,12 @@ class PythonReader:
             flag is not None and not (isinstance(flag, ast.Constant) and not flag.value)
             for flag in flags
         )
-        loads = not remote and origin is not None and _loads_weights(origin)
+        weights = origin is not None and _loads_weights(origin)
+        loads = not remote and weights
         if opaque and found and loads:
             self._found.gap(module.path, call.lineno, _OPTIONS)
-        elif deferred and loads:
+        elif deferred and weights and (loads or not found):
+            # A partial that sets the flag but gives no model leaves the model to its later call.
             self._found.gap(module.path, call.lineno, _DEFERRED)
         for value, embeds in found:
             self._model_references(
