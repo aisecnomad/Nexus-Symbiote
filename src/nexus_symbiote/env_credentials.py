@@ -41,6 +41,7 @@ _TEMPLATE_SUFFIXES = frozenset({".example", ".sample", ".template"})
 _NOT_UTF8 = "env credentials were not read (not UTF-8)"
 _TOO_LARGE = f"env file exceeds {MAX_ENV_BYTES} bytes; not collected"
 _TOO_LONG = "env file exceeds the line bound; not collected"
+_TOO_MANY = f"more than {MAX_LITERALS} env credentials; not collected"
 # A value written across lines without quotes puts its own text before "=". Encoded text
 # mixes case or runs long without a break, so only a name in one case, made of words of
 # at most 15 characters, is exported; any other is reported as "a key name".
@@ -627,7 +628,7 @@ def _line_findings(
                 _EnvFinding(line_no, _WITHHELD_KEY, f"holds {article} {vendor} credential.")
             )
             if len(found) > MAX_LITERALS:
-                failures.append(f"more than {MAX_LITERALS} env credentials; not collected")
+                failures.append(_TOO_MANY)
                 return None
             continue
         key, value, quote, unclear, loader = parsed
@@ -684,7 +685,7 @@ def _line_findings(
         article = "an" if vendor[:1] in "aeiou" else "a"
         found.append(_EnvFinding(line_no, key, f"holds {article} {vendor} credential."))
         if len(found) > MAX_LITERALS:
-            failures.append(f"more than {MAX_LITERALS} env credentials; not collected")
+            failures.append(_TOO_MANY)
             return None
     if template:
         return _template_findings(rel_path, lines, failures)
@@ -731,6 +732,14 @@ def _template_findings(
         wrapped = [token for token in dict.fromkeys(joined) if token not in seen]
         if not wrapped:
             continue
+        # The de-duplication below tests every shape on the covered lines against every
+        # wrapped token, which is quadratic in a span that holds many of both. A span past
+        # the bound fails the file whatever the de-duplication drops, so it does not run on
+        # one. A line is in at most two spans, one for each kind of quote, so at most the
+        # bound's worth of tokens is compared with each shape.
+        if len(wrapped) > MAX_LITERALS:
+            failures.append(_TOO_MANY)
+            return None
         # A shape inside the quotes that is part of a wrapped token is that token. One
         # outside them, such as a comment after the closing quote, is another token, even
         # when its spelling is also a part of the wrapped one.
@@ -752,7 +761,7 @@ def _template_findings(
         for token in dict.fromkeys(tokens):
             shapes += 1
             if shapes > MAX_LITERALS:
-                failures.append(f"more than {MAX_LITERALS} env credentials; not collected")
+                failures.append(_TOO_MANY)
                 return None
             if credential_suppressed(token, rel_path=rel_path):
                 continue

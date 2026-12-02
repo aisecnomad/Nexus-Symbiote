@@ -1271,10 +1271,11 @@ def test_a_value_with_many_expansions_withholds_every_label(tmp_path: Path) -> N
     assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 1
     assert notes.risks[0].detail == "an env file:1: a key name holds an unspecified credential."
     # Up to the limit the value is read as before, and its key is shown.
-    (tmp_path / ".env").write_text("OPENAI_API_KEY=" + "${A}" * 3 + "\n", encoding="utf-8")
-    again = _bom(tmp_path)
-    apply_env_credential_findings(AIBOM(components=[again]), tmp_path)
-    assert again.risks[0].detail.startswith(".env:1: OPENAI_API_KEY holds")
+    for count in (3, env_credentials.MAX_EXPANSIONS):
+        (tmp_path / ".env").write_text("OPENAI_API_KEY=" + "${A}" * count + "\n", encoding="utf-8")
+        again = _bom(tmp_path)
+        apply_env_credential_findings(AIBOM(components=[again]), tmp_path)
+        assert again.risks[0].detail.startswith(".env:1: OPENAI_API_KEY holds"), count
 
 
 def test_a_clean_file_needs_no_component_to_hold_it(tmp_path: Path) -> None:
@@ -1336,6 +1337,104 @@ def test_a_token_wrapped_over_three_lines_of_a_store_value_is_named_by_its_vendo
     text = f'CERT="{token[:16]}\n{token[16:29]}\n{token[29:]}"\nPORT=1\n'
     details, _ = _details(tmp_path, {".env": text})
     assert details[0] == ".env:1: CERT holds a github credential."
+
+
+def _crowded_template(pairs: int, rows: int) -> str:
+    # One quoted value that holds many tokens wrapped over two lines, then lines of whole
+    # tokens. The de-duplication compared every shape on those lines with every wrapped token.
+    lines = ['A="x']
+    for index in range(pairs):
+        body = format(index, "036x")
+        lines += [f"ghp_{body[:18]}", body[18:]]
+    for row in range(rows):
+        lines.append(" ".join(f"ghp_{format(pairs + row * 15 + n, '036x')}" for n in range(15)))
+    return "\n".join([*lines, '"']) + "\n"
+
+
+def test_a_template_crowded_with_wrapped_tokens_fails_in_linear_time(tmp_path: Path) -> None:
+    # A file past the bound fails whatever the de-duplication would drop, so it does not run.
+    # Without that, 0.9 MB of this takes about 4 s, and it grows with the square of the size.
+    def read(scale: int) -> None:
+        (tmp_path / ".env.example").write_text(
+            _crowded_template(900 * scale, 300 * scale), encoding="utf-8"
+        )
+        apply_env_credential_findings(AIBOM(components=[_bom(tmp_path)]), tmp_path)
+
+    largest = _crowded_template(900 * 4, 300 * 4)
+    assert len(largest.encode()) < env_credentials.MAX_ENV_BYTES
+    assert largest.count("\n") < env_credentials.MAX_ENV_LINES
+    assert scaling_ratio(read, factor=4) < 6.5
+
+
+def test_a_file_past_the_bound_does_not_run_the_de_duplication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = []
+    real = env_credentials._outside
+    monkeypatch.setattr(
+        env_credentials, "_outside", lambda *args: outside.append(args) or real(*args)
+    )
+    template = _crowded_template(env_credentials.MAX_LITERALS + 8, 5)
+    details, failures = _details(tmp_path, {".env.example": template})
+    assert details == []
+    assert failures == [
+        f"an env file: more than {env_credentials.MAX_LITERALS} env credentials; not collected"
+    ]
+    assert outside == []
+
+
+@pytest.mark.parametrize("count", [32, 33])
+def test_wrapped_tokens_are_bounded_in_one_value_and_across_values(
+    tmp_path: Path, count: int
+) -> None:
+    def pieces(index: int) -> tuple[str, str]:
+        body = format(index, "036x")
+        return f"ghp_{body[:18]}", body[18:]
+
+    # The bound is on the file: tokens wrapped over the lines of one value, or of many.
+    one = ['A="x']
+    many = []
+    for index in range(count):
+        head, tail = pieces(index)
+        one += [head, tail]
+        many += [f'K{index}="{head}', f'{tail}"']
+    for name, lines in (("one", [*one, '"']), ("many", many)):
+        details, failures = _details(tmp_path / name, {".env.example": "\n".join(lines) + "\n"})
+        if count <= env_credentials.MAX_LITERALS:
+            assert len(details) == count, name
+            assert not failures, name
+        else:
+            assert details == [], name
+            assert failures == [
+                f"an env file: more than {env_credentials.MAX_LITERALS} env credentials; "
+                "not collected"
+            ], name
+
+
+def test_a_template_with_a_value_that_never_closes_reports_nothing(tmp_path: Path) -> None:
+    # Where the value ends is not known, so the file is a failure and names no finding; a line
+    # a loader refuses opens no value, so a later token on it is still reported.
+    details, failures = _details(tmp_path, {".env.example": f'A="open\nB={_GHP}\n'})
+    assert details == []
+    assert failures == ["an env file: env file has an unterminated quoted value; not collected"]
+    refused, none = _details(tmp_path / "refused", {".env.example": f'BAD KEY="open\nB={_GHP}\n'})
+    assert refused == [".env.example:2: a vendor token shape is committed (value unbound)."]
+    assert not none
+
+
+def test_a_blank_after_the_equals_sign_still_opens_a_quoted_value(tmp_path: Path) -> None:
+    head, tail = _wrapped_pair("ghp_", _GH_BODY, 20)
+    details, failures = _details(tmp_path, {".env.example": f'A= "{head}\n{tail}"\n'})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
+
+
+def test_an_escaped_quote_does_not_end_a_quoted_value(tmp_path: Path) -> None:
+    head, tail = _wrapped_pair("ghp_", _GH_BODY, 20)
+    text = f'A="say \\"hi\\" {head}\n{tail}"\n'
+    details, failures = _details(tmp_path, {".env.example": text})
+    assert details == [".env.example:1: a vendor token shape is committed (value unbound)."]
+    assert not failures
 
 
 def test_a_hash_inside_an_expansion_is_value_text_to_a_shell(tmp_path: Path) -> None:

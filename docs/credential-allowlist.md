@@ -129,9 +129,11 @@ character, and wrapped over the lines of a quoted value. The finding names the l
 that holds the token, or for a wrapped one the line that opens the value.
 
 A quote after `=` opens a value whatever its key, so a line a loader refuses (`BAD
-KEY="open`), a backtick, a value that never closes, or an earlier value on the same line
-cannot hide a later one; the value then runs to the next quote like it. A value over
-several lines is read twice: as written, and with each line break made a space, so a token
+KEY="open`), a backtick, or an earlier value on the same line cannot hide a later one;
+the value then runs to the next quote like it. A value that never closes on a line a
+loader accepts (`A="open`) is the exception: where it ends is not known, so the whole
+template is a collection failure and reports no finding. A value over several lines is
+read twice: as written, and with each line break made a space, so a token
 wrapped over any number of lines joins as one written across spaces inside the quotes
 does in source files, with the credential name those files need before it. What source
 files do not join, these do not either:
@@ -139,6 +141,8 @@ files do not join, these do not either:
 - a piece that starts another vendor prefix (a wrapped token whose next line begins
   `SK…` is read as two), and an all-letter piece in the middle of a token wrapped over
   three lines or more, which is the end of the quoted value only for the last piece;
+- a wrapped token that directly follows `-` or `_`, as in `${NAME:-ghp_…` over two lines,
+  which is found on one line;
 - a token split by a space in a value that is neither quoted nor assigned to a credential
   name: `GITHUB_TOKEN=ghp_… …` and `K="ghp_… …"` are findings, `K=ghp_… …` and a comment
   `# ghp_… …` are not. Reading them would find `sk-` and the words after it in prose.
