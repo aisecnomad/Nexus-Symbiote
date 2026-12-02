@@ -5787,14 +5787,26 @@ def test_a_class_is_read_as_the_loader_it_extends_up_to_four_classes_deep(
         "from dataclasses import dataclass\n@dataclass\nclass Mine(SentenceTransformer):\n    n: int = 0",
         # The same inside a block of the class body, which runs as the class is made.
         "class Mine(SentenceTransformer):\n    if True:\n        def __init__(self, name): ...",
-        "class Mine(SentenceTransformer):\n    try:\n        def __init__(self, name): ...\n"
-        "    except ImportError: ...",
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer):",
+                "    try:",
+                "        def __init__(self, name): ...",
+                "    except ImportError: ...",
+            )
+        ),
         "class Mine(SentenceTransformer):\n    with open('f'):\n        __init__ = print",
         "class Mine(SentenceTransformer):\n    for _ in (1,):\n        def __new__(cls, *args): ...",
         # A generic base is read through its subscript, to the class that adds a constructor.
-        "from typing import Generic, TypeVar\nT = TypeVar('T')\n"
-        "class Base(Generic[T]):\n    def __init__(self, name): ...\n"
-        "class Mine(Base[int], SentenceTransformer): ...",
+        "\n".join(
+            (
+                "from typing import Generic, TypeVar",
+                "T = TypeVar('T')",
+                "class Base(Generic[T]):",
+                "    def __init__(self, name): ...",
+                "class Mine(Base[int], SentenceTransformer): ...",
+            )
+        ),
     ],
 )
 def test_a_class_that_changes_how_its_loader_is_built_is_not_read_as_it(tmp_path: Path, body: str):
@@ -5816,8 +5828,13 @@ def test_a_mixin_that_adds_nothing_does_not_hide_the_loader_it_is_mixed_with(tmp
 @pytest.mark.parametrize(
     "override",
     [
-        "    @classmethod\n    def from_pretrained(cls, name):\n"
-        "        return super().from_pretrained(name, trust_remote_code=True)",
+        "\n".join(
+            (
+                "    @classmethod",
+                "    def from_pretrained(cls, name):",
+                "        return super().from_pretrained(name, trust_remote_code=True)",
+            )
+        ),
         "    from_pretrained = classmethod(lambda cls, name: None)",
     ],
 )
@@ -5903,10 +5920,22 @@ def test_a_base_that_changes_no_construction_leaves_the_class_read_as_the_loader
 @pytest.mark.parametrize(
     "body",
     [
-        "class Mine(SentenceTransformer):\n    def build(self):\n"
-        "        def __init__(): ...\n        return __init__",
-        "class Mine(SentenceTransformer):\n    def build(self):\n"
-        "        __new__ = 1\n        return __new__",
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer):",
+                "    def build(self):",
+                "        def __init__(): ...",
+                "        return __init__",
+            )
+        ),
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer):",
+                "    def build(self):",
+                "        __new__ = 1",
+                "        return __new__",
+            )
+        ),
         "class Mine(SentenceTransformer):\n    pick = lambda: [__init__ for __init__ in ()]",
         "class Mine(SentenceTransformer):\n    class Inner:\n        def __init__(self): ...",
     ],
