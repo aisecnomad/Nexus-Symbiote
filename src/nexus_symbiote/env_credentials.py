@@ -735,8 +735,9 @@ def _template_findings(
         # The de-duplication below tests every shape on the covered lines against every
         # wrapped token, which is quadratic in a span that holds many of both. A span past
         # the bound fails the file whatever the de-duplication drops, so it does not run on
-        # one. A line is in at most two spans, one for each kind of quote, so at most the
-        # bound's worth of tokens is compared with each shape.
+        # one. A line is in at most four spans, two for each kind of quote (one that ends on
+        # it and one that starts on it), so each shape is compared with at most four times
+        # the bound's worth of tokens.
         if len(wrapped) > MAX_LITERALS:
             failures.append(_TOO_MANY)
             return None
