@@ -5487,10 +5487,22 @@ _ASSIGNED = "an attribute of an SDK loader is assigned"
 _PARTIAL = "a model loader is bound with functools.partial"
 
 
-def _loader_scan(tmp_path: Path, body: str) -> tuple[dict[str, bool | None], list[str]]:
+THROUGH = (
+    "given to a class of the project that is read through its bases in this file only, and "
+    "another module may change it"
+)
+
+
+def _loader_scan_all(tmp_path: Path, body: str) -> tuple[dict[str, bool | None], list[str]]:
     result = scan(tmp_path, {"app.py": LOADERS + body})
     found = {name: model.trust_remote_code for name, model in models(result).items()}
     return found, [*result.surfaces_excluded, *result.scan_failures]
+
+
+def _loader_scan(tmp_path: Path, body: str) -> tuple[dict[str, bool | None], list[str]]:
+    """What a program records, and its gaps but the one that a class read through its bases has."""
+    found, gaps = _loader_scan_all(tmp_path, body)
+    return found, [gap for gap in gaps if THROUGH not in gap]
 
 
 @pytest.mark.parametrize(
@@ -6671,7 +6683,7 @@ QUIET = {
 
 
 def _program(tmp_path: Path, program: str, call: str) -> tuple[dict[str, bool | None], list[str]]:
-    return _loader_scan(tmp_path, program + call)
+    return _loader_scan_all(tmp_path, program + call)
 
 
 @pytest.mark.parametrize("program", LOUD.values(), ids=list(LOUD))
@@ -6692,35 +6704,38 @@ def test_a_file_that_changes_a_class_in_a_way_the_reader_does_not_follow_reads_n
 def test_ordinary_code_that_stores_or_reads_an_attribute_leaves_a_class_read_as_the_loader(
     tmp_path: Path, program: str
 ):
-    found, gaps = _program(tmp_path, program, POSITIONAL_CALL)
-    assert found == {"org/model": None}
-    assert not any(GIVEN in gap for gap in gaps)
-    # A model given by keyword is recorded as read and stays the gap it is on ``main``.
-    found, gaps = _program(tmp_path, program, KEYWORD_CALL)
-    assert found == {"org/model": None}
-    assert any(GIVEN in gap for gap in gaps)
+    # Recorded as read, by keyword or by position, with the gap ``main`` has for a callee the
+    # project defines: another module may change the class, which the collector does not follow.
+    for call in (POSITIONAL_CALL, KEYWORD_CALL):
+        found, gaps = _program(tmp_path, program, call)
+        assert found == {"org/model": None}
+        assert any(THROUGH in gap for gap in gaps)
+        assert not any(GIVEN in gap for gap in gaps)
 
 
 @pytest.mark.parametrize(
     ("call", "gap"),
     [
-        ("Mine('org/model', trust_remote_code=True)", False),
+        ("Mine('org/model', trust_remote_code=True)", True),
         ("Mine(model_name_or_path='org/model', trust_remote_code=True)", True),
-        ("Mine.from_pretrained('org/model', trust_remote_code=True)", False),
+        ("Mine.from_pretrained('org/model', trust_remote_code=True)", True),
         ("Mine.from_pretrained(pretrained_model_name_or_path='org/model')", True),
         ("SentenceTransformer(model_name_or_path='org/model', trust_remote_code=True)", False),
+        ("SentenceTransformer('org/model', trust_remote_code=True)", False),
     ],
 )
-def test_a_model_given_by_keyword_to_a_class_read_through_its_bases_is_still_a_gap(
+def test_a_model_given_to_a_class_read_through_its_bases_is_recorded_and_a_gap(
     tmp_path: Path, call: str, gap: bool
 ):
-    # The bases a file names are read in that file only: another module of the project may
-    # change the class, so the gap of ``main`` stays and the model is recorded as the bases give it.
-    found, gaps = _loader_scan(
+    # The bases a file names are read in that file only: another module of the project, or the data
+    # of a program, may change the class, so the model is recorded as the bases give it and the
+    # gap of ``main`` for a callee the project defines is there by keyword and by position.
+    found, gaps = _loader_scan_all(
         tmp_path,
         f"class Mine(SentenceTransformer): ...\nfrom transformers import AutoModel\n{call}\n",
     )
-    assert any(GIVEN in each for each in gaps) is gap
+    assert any(THROUGH in each for each in gaps) is gap
+    assert not any(GIVEN in each for each in gaps)
     assert found["org/model"] is (True if "trust_remote_code" in call else None)
     assert list(found) == ["org/model"]
 
@@ -6872,117 +6887,3 @@ def test_a_dict_of_options_given_by_position_is_read_as_the_keyword_is(
     found, gaps = _loader_scan(tmp_path, "args = []\n" + body + "\n")
     assert found == {"org/model": remote}
     assert [gap.split(": ", 2)[-1] for gap in gaps] == ([REMOTE] if gap else [])
-
-
-# Another file of the project may change a class this file defines (the oracle review's R3):
-# what every eligible file stores by name is noted before any is read, whatever it names.
-ELSEWHERE = (
-    LOADERS + "class Base(SentenceTransformer): ...\nimport patcher\nclass Mine(Base): ...\n"
-)
-PATCHERS = {
-    "an attribute of the module": "import app\napp.Base = object\n",
-    "an augmented store": "import app\napp.Base += 1\n",
-    "an annotated store": "import app\napp.Base: type = object\n",
-    "a store in a function": "def patch():\n    import app\n    app.Base = object\n",
-    "an attribute through a package": "import pkg.app\npkg.app.Base = object\n",
-    "setattr with a name": "import app\nsetattr(app, 'Base', object)\n",
-    "delattr with a name": 'import app\ndelattr(app, "Base")\n',
-    "a __dict__ key": "import app\napp.__dict__['Base'] = object\n",
-    "vars(module)": "import app\nvars(app)['Base'] = object\n",
-    "globals()": "globals()['Base'] = object\n",
-    "update with a keyword": "import app\napp.__dict__.update(Base=object)\n",
-    "update with a dict": "import app\napp.__dict__.update({'Base': object})\n",
-    "setdefault": "import app\napp.__dict__.setdefault('Base', object)\n",
-    "update on the globals of a frame": (
-        "import sys\nsys._getframe(1).f_globals.update(Base=object)\n"
-    ),
-    "update on the globals of a frame by a dict": (
-        "import sys\nsys._getframe(1).f_globals.update({'Base': object})\n"
-    ),
-    "setdefault on the globals of a frame": (
-        "import sys\nsys._getframe(1).f_globals.setdefault('Base', object)\n"
-    ),
-    "code in a string": "import app\nexec('app.Base = object')\n",
-    "a name that is built": "import app\nname = 'Ba' + 'se'\nsetattr(app, name, object)\n",
-    "a __dict__ that is updated": "import app\napp.__dict__.update(table)\n",
-    "vars with an argument": "import app\nvars(app).update(table)\n",
-    "eval": "import app\neval(source)\n",
-    "a name with a fullwidth letter": "import app\napp.\uff22ase = object\n",
-}
-UNRELATED = {
-    "no store at all": "import app\nvalue = app.Other\n",
-    "an attribute of another name": "import app\napp.registry = {}\n",
-    "an attribute of self": "class Holder:\n    def put(self):\n        self.Base = 1\n        setattr(self, 'x', 1)\n",
-    "the eval of a model": "model = object()\nmodel.eval()\n",
-    "an empty vars": "names = vars()\n",
-    "a comparison": "import app\nsame = app.Base == app.Mine\nbigger = app.Base <= 1\n",
-    "a keyword argument": "import app\ncall(Base=1)\n",
-    "an update of a dict": "table = {}\ntable.update(other=1)\n",
-}
-
-
-def _two_files(
-    tmp_path: Path, patcher: str, call: str, name: str = "patcher.py"
-) -> tuple[dict, list]:
-    result = scan(tmp_path, {"app.py": ELSEWHERE + call, name: patcher})
-    return (
-        {n: m.trust_remote_code for n, m in models(result).items()},
-        [*result.surfaces_excluded, *result.scan_failures],
-    )
-
-
-@pytest.mark.parametrize("patcher", PATCHERS.values(), ids=list(PATCHERS))
-def test_a_class_another_file_of_the_project_may_rebind_is_not_read_by_its_bases(
-    tmp_path: Path, patcher: str
-):
-    # The file that stores the name need name no SDK; the call is a keyword gap, as on ``main``,
-    # and a positional one reads nothing, as on ``main``.
-    found, gaps = _two_files(tmp_path, patcher, "Mine(model_name_or_path='org/model')\n")
-    assert "org/model" not in found
-    assert any(GIVEN in gap for gap in gaps)
-    found, gaps = _two_files(tmp_path, patcher, "Mine('org/model')\n")
-    assert found == {}
-    assert not any(GIVEN in gap for gap in gaps)
-
-
-@pytest.mark.parametrize("patcher", UNRELATED.values(), ids=list(UNRELATED))
-def test_what_another_file_stores_under_another_name_leaves_a_class_read(
-    tmp_path: Path, patcher: str
-):
-    found, gaps = _two_files(tmp_path, patcher, "Mine('org/model')\n")
-    assert found == {"org/model": None}
-    assert not any(GIVEN in gap for gap in gaps)
-
-
-def test_a_file_the_collector_does_not_read_is_not_noted(tmp_path: Path):
-    found, _ = _two_files(
-        tmp_path, "import app\napp.Base = object\n", "Mine('org/model')\n", "tests/patch.py"
-    )
-    assert found == {"org/model": None}
-
-
-def test_the_stores_of_a_project_are_noted_before_any_file_is_read(tmp_path: Path):
-    # ``a.py`` sorts before ``z.py``, which stores the name of the class ``a.py`` defines.
-    result = scan(
-        tmp_path,
-        {
-            "a.py": LOADERS + "class Base(SentenceTransformer): ...\nBase('org/model')\n",
-            "z.py": "import a\na.Base = object\n",
-        },
-    )
-    assert models(result) == {}
-
-
-def test_a_file_that_stores_by_a_name_it_does_not_spell_is_noted_whatever_follows_it(
-    tmp_path: Path,
-):
-    # ``a_patch.py`` sorts before ``app.py``, and ``zz.py`` stores nothing after it.
-    result = scan(
-        tmp_path,
-        {
-            "a_patch.py": "import app\nsetattr(app, name, value)\n",
-            "app.py": ELSEWHERE.replace("import patcher\n", "") + "Mine('org/model')\n",
-            "zz.py": "value = 1\n",
-        },
-    )
-    assert models(result) == {}

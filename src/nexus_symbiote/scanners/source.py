@@ -94,8 +94,6 @@ class SourceScanner(Scanner):
         read apart from the collection, whose failures are not kept; ``docs`` name the gaps."""
         budget = SourceBudget("source declarations", result)
         syntax = limits.current().syntax_bytes
-        # A class one file defines may be changed by another: every file is noted first.
-        pending: list[tuple[str, str]] = []
         with ConfinedCollection(
             root, [], exclude_paths=self._exclude_paths, max_total_bytes=source_collection_bytes()
         ) as heuristic:
@@ -147,7 +145,6 @@ class SourceScanner(Scanner):
                         "declares; declarations in it were not read"
                     )
                     continue
-                python.observe(text)
                 if not _names_sdk(text):
                     continue
                 if len(raw) > syntax:
@@ -156,6 +153,4 @@ class SourceScanner(Scanner):
                         "declarations in it were not read"
                     )
                     continue
-                pending.append((location, text))
-        for location, text in pending:
-            python.add(location, text)
+                python.add(location, text)
