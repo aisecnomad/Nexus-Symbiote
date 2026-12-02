@@ -155,8 +155,8 @@ _DEFERRED = (
     "collector cannot read; whether it may run its own code is not known"
 )
 _PASSED = (
-    "a model loader of an SDK is given to a call that runs it later, so what it loads is not "
-    "read; not inventoried"
+    "a model loader of an SDK, or of a class of the project that extends one, is given to a call "
+    "that runs it later, so what it loads is not read; not inventoried"
 )
 _UNRESOLVED = (
     "a model is loaded by a loader method of an object the collector cannot resolve, so what "
@@ -1606,32 +1606,58 @@ class PythonReader:
         )
         for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
             origin = self.origin(module, argument)
-            if origin is None or not _sdk(origin) or not _loads_weights(origin):
+            if origin is None:
                 continue
-            if origin.rsplit(".", 1)[-1] in CLASS_METHODS or running:
+            if origin.startswith(LOCAL) or origin.startswith(_TYPED):
+                # A class of the project that extends a weights loader, or its loader method.
+                loads = self._extends_loader(module, argument)
+                method = isinstance(argument, ast.Attribute)
+            else:
+                loads = _sdk(origin) and _loads_weights(origin)
+                method = origin.rsplit(".", 1)[-1] in CLASS_METHODS
+            if loads and (method or running):
                 self._found.gap(module.path, call.lineno, _PASSED)
                 return
 
+    def _extends_loader(self, module: Module, node: ast.expr) -> bool:
+        """Whether a project class, or a loader method of one, given as ``node``, extends a
+        weights loader, whatever it adds."""
+        if isinstance(node, ast.Attribute):
+            if node.attr not in CLASS_METHODS:
+                return False
+            node = node.value
+        return self._lineage(module, node, None, 0)[0] is not None
+
     def _unresolved(self, module: Module, call: ast.Call) -> None:
         """A gap where a loader method is called on an object the reader cannot resolve, a helper's
-        result or an item of a container, with a model name or the flag: ``loaders["m"]
-        .from_pretrained("org/model")`` loads a model whatever class the container holds."""
+        result or an item of a container, with a model name or the flag (``loaders["m"]
+        .from_pretrained("org/model")``), or where such an object is itself called with the flag
+        (``loaders["m"]("org/model", trust_remote_code=True)``): it loads a model whatever class
+        the container holds."""
         function = call.func
-        if not isinstance(function, ast.Attribute) or function.attr not in CLASS_METHODS:
-            return
-        receiver = self.origin(module, function.value)
-        if receiver is not None and "(" not in receiver:
-            return
-        if not module.imports_weights:
-            return
-        text = call.args[:1] + [k.value for k in call.keywords if k.arg in MODEL_KEYWORDS]
         flag = _keywords(call).get("trust_remote_code")
         # A flag written as ``True`` or a model written out; a flag a variable holds, or a model
         # a name holds, is a pass-through of what the caller gave, which no reading could know.
-        if (isinstance(flag, ast.Constant) and bool(flag.value)) or any(
-            isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value
-            for value in text
+        wanted = isinstance(flag, ast.Constant) and bool(flag.value)
+        if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
+            receiver = self.origin(module, function.value)
+            if receiver is not None and "(" not in receiver:
+                return
+            text = call.args[:1] + [k.value for k in call.keywords if k.arg in MODEL_KEYWORDS]
+            wanted = wanted or any(
+                isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value
+                for value in text
+            )
+        elif not (
+            isinstance(function, (ast.Subscript, ast.Call))
+            # A class that ``getattr`` or ``attrgetter`` gives is a gap of its own.
+            and not (
+                isinstance(function, ast.Call)
+                and self.origin(module, function.func) in (_REFLECTORS | _GETTERS)
+            )
         ):
+            return
+        if wanted and module.imports_weights:
             self._found.gap(module.path, call.lineno, _UNRESOLVED)
 
     def _replaced(self, module: Module, node: ast.Attribute) -> None:

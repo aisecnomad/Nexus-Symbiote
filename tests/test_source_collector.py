@@ -7565,7 +7565,10 @@ def test_a_dict_of_options_given_by_position_is_read_as_the_keyword_is(
 # Forms that load a model, or change what loads it, and were silent (issue #496, rows 8 to 11 and
 # 17 to 21 and 23). Each gap case fails on the collector before the change and passes after it,
 # and each quiet case is what ordinary code does and gives no gap.
-_PASSED = "a model loader of an SDK is given to a call that runs it later"
+_PASSED = (
+    "a model loader of an SDK, or of a class of the project that extends one, is given to a call "
+    "that runs it later"
+)
 _UNRESOLVED = "a model is loaded by a loader method of an object the collector cannot resolve"
 MORE = (
     "from sentence_transformers import MultiVectorEncoder, SparseEncoder\n"
@@ -7665,6 +7668,116 @@ def test_each_call_that_runs_what_it_is_given_makes_a_loader_class_given_to_it_a
 )
 def test_a_loader_given_where_nothing_runs_it_later_is_no_gap(tmp_path: Path, body: str):
     assert _loader_scan(tmp_path, MORE + body + "\n") == ({}, [])
+
+
+PROJECT_LOADERS = {
+    "a class mapped": "class Mine(SentenceTransformer): ...\nlist(map(Mine, ['org/model']))",
+    "a class as a thread target": (
+        "class Mine(SentenceTransformer): ...\nThread(target=Mine, args=('org/model',)).start()"
+    ),
+    "a loader method as a thread target": (
+        "class Mine(AutoModel): ...\nThread(target=Mine.from_pretrained, args=('org/model',))"
+    ),
+    "a loader method given to any call": (
+        "class Mine(AutoModel): ...\ndispatch(Mine.from_pretrained)"
+    ),
+    "a class with a constructor of its own, mapped": (
+        "class Mine(SentenceTransformer):\n    def __init__(self, n): ...\nlist(map(Mine, ['m']))"
+    ),
+    "an alias of a class, mapped": (
+        "class Mine(SentenceTransformer): ...\nM2 = Mine\nlist(map(M2, ['org/model']))"
+    ),
+    "a class made by type(), mapped": (
+        "M = type('M', (SentenceTransformer,), {})\nlist(map(M, ['org/model']))"
+    ),
+    "a class of a class, in a keyword": (
+        "class A(SentenceTransformer): ...\nclass B(A): ...\nThread(target=B, args=('m',))"
+    ),
+    "a class given to a pool": (
+        "class Mine(SentenceTransformer): ...\npool.starmap(Mine, [('org/model',)])"
+    ),
+}
+
+
+@pytest.mark.parametrize("body", PROJECT_LOADERS.values(), ids=list(PROJECT_LOADERS))
+def test_a_class_of_the_project_that_extends_a_loader_given_to_a_call_that_runs_it_is_a_gap(
+    tmp_path: Path, body: str
+):
+    found, gaps = _loader_scan(tmp_path, MORE + body + "\n")
+    assert found == {}
+    assert len(gaps) == 1 and _PASSED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mine(SentenceTransformer): ...\nprint(Mine)\nisinstance(object(), Mine)\nregister(Mine)",
+        "class Mine(SentenceTransformer): ...\ndispatch(Mine)",
+        "class Mine(SentenceTransformer):\n    def encode(self, t): ...\nlist(map(Mine.encode, ['a']))",
+        "class Cfg: ...\nlist(map(Cfg, ['org/model']))",
+        "class Cfg:\n    @classmethod\n    def from_pretrained(cls, n): ...\ndispatch(Cfg.from_pretrained)",
+        "def helper(n): ...\nThread(target=helper, args=('org/model',))",
+        "from other import Mine\nlist(map(Mine, ['org/model']))",
+        "class Mine(SentenceTransformer): ...\nThread(target=Mine.other, args=(1,))",
+        "class Mine(SentenceTransformer): ...\nThread(target=Mine().encode, args=('t',))",
+    ],
+)
+def test_a_class_of_the_project_given_where_nothing_loads_it_later_is_no_gap(
+    tmp_path: Path, body: str
+):
+    found, gaps = _loader_scan(tmp_path, MORE + body + "\n")
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "loaders['m']('org/model', trust_remote_code=True)",
+        "loaders['m'](trust_remote_code=True)",
+        "loaders['m'](model_name_or_path='org/model', trust_remote_code=True)",
+        "factory()('org/model', trust_remote_code=True)",
+        "loaders.get('m')('org/model', trust_remote_code=True)",
+        "loaders['a']['b']('org/model', None, None, None, None, None, None, True, trust_remote_code=True)",
+    ],
+)
+def test_an_object_the_reader_cannot_resolve_called_with_the_flag_is_a_gap(
+    tmp_path: Path, call: str
+):
+    found, gaps = _loader_scan(tmp_path, MORE + f"def go(loaders, factory):\n    return {call}\n")
+    assert found == {}
+    assert len(gaps) == 1 and _UNRESOLVED in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "loaders['m']('org/model')",
+        "loaders['m']('org/model', trust_remote_code=False)",
+        "loaders['m']('org/model', trust_remote_code=flag)",
+        "loaders['m']('org/model', trust_remote_code=None)",
+        "loaders['m']('text', 3, [4])",
+        "loaders['m'].encode('org/model', trust_remote_code=True)",
+    ],
+)
+def test_an_object_the_reader_cannot_resolve_called_without_the_flag_is_no_gap(
+    tmp_path: Path, call: str
+):
+    found, gaps = _loader_scan(tmp_path, MORE + f"def go(loaders, flag):\n    return {call}\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_an_object_the_reader_cannot_resolve_called_with_the_flag_in_a_file_with_no_loader_is_no_gap(
+    tmp_path: Path,
+):
+    result = scan(
+        tmp_path,
+        {
+            "app.py": "from openai import OpenAI\ndef go(loaders):\n    return loaders['m'](trust_remote_code=True)\n"
+        },
+    )
+    assert [*result.surfaces_excluded, *result.scan_failures] == []
 
 
 def test_a_loader_given_to_an_executor_that_submits_it_is_read_as_a_call(tmp_path: Path):

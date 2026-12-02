@@ -208,12 +208,14 @@ What the reader knows is there and cannot read is a coverage gap:
   comprehension target (`AutoModel.from_pretrained = ...`,
   `SentenceTransformer.__init__.__defaults__ = ...`); a weights loader bound with
   `functools.partial`, whose later call may set `trust_remote_code`, also when the partial sets
-  the flag and names no model; a loader method of an SDK given to a call that runs it later,
-  as `Thread(target=AutoModel.from_pretrained, ...)`, `map`, a pool or an executor do (a class
-  too, when it is given to one of those, but not to `isinstance`, `print` or `typing.cast`); and
-  a loader method called on an object the reader cannot resolve, such as a helper's result, an
-  item of a container or an attribute of `self`, with a model written out or
-  `trust_remote_code=True` (a name, or a flag a variable holds, is not read as either);
+  the flag and names no model; a loader method of an SDK, or of a class of the project that
+  extends one, given to a call that runs it later, as `Thread(target=AutoModel.from_pretrained,
+  ...)`, `map`, a pool or an executor do (a class too, when it is given to one of those, but not
+  to `isinstance`, `print` or `typing.cast`); and a loader method called on an object the reader
+  cannot resolve, such as a helper's result, an item of a container or an attribute of `self`,
+  with a model written out or `trust_remote_code=True`, or such an object called with
+  `trust_remote_code=True` (`loaders["m"]("org/model", trust_remote_code=True)`); a name, or a
+  flag a variable holds, is not read as either;
 - what a model argument can hold besides the text read, unless it is an object an SDK
   makes rather than text or a path one returns: a parameter, whatever its default; an
   attribute, an item or a call other than those above; text joined to something unread,
