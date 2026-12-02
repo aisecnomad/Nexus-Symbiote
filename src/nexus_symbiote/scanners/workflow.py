@@ -49,11 +49,33 @@ _EXIT_CALLS = frozenset(
     }
 )
 _MODULE_REFLECTION = frozenset(
-    {"__import__", "builtins", "compile", "eval", "exec", "globals", "importlib", "locals", "vars"}
+    {"__import__", "builtins", "compile", "eval", "exec", "globals", "importlib", "vars"}
 )
-_REWRITE_CALLS = frozenset({"builtins.delattr", "builtins.setattr"})
+_REWRITE_CALLS = frozenset(
+    {
+        "builtins.delattr",
+        "builtins.setattr",
+        "builtins.object.__delattr__",
+        "builtins.object.__setattr__",
+        "builtins.type.__delattr__",
+        "builtins.type.__setattr__",
+    }
+)
 _REWRITE_ATTRS = frozenset(
-    {"__closure__", "__code__", "__defaults__", "__dict__", "__kwdefaults__"}
+    {
+        "__bases__",
+        "__class__",
+        "__closure__",
+        "__code__",
+        "__defaults__",
+        "__dict__",
+        "__func__",
+        "__globals__",
+        "__kwdefaults__",
+        "__mro__",
+        "__setattr__",
+        "__delattr__",
+    }
 )
 _MUTATING_METHODS = frozenset({"clear", "pop", "popitem", "setdefault", "update"})
 _MAX_HELPER_DEPTH = 4
@@ -123,6 +145,8 @@ class WorkflowReader:
         self.local_annotations: defaultdict[ast.AST, set[str]] = defaultdict(set)
         self.func_declared: defaultdict[ast.AST, set[str]] = defaultdict(set)
         self.chat_cache: dict[ast.AST, bool] = {}
+        self.parameter_writes: dict[Function, set[str]] = {}
+        self.rewritten_targets: dict[ast.AST, bool] = {}
 
     def _gap(self, line: int, reason: str) -> None:
         self.result.surfaces_excluded.append(f"{self.path}:{line}: {reason}")
@@ -189,25 +213,98 @@ class WorkflowReader:
         value = bound[1][0]
         return value if isinstance(value, Function) and value in self.direct else None
 
+    def _member_chain(self, node: ast.AST) -> list[ast.Attribute | ast.Subscript]:
+        members: list[ast.Attribute | ast.Subscript] = []
+        parent = self.parents.get(node)
+        while isinstance(parent, (ast.Attribute, ast.Subscript)) and parent.value is node:
+            self._step()
+            members.append(parent)
+            node = parent
+            parent = self.parents.get(node)
+        return members
+
+    def _reflective_member(self, node: ast.Attribute) -> bool:
+        if node.attr not in _REWRITE_ATTRS:
+            return False
+        parent = self.parents.get(node)
+        return not (
+            node.attr == "__class__"
+            and isinstance(parent, ast.Attribute)
+            and isinstance(parent.ctx, ast.Load)
+            and parent.attr in {"__name__", "__qualname__", "__module__"}
+        )
+
+    def _argument_rewritten(self, value: ast.AST) -> bool:
+        parent = self.parents.get(value)
+        call = self.parents.get(parent) if isinstance(parent, ast.keyword) else parent
+        if not isinstance(call, ast.Call):
+            return False
+        if call.args and call.args[0] is value and self.origin(call.func) in _REWRITE_CALLS:
+            return True
+        fn = self._helper_function(call.func)
+        if fn is None:
+            return False
+        if fn not in self.parameter_writes:
+            writes: set[str] = set()
+            pending: list[ast.AST] = list(fn.body)
+            while pending:
+                self._step()
+                node = pending.pop()
+                if isinstance(node, _NESTED):
+                    continue
+                pending.extend(ast.iter_child_nodes(node))
+                target: ast.AST | None = None
+                if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
+                    node.ctx, (ast.Store, ast.Del)
+                ):
+                    target = node.value
+                elif (
+                    isinstance(node, ast.Call)
+                    and node.args
+                    and (self.origin(node.func) in _REWRITE_CALLS)
+                ):
+                    target = node.args[0]
+                if isinstance(target, (ast.Attribute, ast.Subscript)):
+                    while isinstance(target, (ast.Attribute, ast.Subscript)):
+                        self._step()
+                        target = target.value
+                if isinstance(target, ast.Name):
+                    writes.add(target.id)
+            self.parameter_writes[fn] = writes
+        writes = self.parameter_writes[fn]
+        if isinstance(parent, ast.keyword):
+            return parent.arg in writes
+        params = fn.args.posonlyargs + fn.args.args
+        return any(
+            arg is value and param.arg in writes
+            for arg, param in zip(call.args, params, strict=False)
+        )
+
     def _is_rewritten(self, target: ast.AST) -> bool:
         """True when a bound function or tool has its attributes or internals mutated."""
-        keys = self.keys.get(target, set())
-        for key in keys:
-            for name in self.references[key]:
-                parent = self.parents.get(name)
-                if isinstance(parent, ast.Attribute):
-                    if (
-                        isinstance(parent.ctx, (ast.Store, ast.Del))
-                        or parent.attr in _REWRITE_ATTRS
-                    ):
-                        return True
-                if (
-                    isinstance(parent, ast.Call)
-                    and parent.args
-                    and parent.args[0] is name
-                    and self.origin(parent.func) in _REWRITE_CALLS
-                ):
-                    return True
+        if target not in self.rewritten_targets:
+            self.rewritten_targets[target] = any(
+                self._reference_rewritten(name)
+                for key in self.keys.get(target, ())
+                for name in self.references[key]
+            )
+        return self.rewritten_targets[target]
+
+    def _reference_rewritten(self, name: ast.Name, *, compiled: bool = False) -> bool:
+        if self._argument_rewritten(name):
+            return True
+        for member in self._member_chain(name):
+            if isinstance(member.ctx, (ast.Store, ast.Del)) or self._argument_rewritten(member):
+                return True
+            if isinstance(member, ast.Attribute) and (
+                self._reflective_member(member)
+                or (
+                    compiled
+                    and member.attr in _MUTATING_METHODS
+                    and getattr(self.parents.get(member), "func", None) is member
+                )
+            ):
+                return True
         return False
 
     def _compiled_modified(self, stmt: ast.stmt) -> bool:
@@ -218,37 +315,11 @@ class WorkflowReader:
         compiled_call = getattr(stmt, "value", None)
         if not isinstance(compiled_call, ast.AST):
             return False
-        keys = self.keys.get(compiled_call, set())
-        for key in keys:
-            for name in self.references[key]:
-                parent = self.parents.get(name)
-                if (
-                    isinstance(parent, ast.Call)
-                    and parent.args
-                    and parent.args[0] is name
-                    and self.origin(parent.func) in _REWRITE_CALLS
-                ):
-                    return True
-                if isinstance(parent, ast.Attribute):
-                    if (
-                        isinstance(parent.ctx, (ast.Store, ast.Del))
-                        or parent.attr in _REWRITE_ATTRS
-                    ):
-                        return True
-                    grand = self.parents.get(parent)
-                    if isinstance(grand, ast.Subscript) and isinstance(
-                        grand.ctx, (ast.Store, ast.Del)
-                    ):
-                        return True
-                    if isinstance(grand, ast.Attribute) and (
-                        isinstance(grand.ctx, (ast.Store, ast.Del))
-                        or (
-                            grand.attr in _MUTATING_METHODS
-                            and isinstance(self.parents.get(grand), ast.Call)
-                        )
-                    ):
-                        return True
-        return False
+        return any(
+            self._reference_rewritten(name, compiled=True)
+            for key in self.keys.get(compiled_call, ())
+            for name in self.references[key]
+        )
 
     def _is_workflow_sdk_origin(self, origin: str | None) -> bool:
         if not origin:
@@ -268,38 +339,65 @@ class WorkflowReader:
             and origin.rpartition(".")[2].startswith("Chat")
         )
 
+    def _sdk_instance(self, node: ast.AST) -> bool:
+        held = self._value(node)
+        return isinstance(held, ast.Call) and self._is_workflow_sdk_origin(self.origin(held.func))
+
+    def _sdk_class(self, node: ast.AST) -> bool:
+        return self._is_workflow_sdk_origin(self.origin(node)) or (
+            isinstance(node, ast.Call)
+            and self.origin(node.func) == "builtins.type"
+            and len(node.args) == 1
+            and self._sdk_instance(node.args[0])
+        )
+
     def _check_file_rewrites(self, nodes: list[ast.AST]) -> list[tuple[int, str]]:
         """Detect module-level reflection, SDK patching, or SDK subclassing."""
         extra_gaps: list[tuple[int, str]] = []
         own_stem = PurePosixPath(self.path).stem
+        builder_imports = {
+            (alias.asname or alias.name, node.lineno)
+            for node in nodes
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if f"{node.module}.{alias.name}" in _BUILDER_ORIGINS
+        }
         for node in nodes:
             self._step()
-            if isinstance(node, ast.Name) and node.id in _MODULE_REFLECTION:
+            if isinstance(node, ast.Name) and (
+                node.id in _MODULE_REFLECTION
+                or (node.id == "locals" and self._at_module_scope(node))
+            ):
                 self.file_rewritten = True
                 self.file_rewrite_reason = (
                     "workflow ownership unresolved due to module reflection or dynamic rewrite"
                 )
             elif isinstance(node, ast.Attribute):
                 root: ast.AST = node.value
-                while isinstance(root, ast.Attribute):
+                while isinstance(root, (ast.Attribute, ast.Subscript)):
+                    self._step()
                     root = root.value
-                if isinstance(node.ctx, (ast.Store, ast.Del)) or node.attr == "__dict__":
-                    if self._is_workflow_sdk_origin(self.origin(node.value)) or (
-                        isinstance(node.value, ast.Attribute)
-                        and self._is_workflow_sdk_origin(self.origin(node.value.value))
-                    ):
-                        self.file_rewritten = True
-                        self.file_rewrite_reason = (
-                            "workflow ownership unresolved due to SDK class patching"
-                        )
+                reflection = self._reflective_member(node)
+                if (isinstance(node.ctx, (ast.Store, ast.Del)) or reflection) and (
+                    self._sdk_class(node.value)
+                    or (root is not node.value and self._sdk_class(root))
+                    or (reflection and self._sdk_instance(root))
+                ):
+                    self.file_rewritten = True
+                    self.file_rewrite_reason = (
+                        "workflow ownership unresolved due to SDK class patching"
+                    )
                 if self.origin(node) == "sys.modules":
                     self.file_rewritten = True
                     self.file_rewrite_reason = (
                         "workflow ownership unresolved due to module reflection or dynamic rewrite"
                     )
-            elif isinstance(node, ast.Call) and node.args:
-                if self.origin(node.func) in _REWRITE_CALLS and self._is_workflow_sdk_origin(
-                    self.origin(node.args[0])
+            elif isinstance(node, ast.Call):
+                if any(
+                    isinstance(arg, (ast.Name, ast.Attribute, ast.Call))
+                    and self._argument_rewritten(arg)
+                    and self._sdk_class(arg)
+                    for arg in (*node.args, *(kw.value for kw in node.keywords))
                 ):
                     self.file_rewritten = True
                     self.file_rewrite_reason = (
@@ -328,12 +426,29 @@ class WorkflowReader:
             elif isinstance(node, ast.ClassDef):
                 for base in node.bases:
                     base_origin = self.origin(base)
-                    if self._is_workflow_sdk_origin(base_origin):
+                    # The class body binds its own spelling only after the bases are evaluated.
+                    shadows_builder = (
+                        isinstance(base, ast.Name)
+                        and base.id == node.name
+                        and any(
+                            name == base.id and line < node.lineno for name, line in builder_imports
+                        )
+                    )
+                    if self._is_workflow_sdk_origin(base_origin) or shadows_builder:
                         self.file_rewritten = True
                         self.file_rewrite_reason = "workflow SDK subclass unresolved"
                         extra_gaps.append((node.lineno, "workflow SDK subclass unresolved"))
                         break
         return extra_gaps
+
+    def _at_module_scope(self, node: ast.AST) -> bool:
+        current = self.parents.get(node)
+        while current is not None:
+            self._step()
+            if isinstance(current, _DEFERRED):
+                return False
+            current = self.parents.get(current)
+        return True
 
     def _reads(self, name: ast.Name, methods: set[str]) -> bool:
         parent = self.parents.get(name)
@@ -465,7 +580,7 @@ class WorkflowReader:
         if depth == 0 and fn in self.chat_cache:
             return self.chat_cache[fn]
         if fn in seen or depth > _MAX_HELPER_DEPTH:
-            return False
+            return True
         next_seen = seen | {fn}
         result = False
         for node in ast.walk(fn):
@@ -483,6 +598,9 @@ class WorkflowReader:
                 ):
                     result = True
                     break
+                if callee is None and self._unresolved_helper(node.func):
+                    result = True
+                    break
         if depth == 0:
             self.chat_cache[fn] = result
         return result
@@ -491,7 +609,7 @@ class WorkflowReader:
         self, fn: Function, depth: int = 0, seen: frozenset[ast.AST] = frozenset()
     ) -> bool:
         if fn in seen or depth > _MAX_HELPER_DEPTH:
-            return False
+            return True
         next_seen = seen | {fn}
         pending: list[ast.AST] = list(fn.body)
         while pending:
@@ -510,6 +628,38 @@ class WorkflowReader:
             pending.extend(ast.iter_child_nodes(node))
         return False
 
+    def _unresolved_helper(self, func: ast.expr) -> bool:
+        """Recognize opaque same-file callables without treating every call as a helper."""
+        if isinstance(func, ast.Name):
+            bound = self.binding(func)
+            return bound is not None and any(
+                isinstance(value, (Function, ast.Lambda)) for value in bound[1]
+            )
+        if not isinstance(func, ast.Attribute):
+            return False
+        receiver = self._value(func.value)
+        constructor = receiver.func if isinstance(receiver, ast.Call) else func.value
+        if not isinstance(constructor, ast.Name):
+            return False
+        bound = self.binding(constructor)
+        return bound is not None and any(isinstance(value, ast.ClassDef) for value in bound[1])
+
+    def _effect_call_is_known(self, call: ast.Call) -> bool:
+        if self._helper_function(call.func) is not None:
+            return True
+        origin = self.origin(call.func)
+        if origin == "builtins.print" or (origin and origin.startswith("logging.")):
+            return True
+        if isinstance(call.func, ast.Attribute):
+            receiver = self._value(call.func.value)
+            if isinstance(receiver, ast.List):
+                return call.func.attr in {"append", "extend", "clear"}
+            if isinstance(receiver, ast.Dict):
+                return call.func.attr in {"update", "setdefault", "clear"}
+            if isinstance(receiver, ast.Call) and self.origin(receiver.func) == "logging.getLogger":
+                return call.func.attr in {"debug", "info", "warning", "error", "critical", "log"}
+        return False
+
     def _handler(
         self, fn: Function, depth: int = 0, stack: frozenset[ast.AST] = frozenset()
     ) -> tuple[set[Target], bool, bool]:
@@ -517,7 +667,9 @@ class WorkflowReader:
         every chat-shaped call in it, and whether it may exit via raise/sys.exit."""
         if depth == 0 and fn in self.handled:
             return self.handled[fn]
-        if self._is_rewritten(fn) or fn.decorator_list or fn in stack or depth > _MAX_HELPER_DEPTH:
+        if fn in stack or depth > _MAX_HELPER_DEPTH:
+            return set(), False, True
+        if self._is_rewritten(fn) or fn.decorator_list:
             return set(), False, False
         found: set[Target] = set()
         established: set[ast.AST] = set()
@@ -542,6 +694,17 @@ class WorkflowReader:
                 )
                 if h_inc:
                     helper_incomplete = True
+                direct_call = statement.value
+                if isinstance(statement, ast.Expr) and isinstance(direct_call, ast.Await):
+                    direct_call = direct_call.value
+                if (
+                    isinstance(statement, ast.Expr)
+                    and isinstance(direct_call, ast.Call)
+                    and direct_call not in stmt_established
+                    and _method(direct_call) not in _METHODS
+                    and not self._effect_call_is_known(direct_call)
+                ):
+                    h_exits = helper_incomplete = True
                 if h_exits:
                     stmt_exits = True
                     may_exit = True
@@ -586,6 +749,9 @@ class WorkflowReader:
                 ):
                     unestablished = True
                     break
+                if callee is None and self._unresolved_helper(node.func):
+                    unestablished = True
+                    break
         result = (found, not generator and not unestablished and not helper_incomplete, may_exit)
         if depth == 0:
             self.handled[fn] = result
@@ -621,6 +787,11 @@ class WorkflowReader:
                 continue
             callee = self._helper_function(node.func)
             if callee is not None and callee is not owner_fn:
+                if isinstance(callee, ast.AsyncFunctionDef) and not isinstance(
+                    self.parents.get(node), ast.Await
+                ):
+                    helper_incomplete = True
+                    continue
                 if self._is_ancestor(owner_fn, callee):
                     if self._may_exit_function(callee):
                         stmt_exits = True
@@ -635,6 +806,8 @@ class WorkflowReader:
                     if not h_complete:
                         helper_incomplete = True
                 continue
+            if callee is None and self._unresolved_helper(node.func):
+                helper_incomplete = True
             target = self._model_use(node)
             if target is None:
                 continue

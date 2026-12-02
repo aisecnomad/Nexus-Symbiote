@@ -754,3 +754,102 @@ def test_empty_path_read_text_emits_no_spurious_prompt_candidate(tmp_path: Path)
     )
     result = SourceScanner().scan(project)
     assert all(edge.target_ref != "prompt:." for edge in result.workflow_edges)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        'type.__setattr__(ChatOpenAI, "invoke", print)',
+        'type.__setattr__(type(shadow), "invoke", print)',
+        "type(shadow).invoke = print",
+        "shadow.__class__.invoke = print",
+        "kind = shadow.__class__\nkind.invoke = print",
+        'app.nodes["route"].bound = extra',
+        "def patch(cls):\n    cls.invoke = print\npatch(ChatOpenAI)",
+        "def patch(f):\n    f.__code__ = extra.__code__\npatch(f=route)",
+        'def patch(graph):\n    graph.nodes["route"].bound = extra\npatch(app)',
+    ],
+)
+def test_indirect_workflow_mutations_withhold_edges(tmp_path: Path, tail: str) -> None:
+    owned, gaps = _read(tmp_path, _program(tail='app = g.compile(name="wf")\n' + tail + "\n"))
+    assert owned == {"wf": set()}
+    assert any("workflow" in gap for gap in gaps), gaps
+
+
+def test_indirect_tool_rename_withholds_edge(tmp_path: Path) -> None:
+    source = (
+        TOOLS
+        + 'def rename(t):\n    t.name = "other_tool"\nrename(lookup)\n'
+        + HEAD
+        + 'g = StateGraph(dict)\ng.add_node("tools", ToolNode([lookup]))\n'
+        + 'app = g.compile(name="wf")\n'
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": set()}
+    assert "workflow tool registration unresolved" in gaps
+
+
+@pytest.mark.parametrize("name", ["Graph", "StateGraph"])
+def test_unrecognised_sdk_subclass_is_a_gap(tmp_path: Path, name: str) -> None:
+    source = _program(before=f"class {name}(StateGraph):\n    pass\n").replace(
+        "g = StateGraph(dict)", f"g = {name}(dict)"
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {}
+    assert "workflow SDK subclass unresolved" in gaps
+
+
+@pytest.mark.parametrize(
+    "head, body",
+    [
+        ("from elsewhere import check\n", "check(state)\nreturn approved.invoke(state)"),
+        (
+            "def ask(s):\n    return shadow.invoke(s)\ndef ask(s):\n    return approved.invoke(s)\n",
+            "return ask(state)",
+        ),
+        (
+            "class Asker:\n    def ask(self, s):\n        return shadow.invoke(s)\n",
+            "return Asker().ask(state)",
+        ),
+        (
+            "".join(f"def f{i}():\n    f{i + 1}()\n" for i in range(8))
+            + "def f8():\n    raise RuntimeError()\n",
+            "f0()\nreturn approved.invoke(state)",
+        ),
+    ],
+)
+def test_unresolved_helper_path_withholds_edges(tmp_path: Path, head: str, body: str) -> None:
+    owned, gaps = _read(tmp_path, head + _handler(body))
+    assert owned == {"wf": set()}
+    assert "workflow node model use unresolved" in gaps
+
+
+def test_function_locals_and_type_name_introspection_keep_edge(tmp_path: Path) -> None:
+    source = _program(
+        before="def inspect_local(obj):\n    return locals(), obj.__class__.__name__\n"
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
+
+
+@pytest.mark.parametrize("awaited", [False, True])
+def test_async_helper_requires_an_explicit_await(tmp_path: Path, awaited: bool) -> None:
+    await_prefix = "await " if awaited else ""
+    source = _program(
+        before="async def ask(s):\n    return await approved.ainvoke(s)\n",
+        route=f"async def route(state):\n    return {await_prefix}ask(state)\n",
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED if awaited else set()}
+    assert ("workflow node model use unresolved" in gaps) is not awaited
+
+
+def test_recognised_side_effects_keep_the_following_edge(tmp_path: Path) -> None:
+    source = "import logging\nlogger = logging.getLogger(__name__)\n" + _handler(
+        'print("ready")\nlogger.info("ready")\nitems = []\nitems.append(state)\n'
+        "return approved.invoke(state)"
+    )
+    owned, gaps = _read(tmp_path, source)
+    assert owned == {"wf": APPROVED}
+    assert not [gap for gap in gaps if "workflow" in gap]
