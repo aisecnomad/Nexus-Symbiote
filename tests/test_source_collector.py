@@ -6118,6 +6118,7 @@ def test_a_base_subscripted_twice_is_read_through_both_subscripts(tmp_path: Path
         "class Mine(SentenceTransformer):\n    class __init__: ...",
         "class Mine(SentenceTransformer):\n    from mixmod import init as __init__",
         "class Mine(SentenceTransformer):\n    import mixmod as __init__",
+        "class Mine(SentenceTransformer):\n    import __init__.sub",
         "class Mine(SentenceTransformer):\n    from mixmod import __new__",
         "\n".join(
             (
@@ -6148,6 +6149,63 @@ def test_a_class_with_its_own_constructor_is_still_the_loader_for_a_loader_metho
         + "Mine.from_pretrained('org/model', trust_remote_code=True)\n",
     )
     assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_name_imported_by_a_path_too_long_to_follow_is_not_a_class_of_the_file(
+    tmp_path: Path,
+):
+    # The import is a gap of its own; the name it binds is still not the class defined after it.
+    long_path = ".".join(["a"] * 150)
+    result = scan(
+        tmp_path,
+        {
+            "app.py": LOADERS
+            + f"from {long_path} import Mix\n"
+            + "class Mix: ...\nclass Mine(Mix, SentenceTransformer): ...\n"
+            + "Mine('org/model', trust_remote_code=True)\n"
+        },
+    )
+    assert models(result) == {}
+    assert any(CUT in gap for gap in [*result.surfaces_excluded, *result.scan_failures])
+
+
+def test_two_classes_of_one_name_in_different_functions_are_each_read_for_themselves(
+    tmp_path: Path,
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "\n".join(
+            (
+                "def first():",
+                "    class Mine(SentenceTransformer): ...",
+                "    return Mine('org/first', trust_remote_code=True)",
+                "def second():",
+                "    class Mine(SentenceTransformer):",
+                "        def __init__(self, name): ...",
+                "    return Mine('org/second', trust_remote_code=True)",
+                "",
+            )
+        ),
+    )
+    assert found == {"org/first": True}
+    assert gaps == []
+
+
+def test_an_async_loader_method_of_a_class_is_a_method_of_its_own(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "\n".join(
+            (
+                "class Mine(AutoModel):",
+                "    @classmethod",
+                "    async def from_pretrained(cls, name): ...",
+                "Mine.from_pretrained('org/model', trust_remote_code=True)",
+                "",
+            )
+        ),
+    )
+    assert found == {}
     assert gaps == []
 
 

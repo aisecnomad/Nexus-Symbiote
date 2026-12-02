@@ -150,6 +150,8 @@ class Module:
     touched: set[str] = field(default_factory=set)
     spread: set[int] = field(default_factory=set)
     starred: bool = False
+    # Names an import binds by a path too long to follow: not in ``imports``, still not the file's own.
+    unfollowed: set[str] = field(default_factory=set)
     # The calls each name is given to as options, which may change the dict they are given.
     options: dict[str, list[ast.Call]] = field(default_factory=dict)
     # Names the module imports from two places, so which one Python binds last is not known.
@@ -268,10 +270,6 @@ def _loads_weights(origin: str) -> bool:
     _, symbol, _ = _split(origin)
     loads = symbol in WEIGHT_CLASSES or any(_under(origin, root) for root in WEIGHT_ROOTS)
     return loads and "(" not in origin
-
-
-# What binds its own names: a body that is another scope than the class's.
-_SCOPES = (*_FUNCTIONS, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _own(owner: ast.ClassDef) -> Iterator[ast.AST]:
@@ -620,6 +618,7 @@ class PythonReader:
         if len(dotted) > MAX_ORIGIN:
             # Bound to nothing the reader follows, and not left as a name of the file.
             dotted, self._cut = "", True
+            module.unfollowed.add(bound)
         scope = module.scopes.get(alias)
         if scope is not None:
             module.imported[alias] = dotted
@@ -1391,7 +1390,12 @@ class PythonReader:
         """The weights loader a class extends, and whether every class on the way,
         ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, decorator, constructor or
         ``method`` of its own. A class the reader cannot see into may add one: it is not plain."""
-        if not isinstance(node, ast.Name) or node.id in module.imports or module.starred:
+        if (
+            not isinstance(node, ast.Name)
+            or node.id in module.imports
+            or node.id in module.unfollowed
+            or module.starred
+        ):
             # A name the file also imports may be the import when it runs, as a fallback or a
             # branch for type checking makes it, and a star import may bind any name.
             return None, False

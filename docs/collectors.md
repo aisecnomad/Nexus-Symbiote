@@ -153,7 +153,10 @@ file (not a name the file also imports, and not in a file with a star import), a
 `object` or one of `typing`, `typing_extensions` or `abc`; one that does, or has a base the reader
 cannot see into (another module's class, a name the file also imports, a call's result, a starred
 base), is not read as the loader, nor is an alias of a project class, a class of another module or one
-made with `type()`. Without it, the model collector reads a `./` or `../` path, a
+made with `type()`. A construction that code outside the class statement changes, an
+assignment to `M.__init__` or `setattr(M, ...)` after it, an `__init_subclass__` or
+`__set_name__` hook or a write through `locals()`, is not seen: the class is still read as
+the loader, and issue #496 tracks it. Without it, the model collector reads a `./` or `../` path, a
 weight file and a weight loader's directory of recorded weights.
 
 What the reader knows is there and cannot read is a coverage gap:
