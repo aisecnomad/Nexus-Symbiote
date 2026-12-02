@@ -794,7 +794,7 @@ def test_indirect_workflow_mutations_withhold_edges(tmp_path: Path, tail: str) -
         "Kind = ChatOpenAI; patch(Kind)",
         "def replace(self): self.invoke = print\nalias = replace; alias(ChatOpenAI)",
         "class Mutator:\n    @staticmethod\n    def replace(self): self.invoke = print\n"
-        "Mutator.replace(ChatOpenAI)",
+        + "Mutator.replace(ChatOpenAI)",
         "def packed(items): items[0].invoke = print\npacked([ChatOpenAI])",
         "def identity(value): return value\npatch(identity(ChatOpenAI))",
         "def drop(value): del value.invoke\nalias = drop; alias(ChatOpenAI)",
