@@ -6444,10 +6444,8 @@ def test_a_class_bound_twice_is_not_read_in_a_file_that_may_change_a_class(
     assert gaps == [given("app.py", _ends_at(program))]
 
 
-@pytest.mark.parametrize(("hops", "read"), [(1, True), (3, True), (4, False), (7, False)])
-def test_an_alias_is_read_as_the_class_up_to_the_depth_a_class_is(
-    tmp_path: Path, hops: int, read: bool
-):
+@pytest.mark.parametrize("hops", [1, 3, 4, 7])
+def test_simple_aliases_preserve_the_loader_across_inheritance_depth(tmp_path: Path, hops: int):
     aliases = "".join(f"M{n} = {'Mine' if n == 1 else f'M{n - 1}'}\n" for n in range(1, hops + 1))
     program = (
         "class Mine(SentenceTransformer): ...\n"
@@ -6455,8 +6453,8 @@ def test_an_alias_is_read_as_the_class_up_to_the_depth_a_class_is(
         + f"M{hops}('org/model', trust_remote_code=True)\n"
     )
     found, gaps = _loader_scan_all(tmp_path, program)
-    assert found == ({"org/model": True} if read else {})
-    assert len(gaps) == int(read) and all(THROUGH in gap for gap in gaps)
+    assert found == {"org/model": True}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
 
 
 def test_a_class_bound_over_and_over_and_called_over_and_over_ends_in_a_gap_of_the_file(
@@ -6875,6 +6873,81 @@ def test_a_name_that_is_not_the_class_of_a_class_method_is_not_read_as_the_class
     found, gaps = _loader_scan_all(tmp_path, program)
     assert found == {}
     assert gaps == []
+
+
+@pytest.mark.parametrize(
+    ("binding", "body"),
+    [
+        ("classmethod", "return cls('org/model', trust_remote_code=True)"),
+        ("classmethod", "return (lambda: cls('org/model', trust_remote_code=True))()"),
+        (
+            "alias",
+            "def make(): return cls('org/model', trust_remote_code=True)\n        return make()",
+        ),
+    ],
+)
+def test_a_bound_class_receiver_keeps_its_identity_across_annotations_and_closures(
+    tmp_path: Path, binding: str, body: str
+):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        f"alias = classmethod\nclass Model(SentenceTransformer):\n    @{binding}\n"
+        f"    def make(cls: type):\n        {body}\n",
+    )
+    assert found == {"org/model": True}
+    assert len(gaps) == 1 and THROUGH in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "class Model(SentenceTransformer):\n    @wrap\n    @classmethod\n"
+        + "    def make(cls: type): return cls('org/model')\n",
+        "class Model(SentenceTransformer):\n    @classmethod\n"
+        + "    def make(cls: type): return cls('org/model')\nModel.__init__ = build\n",
+        "class Other(SentenceTransformer): ...\nclass Helper(SentenceTransformer):\n"
+        + "    @staticmethod\n    def run(instance): super(Other, instance).__init__('org/model')\n",
+        "MODEL = 'org/model'\nclass Model(SentenceTransformer):\n"
+        + "    def __init__(self, n): ...\nModel(MODEL)\n",
+    ],
+)
+def test_a_loader_with_an_unread_implementation_has_no_model_record(tmp_path: Path, program: str):
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {}
+    assert any(GIVEN in gap for gap in gaps)
+
+
+@pytest.mark.parametrize(
+    ("argument", "expect_gap"),
+    [("**options", True), ("**{}", False), ("**{'batch_size': 8}", False)],
+)
+def test_an_overridden_loader_reports_an_opaque_keyword_pack(
+    tmp_path: Path, argument: str, expect_gap: bool
+):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        "class Model(AutoModel):\n    @classmethod\n"
+        "    def from_pretrained(cls, **opts): ...\n"
+        f"options = read_options()\nModel.from_pretrained({argument})\n",
+    )
+    assert found == {}
+    assert bool(gaps) is expect_gap
+    assert all(UNREAD in gap for gap in gaps)
+
+
+def test_a_nested_parameter_shadows_the_bound_class_receiver(tmp_path: Path):
+    found, gaps = _loader_scan_all(
+        tmp_path,
+        "class Model(SentenceTransformer):\n    @classmethod\n"
+        "    def make(cls: type): return (lambda cls: cls('label'))(str)\n",
+    )
+    assert found == {} and gaps == []
+
+
+def test_many_calls_of_a_name_bound_to_ordinary_factory_results_stay_within_budget(tmp_path: Path):
+    program = "fn = make()\n" * 800 + "fn()\n" * 800
+    found, gaps = _loader_scan_all(tmp_path, program)
+    assert found == {} and gaps == []
 
 
 def test_a_class_method_of_a_class_that_changes_how_its_loader_is_built_is_a_gap(tmp_path: Path):
@@ -8488,3 +8561,40 @@ def test_an_alias_of_a_class_that_overrides_from_pretrained_gaps_whatever_its_na
     result = scan(tmp_path, {"app.py": app})
     assert models(result) == {}
     assert list(result.surfaces_excluded) == [given("app.py", 6)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "bases = (SentenceTransformer,)\nM = type('M', bases, {})\nM('org/model')",
+        "bases = (SentenceTransformer,)\nM = type('M', (*bases,), {})\nM('org/model')",
+        "class Outer:\n    class Mine(SentenceTransformer): pass\nOuter.Mine('org/model')",
+        "class Outer:\n    class Mine(AutoModel): pass\nOuter.Mine.from_pretrained('org/model')",
+        "class Mine(SentenceTransformer): pass\nreg = [Mine]\nreg[0]('org/model')",
+        "class Mine(AutoModel): pass\nreg = {'m': Mine}\nreg['m'].from_pretrained('org/model')",
+        "class Mine(SentenceTransformer):\n    @classmethod\n    def run(cls): return list(map(cls, ['org/model']))",
+        "from threading import Thread\nclass Mine(SentenceTransformer):\n    @classmethod\n    def run(cls): return Thread(target=cls, args=('org/model',))",
+        "class Mine(SentenceTransformer):\n    @classmethod\n    def run(cls): return [cls][0]('org/model')",
+    ],
+)
+def test_indirect_local_loader_forms_report_a_gap(tmp_path: Path, body: str):
+    found, gaps = _loader_scan_all(tmp_path, body + "\n")
+    assert not found
+    assert len(gaps) == 1
+    assert "not inventoried" in gaps[0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Outer:\n    class Plain: pass\nOuter.Plain('org/model')",
+        "class Plain: pass\nreg = [Plain]\nreg[0]('org/model')",
+        "class Mine(SentenceTransformer): pass\nreg = (Mine, str)\nreg[1]('org/model')",
+        "class Mine(SentenceTransformer): pass\nreg = {'m': Mine, 'other': str}\nreg['other']('org/model')",
+        "class Plain:\n    @classmethod\n    def run(cls): return list(map(cls, ['org/model']))",
+        "B = (object,)\nM = type('M', B, {})\nM('org/model')",
+    ],
+)
+def test_unrelated_local_selections_remain_complete(tmp_path: Path, body: str):
+    found, gaps = _loader_scan_all(tmp_path, body + "\n")
+    assert not found and not gaps

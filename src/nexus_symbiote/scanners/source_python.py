@@ -213,6 +213,12 @@ class Module:
     # and the scope around each comprehension that is none, once worked out.
     classy: set[str] = field(default_factory=set)
     around: dict[ast.AST, ast.AST | None] = field(default_factory=dict)
+    class_bindings: dict[_Scoped, bool] = field(default_factory=dict)
+    super_bases: dict[tuple[ast.ClassDef, str | None], tuple[str | None, bool]] = field(
+        default_factory=dict
+    )
+    receiver_names: set[str] = field(default_factory=set)
+    receivers: dict[ast.arg, tuple[ast.ClassDef, bool] | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, eq=False)
@@ -920,6 +926,13 @@ class PythonReader:
         if isinstance(node, _FUNCTIONS):
             arguments = node.args
             positional = [*arguments.posonlyargs, *arguments.args]
+            if (
+                positional
+                and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.decorator_list
+                and isinstance(module.scopes.get(node), ast.ClassDef)
+            ):
+                module.receiver_names.add(positional[0].arg)
             named = module.parameters.setdefault(node, {})
             starred = filter(None, (arguments.vararg, arguments.kwarg))
             for argument in (*positional, *arguments.kwonlyargs, *starred):
@@ -1643,8 +1656,10 @@ class PythonReader:
                 self._reflected(module, node)
                 self._passed(module, node)
                 self._models(module, node)
-            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            elif isinstance(node, ast.Subscript):
                 self._dictionary_lookup(module, node.value, node.slice, node.lineno)
+                if isinstance(node.ctx, (ast.Store, ast.Del)):
+                    self._changed_defaults(module, node.value, node.lineno)
             elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 self._replaced(module, node)
         self._summarise(module, self._unread, _UNREAD)
@@ -1681,19 +1696,70 @@ class PythonReader:
         return target
 
     @staticmethod
-    def _loader_member(target: str, name: ast.expr | None) -> bool:
+    def _loader_member(target: str, name: ast.expr | None, *, path: bool = False) -> bool:
         if not isinstance(name, ast.Constant):
             return True
         value = name.value
+        if path and isinstance(value, str):
+            value = value.partition(".")[0]
         return isinstance(value, str) and (
             value in _LOADING
+            or target == "transformers"
+            and value == "pipelines"
             or value[:1].isupper()
             or _row(f"{target}.{value}", POSITIONAL_MODELS) is not None
         )
 
+    def _single_binding(self, module: Module, value: ast.expr) -> ast.expr:
+        """Follow a stable local alias to the expression that supplied its value."""
+        seen: set[ast.Name] = set()
+        while isinstance(value, ast.Name) and value not in seen and self._steps > 0:
+            seen.add(value)
+            self._steps -= 1
+            binding = self._resolve(module, value.id, value)
+            if (
+                binding is None
+                or len(binding[1]) != 1
+                or not isinstance(binding[1][0].node, ast.expr)
+            ):
+                break
+            value = binding[1][0].node
+        return value
+
+    @staticmethod
+    def _loader_function(origin: str) -> bool:
+        entry = origin.removesuffix(".__func__").removesuffix(".__init__")
+        return _loads_weights(entry) and (
+            _row(entry, POSITIONAL_MODELS) is not None or entry.rsplit(".", 1)[-1] in CLASS_METHODS
+        )
+
+    def _changed_defaults(self, module: Module, value: ast.expr, line: int) -> None:
+        """A write to a known loader function's defaults or closure changes future calls."""
+        while isinstance(value, (ast.Attribute, ast.Subscript, ast.Name)) and self._steps > 0:
+            self._steps -= 1
+            if isinstance(value, ast.Name):
+                bound = self._single_binding(module, value)
+                if bound is value:
+                    break
+                value = bound
+                continue
+            if isinstance(value, ast.Attribute) and value.attr in {
+                "__defaults__",
+                "__kwdefaults__",
+                "__closure__",
+            }:
+                origin = self._sdk_origin(module, value.value)
+                if origin and self._loader_function(origin):
+                    self._found.gap(module.path, line, _REPLACED)
+                    return
+            value = value.value
+
     def _dictionary_lookup(
         self, module: Module, table: ast.expr, name: ast.expr | None, line: int
     ) -> None:
+        if not module.imports_weights and isinstance(table, ast.Name):
+            return
+        table = self._single_binding(module, table)
         if isinstance(table, ast.Attribute) and table.attr == "__dict__":
             owner = table.value
         elif (
@@ -1705,19 +1771,51 @@ class PythonReader:
         else:
             return
         target = self._sdk_origin(module, owner)
+        if target is None and isinstance(owner, ast.Name) and self._names_a_class(module, owner):
+            target = self._lineage(module, owner, None, 0)[0]
         if target is not None and self._loader_member(target, name):
             self._found.gap(module.path, line, _REFLECTED)
+
+    def _plain_reflection_class(self, module: Module, receiver: ast.expr) -> bool:
+        if not isinstance(receiver, ast.Name):
+            return False
+        resolved = self._resolve(module, receiver.id, receiver)
+        if resolved is None or not self._readable(module, receiver.id):
+            return False
+        self._steps -= len(resolved[1])
+        if all(
+            isinstance(v.node, ast.ClassDef)
+            and not (v.node.bases or v.node.keywords or v.node.decorator_list)
+            for v in resolved[1]
+        ):
+            return True
+        loader, plain = self._lineage(module, receiver, None, 0)
+        return loader is None and plain
 
     def _reflected(self, module: Module, call: ast.Call) -> None:
         """A gap where an SDK class or module is reached by name, or changed, as ``getattr``,
         ``setattr``, ``type.__setattr__``, ``operator.attrgetter`` and ``vars(Class)[name]`` do:
         the call that follows is not one the reader sees."""
-        if isinstance(call.func, ast.Attribute) and call.func.attr == "get" and call.args:
-            self._dictionary_lookup(module, call.func.value, call.args[0], call.lineno)
+        if isinstance(call.func, ast.Attribute):
+            if call.func.attr in {"get", "__getitem__"} and call.args:
+                self._dictionary_lookup(module, call.func.value, call.args[0], call.lineno)
+            if module.imports_weights and call.func.attr in {
+                "clear",
+                "pop",
+                "popitem",
+                "setdefault",
+                "update",
+                "__setitem__",
+                "__delitem__",
+            }:
+                self._changed_defaults(module, call.func.value, call.lineno)
         callee = self.origin(module, call.func)
-        if not call.args or (callee not in _REFLECTORS and callee not in _GETTERS):
-            return
         args = call.args
+        if callee == "functools.partial" and args:
+            callee = self.origin(module, args[0])
+            args = args[1:]
+        if not args or (callee not in _REFLECTORS and callee not in _GETTERS):
+            return
         if isinstance(args[0], ast.Starred):
             pack = args[0].value
             # A literal positional pack names the same receiver and attribute as a direct
@@ -1730,20 +1828,62 @@ class PythonReader:
                 self._found.gap(module.path, call.lineno, _REFLECTED)
                 return
             args = [*pack.elts, *args[1:]]
-        target = self._sdk_origin(module, args[0])
+        receiver = args[0]
+        target = self._sdk_origin(module, receiver)
         if target is None:
-            if isinstance(call.args[0], ast.Starred):
-                # An imported alias, an unknown receiver or a project subclass may still
-                # be a weights loader. Only a proven plain class can clear this gap.
-                loader, plain = self._lineage(module, args[0], None, 0)
-                if loader is not None or not plain:
-                    self._found.gap(module.path, call.lineno, _REFLECTED)
-            return
-        # What is stored on a loader's own method, as its ``__defaults__``, changes the loader.
-        member = callee != "builtins.getattr" and _class_member(target) and _loads_weights(target)
+            if isinstance(receiver, ast.Name) and self._names_a_class(module, receiver):
+                target = self._lineage(module, receiver, None, 0)[0]
+            if target is None:
+                if isinstance(call.args[0], ast.Starred):
+                    # A project import or a factory can supply a loader. Clear the
+                    # exclusion only for a literal, a known builtin value or a class
+                    # whose bindings prove it has no loader or dynamic base.
+                    known_value = isinstance(receiver, ast.Constant) or self.origin(
+                        module, receiver
+                    ) in {
+                        "builtins.object()",
+                        "builtins.str()",
+                        "builtins.bytes()",
+                        "builtins.int()",
+                        "builtins.float()",
+                        "builtins.bool()",
+                        "builtins.list()",
+                        "builtins.tuple()",
+                        "builtins.dict()",
+                        "builtins.set()",
+                    }
+                    if not known_value and not self._plain_reflection_class(module, receiver):
+                        self._found.gap(module.path, call.lineno, _REFLECTED)
+                return
         named = args[1] if len(args) > 1 else None
-        if callee not in _GETTERS and not member and not self._loader_member(target, named):
-            return
+        if callee in _GETTERS:
+            factory = self._single_binding(module, call.func)
+            if isinstance(factory, ast.Call) and factory.args:
+                if callee == "operator.methodcaller()":
+                    method_field: ast.expr | None = factory.args[0]
+                    if isinstance(method_field, ast.Constant) and method_field.value in {
+                        "__getattribute__",
+                        "__getattr__",
+                    }:
+                        method_field = factory.args[1] if len(factory.args) > 1 else None
+                    if not self._loader_member(target, method_field):
+                        return
+                elif not any(
+                    self._loader_member(target, field, path=True) for field in factory.args
+                ):
+                    return
+        elif not self._loader_member(target, named):
+            metadata = isinstance(named, ast.Constant) and named.value in {
+                "__defaults__",
+                "__kwdefaults__",
+                "__closure__",
+            }
+            if not (
+                callee != "builtins.getattr"
+                and _loads_weights(target)
+                and (_class_member(target) or metadata and self._loader_function(target))
+            ):
+                return
         self._found.gap(module.path, call.lineno, _REFLECTED)
 
     def _passed(self, module: Module, call: ast.Call) -> None:
@@ -1751,13 +1891,47 @@ class PythonReader:
         ``Thread(target=AutoModel.from_pretrained, args=...)`` and ``pool.map`` do: the call
         of it is not one the reader sees. ``functools.partial`` is read as a call."""
         callee = self.origin(module, call.func)
-        if callee in FORWARDERS or callee in _INSPECTORS:
+        if callee in _INSPECTORS:
             return
-        running = callee in _RUNNERS or (
-            isinstance(call.func, ast.Attribute) and call.func.attr in _RUNNING
+        running = (
+            callee in _RUNNERS
+            or (callee in FORWARDERS and bool(call.args) and isinstance(call.args[0], ast.Starred))
+            or (
+                callee not in FORWARDERS
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr in _RUNNING
+            )
         )
-        for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
+        # The first explicit argument of a forwarder is already read by _models.
+        args = (
+            call.args[1:]
+            if callee in FORWARDERS and call.args and not isinstance(call.args[0], ast.Starred)
+            else call.args
+        )
+        forwarded: list[ast.expr] = []
+        for arg in args:
+            if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.List, ast.Tuple)):
+                forwarded.extend(arg.value.elts)
+            else:
+                forwarded.append(arg)
+        for kw in call.keywords:
+            if kw.arg is None and isinstance(kw.value, ast.Dict):
+                forwarded.extend(kw.value.values)
+            else:
+                forwarded.append(kw.value)
+        self._steps -= len(forwarded)
+        for argument in forwarded:
             origin = self.origin(module, argument)
+            receiver = (
+                argument.value
+                if isinstance(argument, ast.Attribute) and argument.attr in CLASS_METHODS
+                else argument
+            )
+            if isinstance(receiver, ast.Name) and (running or receiver is not argument):
+                parameter = self._class_parameter(module, receiver)
+                if parameter is not None and self._receiver_lineage(module, parameter, None)[0]:
+                    self._found.gap(module.path, call.lineno, _PASSED)
+                    return
             if origin is None:
                 continue
             if origin.startswith(LOCAL) or origin.startswith(_TYPED):
@@ -1789,7 +1963,13 @@ class PythonReader:
         (``loaders["m"]("org/model", trust_remote_code=True)``): it loads a model whatever class
         the container holds."""
         function = call.func
-        flag = _keywords(call).get("trust_remote_code")
+        keywords = _keywords(call)
+        for kw in call.keywords:
+            if kw.arg is None:
+                spread = self._spread(module, kw.value)
+                if spread is not None:
+                    keywords.update(spread)
+        flag = keywords.get("trust_remote_code")
         # A flag written as ``True`` or a model written out; a flag a variable holds, or a model
         # a name holds, is a pass-through of what the caller gave, which no reading could know.
         wanted = isinstance(flag, ast.Constant) and bool(flag.value)
@@ -1797,7 +1977,18 @@ class PythonReader:
             receiver = self.origin(module, function.value)
             if receiver is not None and "(" not in receiver:
                 return
-            text = call.args[:1] + [k.value for k in call.keywords if k.arg in MODEL_KEYWORDS]
+            slots = (
+                2
+                if function.attr == "from_pretrained"
+                and (
+                    "peft" in module.modules
+                    or any(name.startswith("peft.") for name in module.members)
+                )
+                else 1
+            )
+            text = call.args[:slots] + [
+                value for name, value in keywords.items() if name in MODEL_KEYWORDS
+            ]
             wanted = wanted or any(
                 isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value
                 for value in text
@@ -1819,6 +2010,8 @@ class PythonReader:
         deleted, as ``AutoModel.from_pretrained = partial(...)``, ``for AutoModel.from_pretrained
         in ...`` and ``SentenceTransformer.__init__.__defaults__ = ...`` do: its later calls take
         what was given."""
+        if module.imports_weights:
+            self._changed_defaults(module, node, node.lineno)
         target: ast.expr = node
         while isinstance(target, ast.Attribute):
             if target.attr in _LOADING:
@@ -1885,7 +2078,25 @@ class PythonReader:
             if isinstance(bound, ast.ClassDef):
                 result = self._extends(module, bound, method, depth)
             elif isinstance(bound, ast.Name):
-                result = self._lineage(module, bound, method, depth + 1)
+                # A simple alias does not add a class to the inheritance hierarchy.
+                target: ast.AST = bound
+                seen: set[ast.AST] = set()
+                readable = True
+                while isinstance(target, ast.Name) and self._steps > 0:
+                    if target in seen:
+                        break
+                    seen.add(target)
+                    self._steps -= 1
+                    readable &= self._readable(module, target.id)
+                    resolved = self._resolve(module, target.id, target)
+                    if resolved is None or len(resolved[1]) != 1:
+                        break
+                    target = resolved[1][0].node
+                if isinstance(target, ast.Name):
+                    result = self._lineage(module, target, method, depth + 1)
+                else:
+                    loader, plain = self._made(module, target, method, depth)
+                    result = loader, plain and readable
             elif (
                 isinstance(bound, ast.Call)
                 and self.origin(module, bound.func) == "builtins.type"
@@ -1904,9 +2115,31 @@ class PythonReader:
         the namespace is a dict of text keys that name no constructor, method or hook, and it is
         given no keyword, which reaches the ``__init_subclass__`` of a base."""
         _, bases, namespace = call.args
-        if not isinstance(bases, (ast.Tuple, ast.List)):
-            return None, False
-        found, plain = self._bases(module, bases.elts, method, depth)
+        entries: list[ast.expr] = []
+        pending = [bases]
+        seen: set[ast.AST] = set()
+        direct = isinstance(bases, (ast.Tuple, ast.List))
+        while pending and self._steps > 0:
+            pack = pending.pop()
+            self._steps -= 1
+            if pack in seen:
+                continue
+            seen.add(pack)
+            if isinstance(pack, (ast.Tuple, ast.List)):
+                for entry in pack.elts:
+                    self._steps -= 1
+                    if isinstance(entry, ast.Starred):
+                        direct = False
+                        pending.append(entry.value)
+                    else:
+                        entries.append(entry)
+            elif isinstance(pack, ast.Name):
+                binding = self._resolve(module, pack.id, pack)
+                if binding is not None:
+                    self._steps -= len(binding[1])
+                    pending.extend(v.node for v in binding[1] if isinstance(v.node, ast.expr))
+        found, plain = self._bases(module, entries, method, depth)
+        plain = plain and direct
         if (
             call.keywords
             or not isinstance(namespace, ast.Dict)
@@ -1982,6 +2215,67 @@ class PythonReader:
             plain = plain and inherited_plain
         return found, plain
 
+    def _selected_loader(self, module: Module, node: ast.expr, method: str | None) -> bool:
+        """A call selected from a local class namespace or a container can run a loader.
+        Such a selection may be overwritten; report a gap without trusting its arguments."""
+        if not isinstance(node, (ast.Attribute, ast.Subscript)) or not module.imports_weights:
+            return False
+        if isinstance(node, ast.Attribute) and node.attr not in module.classy:
+            return False
+        values: list[ast.AST] = [node.value]
+        seen: set[ast.AST] = set()
+        while values and self._steps > 0:
+            value = values.pop()
+            self._steps -= 1
+            if value in seen:
+                continue
+            seen.add(value)
+            if isinstance(value, ast.Name):
+                binding = self._resolve(module, value.id, value)
+                if binding is not None:
+                    self._steps -= len(binding[1])
+                    values.extend(v.node for v in binding[1])
+            elif isinstance(node, ast.Attribute) and isinstance(value, ast.ClassDef):
+                nested = module.bindings.get(value, {}).get(node.attr, ())
+                for member in nested:
+                    self._steps -= 1
+                    if (
+                        isinstance(member, ast.ClassDef)
+                        and self._made(module, member, method, 0)[0]
+                    ):
+                        return True
+            elif isinstance(node, ast.Subscript) and isinstance(
+                value, (ast.Tuple, ast.List, ast.Dict)
+            ):
+                items = value.values if isinstance(value, ast.Dict) else value.elts
+                if isinstance(node.slice, ast.Constant):
+                    key = node.slice.value
+                    self._steps -= len(items)
+                    if self._steps <= 0:
+                        return False
+                    if isinstance(value, ast.Dict):
+                        items = [
+                            item
+                            for k, item in zip(value.keys, items, strict=True)
+                            if not isinstance(k, ast.Constant) or k.value == key
+                        ]
+                    elif type(key) is int:
+                        if not any(isinstance(item, ast.Starred) for item in items):
+                            items = [items[key]] if -len(items) <= key < len(items) else []
+                for item in items:
+                    self._steps -= 1
+                    if not isinstance(item, ast.Name):
+                        continue
+                    receiver = self._class_parameter(module, item)
+                    if receiver is not None and self._receiver_lineage(module, receiver, method)[0]:
+                        return True
+                    if (
+                        self._names_a_class(module, item)
+                        and self._lineage(module, item, method, 0)[0]
+                    ):
+                        return True
+        return False
+
     def _loader_of(
         self,
         module: Module,
@@ -2002,6 +2296,12 @@ class PythonReader:
                 return entry, arguments, True, False
             # The defining file establishes a project class even if its alias is lowercase.
             return f"{LOCAL}.Class", arguments, False, True
+        selection = function
+        selected_method = None
+        if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
+            selection, selected_method = function.value, function.attr
+        if self._selected_loader(module, selection, selected_method):
+            return f"{LOCAL}.SelectedClass", arguments, False, True
         method: str | None = None
         project = origin is not None and origin.startswith(LOCAL) and "(" not in origin
         if isinstance(function, ast.Attribute) and function.attr in CLASS_METHODS:
@@ -2016,28 +2316,28 @@ class PythonReader:
             else:
                 if not isinstance(name, ast.Name):
                     return self._super_of(module, call, function, origin, arguments)
-                owner = self._class_parameter(module, name) if origin is None else None
-                if not (project or made or owner is not None):
+                receiver_class = self._class_parameter(module, name)
+                if not (project or made or receiver_class is not None):
                     return self._super_of(module, call, function, origin, arguments)
                 method = function.attr
                 found, plain = (
                     self._lineage(module, name, method, 0)
-                    if owner is None
-                    else self._made(module, owner, method, 0)
+                    if receiver_class is None
+                    else self._receiver_lineage(module, receiver_class, method)
                 )
-                label = f"{LOCAL}.{name.id if owner is None else owner.name}.{function.attr}"
+                label = f"{LOCAL}.{name.id if receiver_class is None else receiver_class[0].name}.{function.attr}"
         elif isinstance(function, ast.Name):
             # A class of the file, an alias of one, a class made by ``type()``, ``cls``, or a name
             # the file also imports or binds anew, which may be the class it defines when it runs.
-            owner = self._class_parameter(module, function) if origin is None else None
-            if owner is None and not self._names_a_class(module, function):
+            receiver_class = self._class_parameter(module, function)
+            if receiver_class is None and not self._names_a_class(module, function):
                 return origin, arguments, False, False
             found, plain = (
                 self._lineage(module, function, None, 0)
-                if owner is None
-                else self._made(module, owner, None, 0)
+                if receiver_class is None
+                else self._receiver_lineage(module, receiver_class, None)
             )
-            label = f"{LOCAL}.{function.id if owner is None else owner.name}"
+            label = f"{LOCAL}.{function.id if receiver_class is None else receiver_class[0].name}"
         elif self._typed(function, module):
             # ``type("M", (SentenceTransformer,), {})("org/model", ...)``.
             found, plain = self._type_made(module, function, None, 0)
@@ -2066,14 +2366,20 @@ class PythonReader:
         if name.id not in module.classy or self._steps <= 0:
             return False
         resolved = self._resolve(module, name.id, name)
-        return resolved is not None and any(
-            isinstance(value.node, (ast.ClassDef, ast.Name))
-            or (
-                isinstance(value.node, ast.Call)
-                and self.origin(module, value.node.func) == "builtins.type"
+        if resolved is None:
+            return False
+        key, bindings = resolved
+        if key not in module.class_bindings:
+            self._steps -= len(bindings)
+            module.class_bindings[key] = any(
+                isinstance(value.node, (ast.ClassDef, ast.Name))
+                or (
+                    isinstance(value.node, ast.Call)
+                    and self.origin(module, value.node.func) == "builtins.type"
+                )
+                for value in bindings
             )
-            for value in resolved[1]
-        )
+        return module.class_bindings[key]
 
     def _super_of(
         self,
@@ -2092,7 +2398,21 @@ class PythonReader:
             and (owner := self._enclosing_class(module, call, not target.args)) is not None
         ):
             method = None if function.attr == "__init__" else function.attr
-            found, plain = self._bases(module, owner.bases, method, 0)
+            key = (owner, method)
+            if key not in module.super_bases:
+                module.super_bases[key] = self._bases(module, owner.bases, method, 0)
+            found, plain = module.super_bases[key]
+            if target.args or target.keywords:
+                first = target.args[0] if len(target.args) == 2 and not target.keywords else None
+                defined = (
+                    self._resolve(module, first.id, first) if isinstance(first, ast.Name) else None
+                )
+                plain = (
+                    plain
+                    and defined is not None
+                    and len(defined[1]) == 1
+                    and defined[1][0].node is owner
+                )
             if found is None:
                 return origin, arguments, False, False
             if not (plain and self._readable(module, owner.name)):
@@ -2120,14 +2440,14 @@ class PythonReader:
                 found, plain = self._type_made(module, receiver, None, 0)
                 label = f"{LOCAL}.Type"
             elif isinstance(receiver, ast.Name):
-                owner = self._class_parameter(module, receiver) if origin is None else None
-                if owner is None and not self._names_a_class(module, receiver):
+                receiver_class = self._class_parameter(module, receiver)
+                if receiver_class is None and not self._names_a_class(module, receiver):
                     found, plain, label = None, False, ""
                 else:
                     found, plain = (
                         self._lineage(module, receiver, None, 0)
-                        if owner is None
-                        else self._made(module, owner, None, 0)
+                        if receiver_class is None
+                        else self._receiver_lineage(module, receiver_class, None)
                     )
                     label = f"{LOCAL}.Class"
             else:
@@ -2177,24 +2497,44 @@ class PythonReader:
             module.around[each] = scope
         return scope
 
-    def _class_parameter(self, module: Module, name: ast.Name) -> ast.ClassDef | None:
-        """The class of a method, when ``name`` is the first parameter of one of its class methods,
-        which a call of the class or of a subclass binds to the class."""
-        scope = self._outside(module, module.scopes.get(name))
-        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    def _class_parameter(self, module: Module, name: ast.Name) -> tuple[ast.ClassDef, bool] | None:
+        """The class bound to a classmethod's first parameter, including in its closures."""
+        if name.id not in module.receiver_names:
             return None
-        parameters = [*scope.args.posonlyargs, *scope.args.args]
-        if (
-            not parameters
-            or parameters[0].arg != name.id
-            or not any(
-                isinstance(d, ast.Name) and d.id == "classmethod" for d in scope.decorator_list
-            )
-            or module.bindings.get(scope, {}).get(name.id)
-        ):
+        resolved = self._resolve(module, name.id, name)
+        if resolved is None or len(resolved[1]) != 1:
             return None
-        owner = module.scopes.get(scope)
-        return owner if isinstance(owner, ast.ClassDef) else None
+        parameter = resolved[1][0].node
+        if not isinstance(parameter, ast.arg):
+            return None
+        if parameter not in module.receivers:
+            receiver = None
+            scope = module.scopes.get(parameter)
+            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owner = module.scopes.get(scope)
+                positional = scope.args.posonlyargs or scope.args.args
+                if (
+                    isinstance(owner, ast.ClassDef)
+                    and positional
+                    and positional[0] is parameter
+                    and any(
+                        self.origin(module, d) == "builtins.classmethod"
+                        for d in scope.decorator_list
+                    )
+                ):
+                    receiver = (
+                        owner,
+                        len(scope.decorator_list) == 1 and self._readable(module, owner.name),
+                    )
+            module.receivers[parameter] = receiver
+        return module.receivers[parameter]
+
+    def _receiver_lineage(
+        self, module: Module, receiver: tuple[ast.ClassDef, bool], method: str | None
+    ) -> tuple[str | None, bool]:
+        owner, readable = receiver
+        found, plain = self._made(module, owner, method, 0)
+        return found, plain and readable
 
     def _models(self, module: Module, call: ast.Call) -> None:
         """Record the literal model identifiers a call into an SDK, or an unknown callee, gives."""
@@ -2210,6 +2550,15 @@ class PythonReader:
             module, call, function, origin, arguments
         )
         local = unfollowed or self._project_callee(module, function, origin)
+        if (
+            local
+            and not unfollowed
+            and not through
+            and isinstance(function, ast.Attribute)
+            and function.attr in CLASS_METHODS
+            and isinstance(function.value, ast.Call)
+        ):
+            self._unresolved(module, call)
         if (_library(origin) or _python(origin)) and (
             _hops(function) <= 1 or _class_member((origin or "").split("()", 1)[0])
         ):
@@ -2281,8 +2630,22 @@ class PythonReader:
             # so may a dict a name holds, which code the reader does not see may add it to.
             unread.extend([*spread, *held])
         if local:
+            if unfollowed and not (
+                isinstance(function, ast.Attribute) and function.attr == "__init__"
+            ):
+                # An overridden loader may receive its model in opaque keyword options.
+                self._unread.update((v.lineno, v.col_offset) for v in unread)
             self._given.update((value.lineno, value.col_offset) for value, _ in found)
-            if unfollowed and not found and arguments and _written(arguments[0]):
+            if (
+                unfollowed
+                and not found
+                and arguments
+                and (
+                    _written(arguments[0])
+                    or isinstance(arguments[0], ast.Name)
+                    and any(text for text, _ in self._strings(module, arguments[0], 0)[0])
+                )
+            ):
                 # A model written out, given by position to a class that extends a loader and
                 # changes how it is made: what the class passes on is not read.
                 self._given.add((arguments[0].lineno, arguments[0].col_offset))

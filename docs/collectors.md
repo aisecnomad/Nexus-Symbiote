@@ -189,6 +189,16 @@ position; a class that extends no loader is no call of one. Without it,
 the model collector reads a `./` or `../` path, a weight file and a weight loader's directory of
 recorded weights.
 
+A chain of simple assignments preserves a loader class's identity. A call through a nested
+project class, a loader selected from a local container, or a class built with indirect
+`type()` bases produces a coverage gap when the source identifies a possible loader.
+Passing the class method's receiver to a runner such as `map` also produces a gap.
+
+A class method's first parameter retains its class when annotated or referenced from a closure.
+Another decorator or a mutation in the defining file makes the call uncertain. An explicit
+`super` call naming a different class also leaves the target uncertain. A model name held in a
+local constant, or an opaque keyword pack given to an overridden loader, produces a coverage gap.
+
 What the reader knows is there and cannot read is a coverage gap:
 
 - a file it cannot open, read or decode, one larger than `file-bytes`, and a link to a
@@ -198,12 +208,12 @@ What the reader knows is there and cannot read is a coverage gap:
 - a file that imports an SDK by a name a module of the project also has;
 - a model argument bound in another module of the project;
 - a reflective read or change to an SDK class or module using `getattr`, `setattr`, `delattr`,
-  `type.__setattr__`, `object.__setattr__`, `operator.attrgetter` or `operator.methodcaller`.
+  `type.__setattr__`, `object.__setattr__`, their `__delattr__` counterparts, `operator.attrgetter` or `operator.methodcaller`.
   The reader reports access to a loader, a model call, a class, or an attribute with a dynamic
   name. It also checks lookups through `vars(Class)` or `Class.__dict__`, including `.get(name)`
   and values saved for later. A starred argument pack with an unknown receiver can produce
   a gap in ordinary application code. Changing a method of a weights loader counts for any
-  attribute name, including `__defaults__`.
+  attribute name, including `__defaults__`. Writes to a known loader function’s defaults, keyword defaults or closure also produce a gap when the function is held under a local alias.
 - an attribute that loads a model (`from_pretrained`, a model call, `__new__`) of a weights
   loader, or an attribute of one of them, assigned, deleted or bound by a `for`, `with` or
   comprehension target (`AutoModel.from_pretrained = ...`,
