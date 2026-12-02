@@ -5603,8 +5603,13 @@ def test_a_partial_that_says_the_flag_or_loads_nothing_is_not_a_gap(tmp_path: Pa
     "body",
     [
         "class Mine(SentenceTransformer):\n    pass\nMine('org/model', trust_remote_code=True)",
-        "class Mine(SentenceTransformer): ...\nclass Deeper(Mine): ...\n"
-        "Deeper('org/model', trust_remote_code=True)",
+        "\n".join(
+            (
+                "class Mine(SentenceTransformer): ...",
+                "class Deeper(Mine): ...",
+                "Deeper('org/model', trust_remote_code=True)",
+            )
+        ),
         "class Mine(AutoModel): ...\nMine.from_pretrained('org/model', trust_remote_code=True)",
     ],
 )
@@ -5629,8 +5634,12 @@ def test_a_subclass_that_defines_its_own_constructor_is_not_read_as_the_sdk_clas
 @pytest.mark.parametrize(
     "body",
     [
-        "AutoModel.from_pretrained = partial(AutoModel.from_pretrained, trust_remote_code=True)\n"
-        "AutoModel.from_pretrained('org/model')",
+        "\n".join(
+            (
+                "AutoModel.from_pretrained = partial(AutoModel.from_pretrained, trust_remote_code=True)",
+                "AutoModel.from_pretrained('org/model')",
+            )
+        ),
         "SentenceTransformer.encode = lambda self, text: text",
         "AutoModel.cache, other = 1, 2",
     ],
