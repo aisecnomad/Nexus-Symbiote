@@ -17,6 +17,7 @@ from nexus_symbiote.scanners.source_binding import origin as binding_origin
 from nexus_symbiote.utils.secrets import redact_url
 
 AWS = "AKIAIOSFODNN7EXAMPLE"
+HEX = "0123456789abcdef0123456789abcdef"
 HELPERS: dict[str, Callable[[str], str | None]] = {
     "redact_url": redact_url,
     "sanitized_origin": sanitized_origin,
@@ -44,6 +45,8 @@ TOKEN_HOSTS = [
     "https://AKIA%49OSFODNN7EXAMPLE.example.com/x",
     f"https://[fe80::1%25{AWS}]/x",
     "https://" + "".join(chr(ord(c) + 0xFEE0) for c in AWS) + ".example.com/x",
+    f"https://xtask-{HEX}.example.com/x",
+    "https://risk-ant-api03-AbCdEfGhIjKlMnOpQrSt.example.com/x",
 ]
 KEPT = {
     "s3://bucket/key.parquet": "s3://bucket",
@@ -59,6 +62,9 @@ KEPT = {
     "chromeextensionprotocol://h.example.com/x": "chromeextensionprotocol://h.example.com",
     "s3+1234567890123456://h.example.com/x": "s3+1234567890123456://h.example.com",
     "https://[::1]:8443/x": "https://[::1]:8443",
+    f"https://task-{HEX}.svc.example/x": f"https://task-{HEX}.svc.example",
+    f"https://my-disk-{HEX}.example.com/x": f"https://my-disk-{HEX}.example.com",
+    f"https://Kiosk-{HEX}.example.com/x": f"https://kiosk-{HEX}.example.com",
     "ht\ttps://Example.com/x": "https://example.com",
 }
 
@@ -158,3 +164,17 @@ def test_cyclonedx_drops_a_service_endpoint_whose_origin_hides_a_token(url: str)
     assert CycloneDXGenerator._service_endpoint("https://api.example.com/v1") == (
         "https://api.example.com/v1"
     )
+
+
+def test_a_word_ending_in_sk_before_a_hex_id_is_kept_in_rag_fields(tmp_path: Path) -> None:
+    sources = [
+        {"name": f"risk-{HEX}", "source_uris": [f"data/task-{HEX}.parquet"]},
+        {"name": "docs", "source_uris": [f"data/disk-{HEX}/a.csv"]},
+    ]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    _write(tmp_path, "data/datasets.yaml", f"datasets:\n  - id: org/task-{HEX}\n")
+    components = RAGScanner().scan(tmp_path).components
+    by_ref = {c.bom_ref: c.model_dump(mode="json") for c in components}
+    assert by_ref[f"rag:risk-{HEX}"]["source_uris"] == [f"data/task-{HEX}.parquet"]
+    assert by_ref["rag:docs"]["source_uris"] == [f"data/disk-{HEX}/a.csv"]
+    assert by_ref["dataset:data/datasets.yaml#datasets[0].id"]["name"] == f"org/task-{HEX}"

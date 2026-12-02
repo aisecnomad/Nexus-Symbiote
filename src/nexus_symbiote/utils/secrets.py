@@ -266,10 +266,21 @@ _URL_TABS = str.maketrans("", "", "\t\r\n")
 
 
 def glued_token(text: str) -> bool:
-    """Whether ``text`` holds a distinct credential format, even glued to a word before it."""
-    return bool(
-        TOKEN_SHAPE.search(text) or _EMBEDDED_TOKEN.search(text) or _EMBEDDED_SK.search(text)
-    )
+    """Whether ``text`` holds a distinct credential format, even glued to a word before it.
+
+    A word such as task- or disk- ends in the key prefix's letters, so after one only a
+    provider marker (sk-ant-, sk-proj-, ...) counts, as in ``holds_token_shape``: a name
+    like task-<32 hex> is an identifier, not a key.
+    """
+    if TOKEN_SHAPE.search(text) or _EMBEDDED_TOKEN.search(text):
+        return True
+    if "sk-" not in text:
+        return False
+    for match in _REGISTRY_SK_START.finditer(text):
+        body = _PROVIDER_SK_BODY if match.lastgroup == "word" else _DISTINCT_SK_BODY
+        if body.match(text, match.end()):
+            return True
+    return False
 
 
 def origin_hides_secret(value: str, parts: SplitResult) -> bool:
