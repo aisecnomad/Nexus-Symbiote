@@ -1504,8 +1504,10 @@ class PythonReader:
                 self._reflected(module, node)
                 self._passed(module, node)
                 self._models(module, node)
-            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            elif isinstance(node, ast.Subscript):
                 self._dictionary_lookup(module, node.value, node.slice, node.lineno)
+                if isinstance(node.ctx, (ast.Store, ast.Del)):
+                    self._changed_defaults(module, node.value, node.lineno)
             elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 self._replaced(module, node)
         self._summarise(module, self._unread, _UNREAD)
@@ -1548,13 +1550,62 @@ class PythonReader:
         value = name.value
         return isinstance(value, str) and (
             value in _LOADING
+            or target == "transformers"
+            and value == "pipelines"
             or value[:1].isupper()
             or _row(f"{target}.{value}", POSITIONAL_MODELS) is not None
         )
 
+    def _single_binding(self, module: Module, value: ast.expr) -> ast.expr:
+        """Follow a stable local alias to the expression that supplied its value."""
+        seen: set[ast.Name] = set()
+        while isinstance(value, ast.Name) and value not in seen and self._steps > 0:
+            seen.add(value)
+            self._steps -= 1
+            binding = self._resolve(module, value.id, value)
+            if (
+                binding is None
+                or len(binding[1]) != 1
+                or not isinstance(binding[1][0].node, ast.expr)
+            ):
+                break
+            value = binding[1][0].node
+        return value
+
+    @staticmethod
+    def _loader_function(origin: str) -> bool:
+        entry = origin.removesuffix(".__func__").removesuffix(".__init__")
+        return _loads_weights(entry) and (
+            _row(entry, POSITIONAL_MODELS) is not None or entry.rsplit(".", 1)[-1] in CLASS_METHODS
+        )
+
+    def _changed_defaults(self, module: Module, value: ast.expr, line: int) -> None:
+        """A write to a known loader function's defaults or closure changes future calls."""
+        while isinstance(value, (ast.Attribute, ast.Subscript, ast.Name)) and self._steps > 0:
+            self._steps -= 1
+            if isinstance(value, ast.Name):
+                bound = self._single_binding(module, value)
+                if bound is value:
+                    break
+                value = bound
+                continue
+            if isinstance(value, ast.Attribute) and value.attr in {
+                "__defaults__",
+                "__kwdefaults__",
+                "__closure__",
+            }:
+                origin = self._sdk_origin(module, value.value)
+                if origin and self._loader_function(origin):
+                    self._found.gap(module.path, line, _REPLACED)
+                    return
+            value = value.value
+
     def _dictionary_lookup(
         self, module: Module, table: ast.expr, name: ast.expr | None, line: int
     ) -> None:
+        if not module.imports_weights and isinstance(table, ast.Name):
+            return
+        table = self._single_binding(module, table)
         if isinstance(table, ast.Attribute) and table.attr == "__dict__":
             owner = table.value
         elif (
@@ -1566,6 +1617,8 @@ class PythonReader:
         else:
             return
         target = self._sdk_origin(module, owner)
+        if target is None and isinstance(owner, ast.Name) and self._names_a_class(module, owner):
+            target = self._lineage(module, owner, None, 0)[0]
         if target is not None and self._loader_member(target, name):
             self._found.gap(module.path, line, _REFLECTED)
 
@@ -1573,12 +1626,26 @@ class PythonReader:
         """A gap where an SDK class or module is reached by name, or changed, as ``getattr``,
         ``setattr``, ``type.__setattr__``, ``operator.attrgetter`` and ``vars(Class)[name]`` do:
         the call that follows is not one the reader sees."""
-        if isinstance(call.func, ast.Attribute) and call.func.attr == "get" and call.args:
-            self._dictionary_lookup(module, call.func.value, call.args[0], call.lineno)
+        if isinstance(call.func, ast.Attribute):
+            if call.func.attr in {"get", "__getitem__"} and call.args:
+                self._dictionary_lookup(module, call.func.value, call.args[0], call.lineno)
+            if module.imports_weights and call.func.attr in {
+                "clear",
+                "pop",
+                "popitem",
+                "setdefault",
+                "update",
+                "__setitem__",
+                "__delitem__",
+            }:
+                self._changed_defaults(module, call.func.value, call.lineno)
         callee = self.origin(module, call.func)
-        if not call.args or (callee not in _REFLECTORS and callee not in _GETTERS):
-            return
         args = call.args
+        if callee == "functools.partial" and args:
+            callee = self.origin(module, args[0])
+            args = args[1:]
+        if not args or (callee not in _REFLECTORS and callee not in _GETTERS):
+            return
         if isinstance(args[0], ast.Starred):
             pack = args[0].value
             # A literal positional pack names the same receiver and attribute as a direct
@@ -1591,20 +1658,38 @@ class PythonReader:
                 self._found.gap(module.path, call.lineno, _REFLECTED)
                 return
             args = [*pack.elts, *args[1:]]
-        target = self._sdk_origin(module, args[0])
+        receiver = args[0]
+        target = self._sdk_origin(module, receiver)
         if target is None:
-            if isinstance(call.args[0], ast.Starred):
-                # An imported alias, an unknown receiver or a project subclass may still
-                # be a weights loader. Only a proven plain class can clear this gap.
-                loader, plain = self._lineage(module, args[0], None, 0)
-                if loader is not None or not plain:
+            if isinstance(receiver, ast.Name) and self._names_a_class(module, receiver):
+                target = self._lineage(module, receiver, None, 0)[0]
+            if target is None:
+                if (
+                    isinstance(call.args[0], ast.Starred)
+                    and isinstance(receiver, ast.Name)
+                    and self.origin(module, receiver) is None
+                ):
                     self._found.gap(module.path, call.lineno, _REFLECTED)
-            return
-        # What is stored on a loader's own method, as its ``__defaults__``, changes the loader.
-        member = callee != "builtins.getattr" and _class_member(target) and _loads_weights(target)
+                return
         named = args[1] if len(args) > 1 else None
-        if callee not in _GETTERS and not member and not self._loader_member(target, named):
-            return
+        if callee in _GETTERS:
+            factory = self._single_binding(module, call.func)
+            if isinstance(factory, ast.Call) and factory.args:
+                fields = factory.args[:1] if callee == "operator.methodcaller()" else factory.args
+                if not any(self._loader_member(target, field) for field in fields):
+                    return
+        elif not self._loader_member(target, named):
+            metadata = isinstance(named, ast.Constant) and named.value in {
+                "__defaults__",
+                "__kwdefaults__",
+                "__closure__",
+            }
+            if not (
+                callee != "builtins.getattr"
+                and _loads_weights(target)
+                and (_class_member(target) or metadata and self._loader_function(target))
+            ):
+                return
         self._found.gap(module.path, call.lineno, _REFLECTED)
 
     def _passed(self, module: Module, call: ast.Call) -> None:
@@ -1612,12 +1697,36 @@ class PythonReader:
         ``Thread(target=AutoModel.from_pretrained, args=...)`` and ``pool.map`` do: the call
         of it is not one the reader sees. ``functools.partial`` is read as a call."""
         callee = self.origin(module, call.func)
-        if callee in FORWARDERS or callee in _INSPECTORS:
+        if callee in _INSPECTORS:
             return
-        running = callee in _RUNNERS or (
-            isinstance(call.func, ast.Attribute) and call.func.attr in _RUNNING
+        running = (
+            callee in _RUNNERS
+            or (callee in FORWARDERS and bool(call.args) and isinstance(call.args[0], ast.Starred))
+            or (
+                callee not in FORWARDERS
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr in _RUNNING
+            )
         )
-        for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
+        # The first explicit argument of a forwarder is already read by _models.
+        args = (
+            call.args[1:]
+            if callee in FORWARDERS and call.args and not isinstance(call.args[0], ast.Starred)
+            else call.args
+        )
+        forwarded: list[ast.expr] = []
+        for arg in args:
+            if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.List, ast.Tuple)):
+                forwarded.extend(arg.value.elts)
+            else:
+                forwarded.append(arg)
+        for kw in call.keywords:
+            if kw.arg is None and isinstance(kw.value, ast.Dict):
+                forwarded.extend(kw.value.values)
+            else:
+                forwarded.append(kw.value)
+        self._steps -= len(forwarded)
+        for argument in forwarded:
             origin = self.origin(module, argument)
             receiver = (
                 argument.value
@@ -1660,7 +1769,13 @@ class PythonReader:
         (``loaders["m"]("org/model", trust_remote_code=True)``): it loads a model whatever class
         the container holds."""
         function = call.func
-        flag = _keywords(call).get("trust_remote_code")
+        keywords = _keywords(call)
+        for kw in call.keywords:
+            if kw.arg is None:
+                spread = self._spread(module, kw.value)
+                if spread is not None:
+                    keywords.update(spread)
+        flag = keywords.get("trust_remote_code")
         # A flag written as ``True`` or a model written out; a flag a variable holds, or a model
         # a name holds, is a pass-through of what the caller gave, which no reading could know.
         wanted = isinstance(flag, ast.Constant) and bool(flag.value)
@@ -1668,7 +1783,18 @@ class PythonReader:
             receiver = self.origin(module, function.value)
             if receiver is not None and "(" not in receiver:
                 return
-            text = call.args[:1] + [k.value for k in call.keywords if k.arg in MODEL_KEYWORDS]
+            slots = (
+                2
+                if function.attr == "from_pretrained"
+                and (
+                    "peft" in module.modules
+                    or any(name.startswith("peft.") for name in module.members)
+                )
+                else 1
+            )
+            text = call.args[:slots] + [
+                value for name, value in keywords.items() if name in MODEL_KEYWORDS
+            ]
             wanted = wanted or any(
                 isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value
                 for value in text
@@ -1690,6 +1816,8 @@ class PythonReader:
         deleted, as ``AutoModel.from_pretrained = partial(...)``, ``for AutoModel.from_pretrained
         in ...`` and ``SentenceTransformer.__init__.__defaults__ = ...`` do: its later calls take
         what was given."""
+        if module.imports_weights:
+            self._changed_defaults(module, node, node.lineno)
         target: ast.expr = node
         while isinstance(target, ast.Attribute):
             if target.attr in _LOADING:
@@ -2192,6 +2320,15 @@ class PythonReader:
             module, call, function, origin, arguments
         )
         local = self._project_callee(module, function, origin)
+        if (
+            local
+            and not unfollowed
+            and not through
+            and isinstance(function, ast.Attribute)
+            and function.attr in CLASS_METHODS
+            and isinstance(function.value, ast.Call)
+        ):
+            self._unresolved(module, call)
         if (_library(origin) or _python(origin)) and (
             _hops(function) <= 1 or _class_member((origin or "").split("()", 1)[0])
         ):
