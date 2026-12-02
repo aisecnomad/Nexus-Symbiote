@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -2028,9 +2027,9 @@ def test_f_string_double_quote_outer_with_single_quote_expression(tmp_path: Path
     ) == [1]
 
 
-@pytest.mark.skipif(sys.version_info < (3, 14), reason="t-strings are 3.14+")
 def test_t_string_expression_quotes_do_not_hide_a_later_token(tmp_path: Path) -> None:
-    # Built as a string, not a literal t-string, so the file still parses below 3.14.
+    # Built as a string, not a literal t-string, so the file still parses below 3.14. There
+    # the prefix reads as a name before a plain string, and the token is found all the same.
     assert _finding_lines(
         tmp_path,
         "m1.py",
