@@ -146,10 +146,13 @@ position too, where the SDK's signature gives it one, at each place a release ha
 in 3.1 to 3.4, 9th, and `vllm.LLM` 4th (0.4.0) or 5th. A string, a number or a container at one
 of them is no flag, and later releases take the flag by keyword only. A pipeline's model is its
 second positional argument. A project class that extends a weights loader, four classes deep
-at most, is read as that loader when no class on the way has a metaclass, an `__init__` or
-`__new__` of its own, or, for a call of `Mine.from_pretrained`, a `from_pretrained` of its own;
-one that does is not read as the loader, nor is an alias of a project class, a class of another
-module or one made with `type()`. Without it, the model collector reads a `./` or `../` path, a
+at most, is read as that loader when no class on the way has a metaclass, a decorator, an
+`__init__` or `__new__` of its own (in a nested `if`, `try` or loop of its body too), or, for a
+call of `Mine.from_pretrained`, a `from_pretrained` of its own, and each base is a class of the
+file, an SDK class, `object` or one of `typing`, `typing_extensions` or `abc`; one that does, or
+has a base the reader cannot see into (another module's class, a call's result, a starred base),
+is not read as the loader, nor is an alias of a project class, a class of another module or one
+made with `type()`. Without it, the model collector reads a `./` or `../` path, a
 weight file and a weight loader's directory of recorded weights.
 
 What the reader knows is there and cannot read is a coverage gap:

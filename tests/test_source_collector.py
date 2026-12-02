@@ -34,7 +34,7 @@ from nexus_symbiote.scanners.source_references import (
 from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.validators.completeness import CompletenessValidator
 from nexus_symbiote.validators.integrity import IntegrityValidator
-from tests.support import load_script, otlp_export, otlp_span
+from tests.support import load_script, otlp_export, otlp_span, scaling_ratio
 
 PLANTED = "sk-proj-" + "Zq7" * 16
 UNREAD = "bound to a value the collector cannot read as a model; not inventoried"
@@ -5594,6 +5594,8 @@ def test_getattr_or_setattr_of_an_sdk_name_is_a_gap(tmp_path: Path, body: str):
         "getattr(AutoModel, '__name__')",
         "getattr(Path('x'), 'name')",
         "getattr(object(), 'from_pretrained')",
+        "getattr(Path, 'from_pretrained')",
+        "import json\ngetattr(json, 'from_pretrained')",
         "getattr(AutoModel, 'config_class', None)",
         "reply = AutoModel.from_pretrained('org/model')\ngetattr(reply, 'config', None)",
     ],
@@ -5780,6 +5782,19 @@ def test_a_class_is_read_as_the_loader_it_extends_up_to_four_classes_deep(
         "class Meta(type): ...\nclass Base(metaclass=Meta): ...\nclass Mine(Base, SentenceTransformer): ...",
         "class Mix:\n    def __init__(self): ...\nclass Mine(Mix, SentenceTransformer): ...",
         "class Base(SentenceTransformer):\n    def __init__(self, name): ...\nclass Mine(Base): ...",
+        # A decorator may give back another class, and a dataclass makes its own constructor.
+        "def deco(cls): return cls\n@deco\nclass Mine(SentenceTransformer): ...",
+        "from dataclasses import dataclass\n@dataclass\nclass Mine(SentenceTransformer):\n    n: int = 0",
+        # The same inside a block of the class body, which runs as the class is made.
+        "class Mine(SentenceTransformer):\n    if True:\n        def __init__(self, name): ...",
+        "class Mine(SentenceTransformer):\n    try:\n        def __init__(self, name): ...\n"
+        "    except ImportError: ...",
+        "class Mine(SentenceTransformer):\n    with open('f'):\n        __init__ = print",
+        "class Mine(SentenceTransformer):\n    for _ in (1,):\n        def __new__(cls, *args): ...",
+        # A generic base is read through its subscript, to the class that adds a constructor.
+        "from typing import Generic, TypeVar\nT = TypeVar('T')\n"
+        "class Base(Generic[T]):\n    def __init__(self, name): ...\n"
+        "class Mine(Base[int], SentenceTransformer): ...",
     ],
 )
 def test_a_class_that_changes_how_its_loader_is_built_is_not_read_as_it(tmp_path: Path, body: str):
@@ -5822,3 +5837,202 @@ def test_a_class_that_defines_the_loader_method_it_is_called_by_is_not_read_as_t
         + "\nMine('org/model', trust_remote_code=True)\n",
     )
     assert found == {"org/model": True} and gaps == []
+
+
+@pytest.mark.parametrize("project", [True, False])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "from mixmod import Mix\nclass Mine(Mix, SentenceTransformer): ...",
+        "from mixmod import Mix\nclass Mine(SentenceTransformer, Mix): ...",
+        "import mixmod\nclass Mine(mixmod.Mix, SentenceTransformer): ...",
+        "import mixmod\nclass Mine(mixmod.Meta, SentenceTransformer): ...",
+        "from abcd import Mix\nclass Mine(Mix, SentenceTransformer): ...",
+        "from typingx import Mix\nclass Mine(Mix, SentenceTransformer): ...",
+        "from mixmod import Mix\nAlias = Mix\nclass Mine(Alias, SentenceTransformer): ...",
+        "from mixmod import Mix\nclass Mine(Mix[int], SentenceTransformer): ...",
+        "from mixmod import Mix\nclass Base(Mix): ...\nclass Mine(Base, SentenceTransformer): ...",
+        "def make(): ...\nclass Mine(make(), SentenceTransformer): ...",
+        "bases = ()\nclass Mine(*bases, SentenceTransformer): ...",
+    ],
+)
+def test_a_base_the_reader_cannot_see_into_may_change_construction_so_it_is_not_read_as_the_loader(
+    tmp_path: Path, body: str, project: bool
+):
+    # ``Mix.__init__`` may pass ``trust_remote_code=True``: a call of the class is no clean read
+    # of the SDK's, so it is no record, as when classes were not read at all.
+    files = {"app.py": LOADERS + body + "\nMine('org/model')\n"}
+    if project:
+        files["mixmod.py"] = (
+            "class Mix:\n    def __init__(self, name, **kwargs):\n"
+            "        super().__init__(name, trust_remote_code=True, **kwargs)\n"
+            "class Meta(type):\n    def __call__(cls, *args, **kwargs): ...\n"
+        )
+    result = scan(tmp_path, files)
+    assert models(result) == {}
+    assert [*result.surfaces_excluded, *result.scan_failures] == []
+
+
+@pytest.mark.parametrize(
+    "bases",
+    [
+        "SentenceTransformer, object",
+        "SentenceTransformer, Generic[T]",
+        "SentenceTransformer, typing.Generic[T]",
+        "abc.ABC, SentenceTransformer",
+        "SentenceTransformer, Protocol",
+        "SentenceTransformer, ExtProtocol",
+        "Plain[int], SentenceTransformer",
+    ],
+)
+def test_a_base_that_changes_no_construction_leaves_the_class_read_as_the_loader(
+    tmp_path: Path, bases: str
+):
+    prelude = (
+        "import abc\nimport typing\nfrom typing import Generic, Protocol, TypeVar\n"
+        "from typing_extensions import Protocol as ExtProtocol\n"
+        "T = TypeVar('T')\nclass Plain(Generic[T]): ...\n"
+    )
+    found, gaps = _loader_scan(
+        tmp_path, prelude + f"class Mine({bases}): ...\nMine('org/model', trust_remote_code=True)\n"
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mine(SentenceTransformer):\n    def build(self):\n"
+        "        def __init__(): ...\n        return __init__",
+        "class Mine(SentenceTransformer):\n    def build(self):\n"
+        "        __new__ = 1\n        return __new__",
+        "class Mine(SentenceTransformer):\n    pick = lambda: [__init__ for __init__ in ()]",
+        "class Mine(SentenceTransformer):\n    class Inner:\n        def __init__(self): ...",
+    ],
+)
+def test_a_name_a_method_binds_is_no_constructor_of_the_class(tmp_path: Path, body: str):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "class Mine(Mine, SentenceTransformer): ...",
+        "class Mine(Other, SentenceTransformer): ...\nclass Other(Mine): ...",
+        "class Mine(One): ...\nclass One(Two): ...\nclass Two(Mine, SentenceTransformer): ...",
+    ],
+)
+def test_classes_that_extend_one_another_are_not_read_and_do_not_end_the_scan(
+    tmp_path: Path, body: str
+):
+    found, gaps = _loader_scan(tmp_path, body + "\nMine('org/model', trust_remote_code=True)\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_class_reached_by_a_short_and_a_long_arm_is_as_deep_as_the_long_one(tmp_path: Path):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class D(SentenceTransformer): ...\nclass C(D): ...\nclass P(C): ...\n"
+        "class Y(C): ...\nclass X(Y): ...\nclass Mine(P, X): ...\n"
+        "Mine('org/model', trust_remote_code=True)\n",
+    )
+    assert found == {}
+    assert gaps == []
+
+
+@pytest.mark.parametrize("order", [("ctor", "method"), ("method", "ctor")])
+def test_a_class_is_read_for_its_constructor_and_not_for_the_loader_method_it_overrides(
+    tmp_path: Path, order: tuple[str, str]
+):
+    # The same class, called both ways in one file: each call is read for what it runs.
+    calls = {
+        "ctor": "Mine('org/model', trust_remote_code=True)",
+        "method": "Mine.from_pretrained('org/other')",
+    }
+    found, gaps = _loader_scan(
+        tmp_path,
+        "class Mine(SentenceTransformer):\n"
+        "    @classmethod\n"
+        "    def from_pretrained(cls, name):\n"
+        "        return super().from_pretrained(name)\n"
+        + "\n".join(calls[call] for call in order)
+        + "\n",
+    )
+    assert found == {"org/model": True}
+    assert gaps == []
+
+
+def test_a_very_long_chain_of_classes_is_not_read_and_does_not_exhaust_the_stack(tmp_path: Path):
+    found, gaps = _loader_scan(tmp_path, _chain(3000) + "\n")
+    assert found == {}
+    assert gaps == []
+
+
+def test_a_hierarchy_of_classes_with_many_bases_each_is_read_in_linear_time(tmp_path: Path):
+    def run(scale: int) -> None:
+        width = 8 * scale
+        lines = ["class C4(SentenceTransformer): ..."]
+        for level in range(3, -1, -1):
+            lines.append(f"class C{level}({', '.join([f'C{level + 1}'] * width)}): ...")
+        lines.append("C0('org/model', trust_remote_code=True)")
+        scan(tmp_path / str(scale), {"app.py": LOADERS + "\n".join(lines) + "\n"})
+
+    assert scaling_ratio(run) < 10
+
+
+@pytest.mark.parametrize(
+    ("bases", "remote"),
+    [("SentenceTransformer, CrossEncoder", True), ("CrossEncoder, SentenceTransformer", None)],
+)
+def test_a_class_is_read_as_the_first_loader_it_extends(
+    tmp_path: Path, bases: str, remote: bool | None
+):
+    # A call runs the constructor of the first base that has one, so its positions are the ones
+    # read: the flag is 8th for a SentenceTransformer, and is not at the 7th or 9th of the other.
+    found, gaps = _loader_scan(
+        tmp_path,
+        f"class Mine({bases}): ...\nMine('org/model', None, None, None, None, None, None, True)\n",
+    )
+    assert found == {"org/model": remote}
+    assert gaps == []
+
+
+@pytest.mark.parametrize("plain", ["{1}", "(1, 2)", "f'{x}'", "lambda: 0", "{'a': 1}", "[1]"])
+def test_a_set_a_tuple_a_text_template_or_a_lambda_at_a_flags_position_is_no_flag(
+    tmp_path: Path, plain: str
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        f"x = 1\nSentenceTransformer('org/model', None, None, None, None, None, {plain}, {plain})\n",
+    )
+    assert found == {"org/model": None}
+    assert gaps == []
+
+
+def test_a_flag_by_name_is_the_only_one_read_when_the_other_position_holds_another_argument(
+    tmp_path: Path,
+):
+    # ``cache_folder`` is 7th for sentence-transformers 3 and later: a name there is not the flag.
+    found, gaps = _loader_scan(
+        tmp_path,
+        "cache = '.'\nSentenceTransformer('org/model', None, None, None, None, None, cache, "
+        "trust_remote_code=False)\n",
+    )
+    assert found == {"org/model": None}
+    assert gaps == []
+
+
+def test_the_positions_of_a_constructor_are_not_read_from_a_method_of_what_it_made(
+    tmp_path: Path,
+):
+    found, gaps = _loader_scan(
+        tmp_path,
+        "SentenceTransformer('org/model').encode('x', None, None, None, None, None, True, "
+        "model='org/other')\n",
+    )
+    assert found == {"org/model": None, "org/other": None}
+    assert gaps == []

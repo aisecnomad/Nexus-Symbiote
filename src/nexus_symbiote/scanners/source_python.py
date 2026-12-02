@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import builtins
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TypeVar
@@ -270,24 +270,34 @@ def _loads_weights(origin: str) -> bool:
     return loads and "(" not in origin
 
 
+def _own(owner: ast.ClassDef) -> Iterator[ast.AST]:
+    """The nodes a class body runs as the class is made, those of a nested ``if``, ``try`` or
+    loop too, but not what a method, a lambda or a nested class holds."""
+    stack: list[ast.AST] = list(owner.body)
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
 def _adds(owner: ast.ClassDef, method: str | None) -> bool:
     """Whether a class defines its own constructor, or the method called on it."""
     names = {"__init__", "__new__"} if method is None else {method}
-    for statement in owner.body:
-        if isinstance(statement, _FUNCTIONS) and getattr(statement, "name", None) in names:
+    for node in _own(owner):
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef)) and getattr(node, "name", None) in names:
             return True
-        targets: list[ast.expr] = []
-        if isinstance(statement, ast.Assign):
-            targets = list(statement.targets)
-        elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
-            targets = [statement.target]
-        if any(
-            isinstance(name, ast.Name) and name.id in names
-            for target in targets
-            for name in ast.walk(target)
-        ):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in names:
             return True
     return False
+
+
+# Bases that change no construction: what a class is without one, and what a type hint makes.
+_INERT = ("builtins.object", "typing", "typing_extensions", "abc")
+
+
+def _inert(origin: str | None) -> bool:
+    return origin is not None and any(_under(origin, prefix) for prefix in _INERT)
 
 
 _NOT_FLAGS = (ast.Dict, ast.List, ast.Tuple, ast.Set, ast.JoinedStr, ast.Lambda)
@@ -407,6 +417,7 @@ class PythonReader:
         self._scoped: dict[_Scoped, list[_Value] | None] = {}
         self._lookups: dict[_Scoped, tuple[_Scoped, list[_Value]] | None] = {}
         self._reads: dict[int, tuple[str, ast.expr | None] | None] = {}
+        self._lineages: dict[tuple[int, str | None, int], tuple[str | None, bool]] = {}
         self._spelled: dict[int, _Spelling] = {}
         # Whether every call a name is given to as options is an SDK's, by name.
         self._sdk_options: dict[str, bool] = {}
@@ -436,7 +447,7 @@ class PythonReader:
         if self._cut or self._steps <= 0:
             self._found.gap(path, 1, _CUT)
         tables = (self._origins, self._named, self._scoped, self._lookups, self._reads)
-        for table in (*tables, self._spelled, self._sdk_options):
+        for table in (*tables, self._lineages, self._spelled, self._sdk_options):
             table.clear()
 
     @staticmethod
@@ -1365,19 +1376,32 @@ class PythonReader:
     def _lineage(
         self, module: Module, node: ast.expr, method: str | None, depth: int
     ) -> tuple[str | None, bool]:
-        """The weights loader a project's class extends, and whether every project class on the
-        way, ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, no constructor of its own
-        and no ``method`` of its own. A class that does is not read as the loader."""
+        """The weights loader a class extends, and whether every class on the way,
+        ``MAX_INHERITANCE`` at most, adds nothing: no metaclass, decorator, constructor or
+        ``method`` of its own. A class the reader cannot see into may add one: it is not plain."""
         resolved = self._resolve(module, node.id, node) if isinstance(node, ast.Name) else None
-        if resolved is None or len(resolved[1]) != 1:
-            return None, True
-        owner = resolved[1][0].node
-        if not isinstance(owner, ast.ClassDef):
-            return None, True
-        plain = depth < MAX_INHERITANCE and not owner.keywords and not _adds(owner, method)
+        owner = resolved[1][0].node if resolved is not None and len(resolved[1]) == 1 else None
+        if not isinstance(owner, ast.ClassDef) or depth >= MAX_INHERITANCE:
+            return None, False
+        # A class is worked out once for each depth it is reached at, so a wide hierarchy costs
+        # no more than its size, and one that extends itself ends at the bound on its depth.
+        key = (id(owner), method, depth)
+        if key not in self._lineages:
+            self._lineages[key] = self._extends(module, owner, method, depth)
+        return self._lineages[key]
+
+    def _extends(
+        self, module: Module, owner: ast.ClassDef, method: str | None, depth: int
+    ) -> tuple[str | None, bool]:
+        self._steps -= len(owner.bases)
+        plain = not (owner.keywords or owner.decorator_list or _adds(owner, method))
         found = None
         for base in owner.bases:
+            while isinstance(base, ast.Subscript):
+                base = base.value
             origin = self.origin(module, base)
+            if _inert(origin):
+                continue
             if origin is not None and not origin.startswith(LOCAL) and _sdk(origin):
                 if found is None and _loads_weights(origin):
                     found = origin
