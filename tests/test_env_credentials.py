@@ -304,7 +304,9 @@ def test_the_last_line_of_a_wrapped_value_is_not_exported_as_a_key(tmp_path: Pat
 
 
 @pytest.mark.parametrize("prefix", ["", "export "])
-@pytest.mark.parametrize("comment", [" # note", "\t#note", " #"])
+@pytest.mark.parametrize(
+    "comment", [" # note", "\t#note", " #", "\v#", "\f#", "\u00a0#", "\u2003#"]
+)
 def test_a_bare_name_followed_only_by_a_comment_is_not_exported_as_a_key(
     tmp_path: Path, prefix: str, comment: str
 ) -> None:

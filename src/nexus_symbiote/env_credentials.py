@@ -192,7 +192,7 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | No
     key, _, value = body.partition("=")
     key = key.strip()
     # A "#" after blanks starts a comment, so the value is empty; the strip below hides the blanks.
-    commented = value[:1] in (" ", "\t") and value.lstrip().startswith("#")
+    commented = value[:1].isspace() and value.lstrip().startswith("#")
     value = value.strip()
     opened = None
     loader = None
