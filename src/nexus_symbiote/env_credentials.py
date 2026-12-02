@@ -194,6 +194,7 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | No
     value = value.strip()
     opened = None
     loader = None
+    quoted = value.startswith(_QUOTES)
     unclear = _DOTENV_KEY.fullmatch(key) is None or _POSIX_NAME.fullmatch(key) is None
     if value.startswith(_QUOTES):
         quote = value[0]
@@ -230,8 +231,9 @@ def _assignment(line: str) -> tuple[str, str, str | None, bool, str | None] | No
             or _reads_on(value)
         )
         value = value.rstrip()
-    # "=" alone after the name is the padding that ends an encoded value.
-    padding = bool(value) and not value.strip("=")
+    # "=" alone after the name is the padding that ends an encoded value, and so is a bare
+    # "name=" line: a wrapped value's last line is a key with nothing after it.
+    padding = not value.strip("=") and (bool(value) or not quoted)
     if not _name_like(key) or TOKEN_SHAPE.search(key) or padding:
         key = _WITHHELD_KEY
     return key, value, opened, unclear, loader

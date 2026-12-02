@@ -286,6 +286,23 @@ def test_a_quoted_value_that_spans_lines_is_value_text_not_assignments(tmp_path:
     assert body[1].rstrip("=") not in rendered and "second" not in rendered
 
 
+def test_the_last_line_of_a_wrapped_value_is_not_exported_as_a_key(tmp_path: Path) -> None:
+    # A value wrapped onto two lines ends in a line that reads as "NAME=": one case, short
+    # and followed by nothing. It is value text, so no key name is exported for it.
+    (tmp_path / ".env").write_text(
+        'SEED=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\nJBSWY3DPEHPK3PX=\nEMPTY=\nQUOTED=""\n',
+        encoding="utf-8",
+    )
+    notes = _bom(tmp_path)
+    assert apply_env_credential_findings(AIBOM(components=[notes]), tmp_path) == 4
+    assert [risk.detail for risk in notes.risks] == [
+        ".env:1: SEED holds an unspecified credential.",
+        ".env:2: a key name holds an unspecified credential.",
+        ".env:3: a key name holds an unspecified credential.",
+        ".env:4: QUOTED holds an unspecified credential.",
+    ]
+
+
 def test_a_value_that_starts_with_the_other_quote_stays_on_its_line(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("MSG='\"hi'\nQUOTE=\"'x\"\nPORT=1\n", encoding="utf-8")
     notes = _bom(tmp_path)
