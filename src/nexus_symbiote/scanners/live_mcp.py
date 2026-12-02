@@ -30,10 +30,10 @@ import ssl
 import threading
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from typing import Any, NamedTuple, Protocol, cast
+from typing import Any, Protocol, cast
 from urllib.parse import unquote, urlsplit
 
 from jsonschema import (
@@ -60,7 +60,15 @@ from nexus_symbiote.runtime_validation import (
     ecma_pattern,
 )
 from nexus_symbiote.scanners.prompt import definition_text_risks
+from nexus_symbiote.text_poisoning import (
+    CATEGORY_INSTRUCTION_INJECTION,
+    CATEGORY_TOOL_POISONING,
+    scan_live_listed_item,
+    scan_live_server_surfaces,
+    scan_live_tool_descriptor,
+)
 from nexus_symbiote.utils.secrets import redact_descriptor, redact_metadata, redact_text
+from nexus_symbiote.utils.terminal import neutralize
 
 # Revisions whose initialize, tools/list, prompts/list and resources/templates/list
 # exchanges this client implements. The first is requested; a server may answer
@@ -235,6 +243,7 @@ class CheckedDescriptor:
     unprofiled_hash: str | None
     display_differs: bool
     text_risks: tuple[RiskAssessment, ...] = ()
+    scan_failures: tuple[str, ...] = ()
 
 
 @dataclass
@@ -249,6 +258,8 @@ class ObservedTool:
     display_differs: bool = False
     unprofiled_fields: list[str] = field(default_factory=list)
     text_risks: list[dict[str, Any]] = field(default_factory=list)
+    scan_failures: list[str] = field(default_factory=list)
+    poisoning_scanned: bool = False
 
 
 @dataclass
@@ -259,6 +270,8 @@ class ObservedItem:
     descriptor: dict[str, Any]
     digest: str
     text_risks: list[dict[str, Any]] = field(default_factory=list)
+    scan_failures: list[str] = field(default_factory=list)
+    poisoning_scanned: bool = False
 
 
 @dataclass
@@ -288,6 +301,8 @@ class DiscoveryResult:
     prompts: list[ObservedItem] | None = None
     resource_templates: list[ObservedItem] | None = None
     server_text_risks: list[dict[str, Any]] = field(default_factory=list)
+    scan_failures: list[str] = field(default_factory=list)
+    poisoning_scanned: bool = False
     failures: list[str] = field(default_factory=list)
     complete: bool = False
     pages_observed: int = 0
@@ -1050,10 +1065,18 @@ def check_served_tool(raw: Any, secrets: Iterable[str] = ()) -> CheckedDescripto
         display = redact_descriptor(raw, secrets)
     except (ValueError, TypeError, RecursionError) as exc:
         raise DiscoveryError("MCP tool descriptor cannot be canonicalized") from exc
-    shown_name = (
-        display.get("name") if isinstance(display.get("name"), str) else redact_text(name, secrets)
+    display_name = display.get("name")
+    shown_name = display_name if isinstance(display_name, str) else redact_text(name, secrets)
+    poison_risks, poison_failures = scan_live_tool_descriptor(
+        raw,
+        surface=shown_name,
+        failure_subject=f"served tool {neutralize(redact_text(shown_name, secrets))[:128]}",
+        secrets=secrets,
     )
-    text_risks = tuple(definition_text_risks(raw, f"served tool {shown_name}", include_name=True))
+    text_risks = (
+        *definition_text_risks(raw, f"served tool {shown_name}", include_name=True),
+        *poison_risks,
+    )
     return CheckedDescriptor(
         name=name,
         fingerprint=fingerprint,
@@ -1066,11 +1089,19 @@ def check_served_tool(raw: Any, secrets: Iterable[str] = ()) -> CheckedDescripto
         unprofiled_hash=unprofiled_hash,
         display_differs=display != raw,
         text_risks=text_risks,
+        scan_failures=tuple(poison_failures),
     )
 
 
-def check_listed_item(raw: Any, identity: str, secrets: Iterable[str] = ()) -> ObservedItem:
+def check_listed_item(
+    raw: Any,
+    identity: str,
+    secrets: Iterable[str] = (),
+    *,
+    scan_poisoning: bool = True,
+) -> ObservedItem:
     """Validate one prompts/list or resources/templates/list entry and digest it whole."""
+    secrets = tuple(secrets)
     value = raw.get(identity) if isinstance(raw, dict) else None
     if not isinstance(value, str) or not value or len(value) > 2048 or not value.isprintable():
         raise DiscoveryError("invalid MCP list entry identity")
@@ -1081,11 +1112,31 @@ def check_listed_item(raw: Any, identity: str, secrets: Iterable[str] = ()) -> O
     except (ValueError, TypeError, RecursionError) as exc:
         raise DiscoveryError("MCP list entry exceeds the validation budget") from exc
     shown_id = redact_text(value, secrets)
+    poison_risks: list[RiskAssessment] = []
+    poison_failures: list[str] = []
+    if scan_poisoning:
+        surface_label = "resourceTemplates" if identity == "uriTemplate" else "prompts"
+        poison_risks, poison_failures = scan_live_listed_item(
+            raw,
+            surface_label=surface_label,
+            shown_id=shown_id,
+            secrets=secrets,
+        )
     item_risks = [
         risk.model_dump(mode="json")
-        for risk in definition_text_risks(raw, f"served {identity} {shown_id}", include_name=True)
+        for risk in (
+            *definition_text_risks(raw, f"served {identity} {shown_id}", include_name=True),
+            *poison_risks,
+        )
     ]
-    return ObservedItem(identity=value, descriptor=display, digest=digest, text_risks=item_risks)
+    return ObservedItem(
+        identity=value,
+        descriptor=display,
+        digest=digest,
+        text_risks=item_risks,
+        scan_failures=poison_failures,
+        poisoning_scanned=scan_poisoning,
+    )
 
 
 def declaration_hash(
@@ -1111,7 +1162,8 @@ def declaration_hash(
     )
 
 
-class ServerHello(NamedTuple):
+@dataclass(frozen=True)
+class ServerHello:
     """A validated initialize result.
 
     ``server_info`` and ``capabilities`` are redacted display values;
@@ -1124,10 +1176,38 @@ class ServerHello(NamedTuple):
     capabilities: dict[str, Any]
     instructions: str | None
     identity_hash: str
+    text_risks: tuple[RiskAssessment, ...] = ()
+    scan_failures: tuple[str, ...] = ()
+
+    def __iter__(self) -> Iterator[Any]:
+        yield self.version
+        yield self.server_info
+        yield self.capabilities
+        yield self.instructions
+        yield self.identity_hash
+
+    def __len__(self) -> int:
+        return 5
+
+    def __getitem__(self, index: int) -> Any:
+        return (
+            self.version,
+            self.server_info,
+            self.capabilities,
+            self.instructions,
+            self.identity_hash,
+        )[index]
 
 
-def check_server_hello(hello: dict[str, Any], secrets: Iterable[str] = ()) -> ServerHello:
+def check_server_hello(
+    hello: dict[str, Any],
+    secrets: Iterable[str] = (),
+    *,
+    surface: str | None = None,
+    scan_poisoning: bool = True,
+) -> ServerHello:
     """Validate an initialize result within the descriptor budget."""
+    secrets = tuple(secrets)
     negotiated = hello.get("protocolVersion")
     if negotiated not in SUPPORTED_PROTOCOL_VERSIONS:
         raise DiscoveryError("unsupported negotiated MCP protocol version")
@@ -1163,7 +1243,31 @@ def check_server_hello(hello: dict[str, Any], secrets: Iterable[str] = ()) -> Se
         ) from exc
     if not all(isinstance(value, str) for value in shown_info.values()):
         raise DiscoveryError("invalid MCP server implementation identity")
-    return ServerHello(negotiated, shown_info, shown_capabilities, instructions, identity)
+    hidden_risks: list[RiskAssessment] = list(
+        definition_text_risks({"serverInfo": server_info}, "served server identity")
+    )
+    if instructions is not None:
+        hidden_risks.extend(
+            definition_text_risks({"instructions": instructions}, "served server instructions")
+        )
+    poison_risks: list[RiskAssessment] = []
+    poison_failures: list[str] = []
+    if scan_poisoning:
+        poison_risks, poison_failures = scan_live_server_surfaces(
+            origin=surface or shown_info.get("name", "mcp-server"),
+            server_info=server_info,
+            instructions=instructions,
+            secrets=secrets,
+        )
+    return ServerHello(
+        negotiated,
+        shown_info,
+        shown_capabilities,
+        instructions,
+        identity,
+        text_risks=(*hidden_risks, *poison_risks),
+        scan_failures=tuple(poison_failures),
+    )
 
 
 def _tool(raw: Any, secrets: list[str]) -> ObservedTool:
@@ -1193,6 +1297,8 @@ def _observed_tool(checked: CheckedDescriptor) -> ObservedTool:
         display_differs=checked.display_differs,
         unprofiled_fields=list(checked.unprofiled_fields),
         text_risks=[risk.model_dump(mode="json") for risk in checked.text_risks],
+        scan_failures=list(checked.scan_failures),
+        poisoning_scanned=True,
     )
 
 
@@ -1438,26 +1544,19 @@ def discover_tools(
 
         secrets = [bearer_token] if bearer_token else []
         refuse_session(hello)
-        negotiated, server_info, capabilities, instructions, identity = check_server_hello(
-            hello, secrets
-        )
+        checked_hello = check_server_hello(hello, secrets, surface=origin, scan_poisoning=False)
+        negotiated, server_info, capabilities, instructions, identity = checked_hello
         result.protocol_version, result.identity_hash = negotiated, identity
         result.server_info, result.server_capabilities = server_info, capabilities
         raw["serverInfo"] = _mask_exact(hello["serverInfo"], secrets)
         raw["capabilities"] = _mask_exact(hello["capabilities"], secrets)
-        result.server_text_risks.extend(
+        hello_hidden_risks = [
             risk.model_dump(mode="json")
-            for risk in definition_text_risks(
-                {"serverInfo": hello["serverInfo"]}, "served server identity"
-            )
-        )
+            for risk in checked_hello.text_risks
+            if risk.category not in {CATEGORY_TOOL_POISONING, CATEGORY_INSTRUCTION_INJECTION}
+        ]
+        result.server_text_risks.extend(hello_hidden_risks)
         if instructions is not None:
-            result.server_text_risks.extend(
-                risk.model_dump(mode="json")
-                for risk in definition_text_risks(
-                    {"instructions": instructions}, "served server instructions"
-                )
-            )
             result.instructions = redact_text(instructions, secrets)
             result.instructions_hash = hash_canonical({"instructions": instructions})
             raw["instructions"] = _mask_exact(instructions, secrets)
@@ -1482,9 +1581,14 @@ def discover_tools(
 
         def surface(
             method: str, key: str, identity: str
-        ) -> tuple[list[ObservedItem] | None, dict[str, str] | None]:
+        ) -> tuple[
+            list[ObservedItem] | None,
+            dict[str, str] | None,
+            list[tuple[str, str, dict[str, Any]]] | None,
+        ]:
             observed: list[ObservedItem] = []
             digests: dict[str, str] = {}
+            raw_tuples: list[tuple[str, str, dict[str, Any]]] = []
             raw[key] = []
             try:
                 raw_items = listing(method, key)
@@ -1493,26 +1597,48 @@ def discover_tools(
                 # templates; the surface is recorded as not offered, not as empty.
                 result.coverage["unobserved"].append(f"{method} (declared, not implemented)")
                 raw[key] = None
-                return None, None
+                return None, None, None
             for raw_item in raw_items:
                 check_deadline()
                 refuse_session(raw_item)
-                item = check_listed_item(raw_item, identity, secrets)
+                item = check_listed_item(raw_item, identity, secrets, scan_poisoning=False)
                 if item.identity in digests:
                     raise DiscoveryError("duplicate list entry identity")
                 digests[item.identity] = item.digest
                 item.identity = redact_text(item.identity, secrets)
                 observed.append(item)
+                raw_tuples.append((item.identity, item.digest, raw_item))
                 raw[key].append(_mask_exact(raw_item, secrets))
-            return observed, digests
+            return observed, digests, raw_tuples
 
         prompts = templates = None
+        raw_prompt_tuples = raw_template_tuples = None
         if "prompts" in hello["capabilities"]:
-            result.prompts, prompts = surface("prompts/list", "prompts", "name")
+            result.prompts, prompts, raw_prompt_tuples = surface("prompts/list", "prompts", "name")
         if "resources" in hello["capabilities"]:
-            result.resource_templates, templates = surface(
+            result.resource_templates, templates, raw_template_tuples = surface(
                 "resources/templates/list", "resourceTemplates", "uriTemplate"
             )
+        server_poison_risks, server_poison_failures = scan_live_server_surfaces(
+            origin=origin,
+            server_info=hello["serverInfo"],
+            instructions=instructions,
+            prompts=raw_prompt_tuples,
+            resource_templates=raw_template_tuples,
+            secrets=secrets,
+        )
+        result.server_text_risks.extend(
+            risk.model_dump(mode="json") for risk in server_poison_risks
+        )
+        result.scan_failures = list(
+            dict.fromkeys(
+                [
+                    *server_poison_failures,
+                    *(failure for tool_item in result.tools for failure in tool_item.scan_failures),
+                ]
+            )
+        )
+        result.poisoning_scanned = True
         result.declaration_hash = declaration_hash(
             instructions=instructions,
             tool_extensions=extensions,

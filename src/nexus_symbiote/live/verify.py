@@ -48,7 +48,6 @@ from nexus_symbiote.scanners.live_mcp import (
     check_server_hello,
     declaration_hash,
 )
-from nexus_symbiote.scanners.prompt import definition_text_risks
 from nexus_symbiote.utils.secrets import redact_text
 
 _TEXT_RISK_CATEGORIES = frozenset(
@@ -58,6 +57,8 @@ _TEXT_RISK_CATEGORIES = frozenset(
         "invisible_characters",
         "tag_characters",
         "line_separators",
+        "tool_description_poisoning",
+        "instruction_injection",
     }
 )
 # Marks a risk that record_candidate copied from a served descriptor, so a later clean
@@ -368,10 +369,11 @@ class _Declaration:
 
 def _declaration(observation: PinnedObservation) -> _Declaration:
     """Validate the session's server declarations and prepare their redacted display."""
+    from nexus_symbiote.text_poisoning import scan_live_server_surfaces
+
     try:
-        version, server_info, capabilities, instructions, identity = check_server_hello(
-            observation.hello
-        )
+        checked_hello = check_server_hello(observation.hello, scan_poisoning=False)
+        version, server_info, capabilities, instructions, identity = checked_hello
     except DiscoveryError as exc:
         raise _RefusedError("protocol") from exc
     declaration = _Declaration(
@@ -381,18 +383,15 @@ def _declaration(observation: PinnedObservation) -> _Declaration:
         {},
         identity,
     )
-    declaration.text_risks.extend(
-        definition_text_risks(
-            {"serverInfo": observation.hello["serverInfo"]}, "served server identity"
-        )
-    )
+    declaration.text_risks.extend(checked_hello.text_risks)
     if instructions is not None:
-        declaration.text_risks.extend(
-            definition_text_risks({"instructions": instructions}, "served server instructions")
-        )
         declaration.shown["instructions"] = redact_text(instructions)
         declaration.shown["instructions_hash"] = hash_canonical({"instructions": instructions})
-    for key, identity, items in (
+    raw_by_key: dict[str, list[tuple[str, str, dict[str, Any]]] | None] = {
+        "prompts": None,
+        "resource_templates": None,
+    }
+    for key, identity_field, items in (
         ("prompts", "name", observation.prompts),
         ("resource_templates", "uriTemplate", observation.resource_templates),
     ):
@@ -401,23 +400,37 @@ def _declaration(observation: PinnedObservation) -> _Declaration:
             continue
         digests: dict[str, str] = {}
         shown = []
+        raw_tuples: list[tuple[str, str, dict[str, Any]]] = []
         for raw in items:
-            item = check_listed_item(raw, identity)
+            item = check_listed_item(raw, identity_field, scan_poisoning=False)
             digests[item.identity] = item.digest
             declaration.text_risks.extend(
                 RiskAssessment.model_validate(risk) for risk in item.text_risks
             )
+            redacted_id = redact_text(item.identity)
+            raw_tuples.append((redacted_id, item.digest, raw))
             shown.append(
                 {
-                    "identity": redact_text(item.identity),
+                    "identity": redacted_id,
                     "digest": item.digest,
                     "descriptor": item.descriptor,
                 }
             )
+        raw_by_key[key] = raw_tuples
         declaration.lists[key] = digests
         declaration.shown[key] = sorted(
             shown, key=lambda entry: (entry["identity"], entry["digest"])
         )
+    poison_risks, poison_failures = scan_live_server_surfaces(
+        origin=server_info.get("name", "mcp-server"),
+        server_info=observation.hello["serverInfo"],
+        instructions=instructions,
+        prompts=raw_by_key["prompts"],
+        resource_templates=raw_by_key["resource_templates"],
+    )
+    if poison_failures:
+        raise _RefusedError("invalid-descriptor")
+    declaration.text_risks.extend(poison_risks)
     return declaration
 
 
@@ -499,6 +512,7 @@ def _is_valid_endpoint_observation_bom(evidence_bom: AIBOM) -> bool:
         or completeness.scope != "mcp-endpoint-observation"
         or completeness.assurance_level != AssuranceLevel.OBSERVED
         or completeness.scanner_status.get("live-mcp") != "complete"
+        or bool(completeness.scan_failures)
     ):
         return False
     servers = [c for c in evidence_bom.components if isinstance(c, MCPServerComponent)]
@@ -792,6 +806,8 @@ def verify_mcp_servers(
                 if time.monotonic() > deadline:
                     raise SessionDeadlineError("descriptor checks exceeded the deadline")
                 descriptor = check_served_tool(tool)
+                if descriptor.scan_failures:
+                    raise _RefusedError("invalid-descriptor")
                 shown_name = descriptor.display["name"]
                 if shown_name in checked:
                     raise _RefusedError("invalid-descriptor")

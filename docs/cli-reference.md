@@ -593,8 +593,8 @@ nexus-symbiote discover-mcp [OPTIONS] ENDPOINT
 | Option | Description |
 |---|---|
 | `--allowed-origin` `TEXT` | Exact HTTPS origin explicitly approved by the operator (required, repeatable) |
-| `--token-env` `TEXT` | Environment variable holding a bearer token; the token is never written to evidence |
-| `-o`, `--output` `PATH` | Write the observation to this file instead of standard output. |
+| `--token-env` `TEXT` | Environment variable holding a bearer token; redacted from output, though the target server receives the token and can echo it in encoded form |
+| `-o`, `--output` `PATH` | Write the observation to this file instead of standard output (the JSON report includes `scan_failures` for any text-poisoning scan limits and `poisoning_scanned` indicating intake inspection ran). |
 | `--record` | Write a native AgentBOM inventory of a complete observation, for `diff`, instead of the observation report; an incomplete observation writes nothing. |
 | `--server-ref` `TEXT` | Component reference of the observed server in the inventory (default: derived from the endpoint). |
 | `--client-name` `TEXT` | `clientInfo` name sent in `initialize` (default: `nexus-symbiote-discovery`); use your production host's so the server cannot single out the observer. |
