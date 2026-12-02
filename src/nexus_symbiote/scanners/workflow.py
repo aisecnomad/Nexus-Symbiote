@@ -19,6 +19,17 @@ from nexus_symbiote.scanners.source_references import unchanged_by_redaction
 Function = ast.FunctionDef | ast.AsyncFunctionDef
 Target = tuple[Relationship, str]
 _METHODS = {"invoke", "ainvoke", "stream", "astream", "batch", "abatch"}
+_BUILDER_ORIGINS = {"langgraph.graph.StateGraph", "langgraph.graph.state.StateGraph"}
+_WORKFLOW_OPERATIONS = {"add_node", "compile"}
+_FLUENT_METHODS = {
+    "add_node",
+    "add_edge",
+    "add_conditional_edges",
+    "set_entry_point",
+    "set_finish_point",
+    "set_conditional_entry_point",
+    "add_sequence",
+}
 _LABEL = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 _WORKFLOW_NAME = re.compile(r"[A-Za-z0-9_.-](?:[A-Za-z0-9_. -]{0,126}[A-Za-z0-9_.-])?")
 
@@ -58,6 +69,7 @@ class WorkflowReader:
         self.models = models
         self.result = result
         self.direct: set[ast.AST] = set()
+        self.assignment_scopes: dict[ast.AST, str] = {}
         self.steps = 0
         self.overridden: set[tuple[ast.AST, str]] = set()
         self.mutable_uses: Counter[ast.AST] = Counter()
@@ -74,6 +86,17 @@ class WorkflowReader:
                 return None
             node = value
         return node
+
+    def _builder(self, node: ast.AST) -> ast.Call | None:
+        """Recognize an SDK builder behind a direct or fluent receiver for coverage checks."""
+        while isinstance((value := self._value(node)), ast.Call):
+            if self.origin(value.func) in _BUILDER_ORIGINS:
+                return value
+            if not isinstance(value.func, ast.Attribute) or value.func.attr not in _FLUENT_METHODS:
+                return None
+            self._step()
+            node = value.func.value
+        return None
 
     def _tools(self, call: ast.Call) -> set[Target]:
         members: ast.AST | None = call.args[0] if call.args else _keyword(call, "tools")
@@ -234,6 +257,7 @@ class WorkflowReader:
             for stmt in _statements(scope.body):
                 if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value:
                     self.direct.add(stmt.value)
+                    self.assignment_scopes[stmt.value] = scope_key
                 elif isinstance(stmt, Function):
                     self.direct.add(stmt)
                     definitions[stmt.name] += 1
@@ -277,9 +301,8 @@ class WorkflowReader:
                     if (
                         isinstance(nested, ast.Call)
                         and isinstance(nested.func, ast.Attribute)
-                        and nested.func.attr in {"add_node", "compile"}
-                        and isinstance((builder_expr := self._value(nested.func.value)), ast.Call)
-                        and self.origin(builder_expr.func) == "langgraph.graph.StateGraph"
+                        and nested.func.attr in _WORKFLOW_OPERATIONS
+                        and self._builder(nested.func.value) is not None
                     ):
                         self.result.surfaces_excluded.append(
                             f"{self.path}:{nested.lineno}: conditional workflow registration unresolved"
@@ -288,16 +311,30 @@ class WorkflowReader:
             if not isinstance(stmt, (ast.Expr, ast.Return, ast.Assign, ast.AnnAssign)):
                 continue
             call = stmt.value
-            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            if not isinstance(call, ast.Call):
+                continue
+            if (
+                not isinstance(call.func, ast.Attribute)
+                or call.func.attr not in _WORKFLOW_OPERATIONS
+            ):
+                arguments = [*call.args, *(kw.value for kw in call.keywords)]
+                if any(self._builder(value) is not None for value in arguments):
+                    self.result.surfaces_excluded.append(
+                        f"{self.path}:{call.lineno}: workflow builder passed to another call"
+                    )
                 continue
             method = call.func.attr
-            if method not in {"compile", "add_node"}:
+            receiver = self._value(call.func.value)
+            builder = self._builder(receiver) if receiver is not None else None
+            if builder is None:
                 continue
-            builder = self._value(call.func.value)
             if (
-                not isinstance(builder, ast.Call)
-                or self.origin(builder.func) != "langgraph.graph.StateGraph"
+                receiver is not builder
+                or self.assignment_scopes.get(builder, scope_key) != scope_key
             ):
+                self.result.surfaces_excluded.append(
+                    f"{self.path}:{call.lineno}: workflow operation outside direct same-scope registration"
+                )
                 continue
             if (builder, method) in self.overridden:
                 self.result.surfaces_excluded.append(

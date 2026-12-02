@@ -135,6 +135,43 @@ def test_conditional_registration_is_a_gap(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("workflow", "diagnostic"),
+    [
+        (
+            'builder.add_node("first", route).add_node("second", route)\n'
+            'graph = builder.compile(name="chain")\n',
+            "workflow operation outside direct same-scope registration",
+        ),
+        (
+            'graph = builder.add_node("first", route).compile(name="chain")\n',
+            "workflow operation outside direct same-scope registration",
+        ),
+        (
+            'def compile_graph():\n    return builder.compile(name="factory")\n',
+            "workflow operation outside direct same-scope registration",
+        ),
+        (
+            'def register(graph):\n    graph.add_node("route", route)\nregister(builder)\n',
+            "workflow builder passed to another call",
+        ),
+    ],
+)
+def test_unmodelled_builder_operations_report_incomplete_coverage(
+    tmp_path: Path, workflow: str, diagnostic: str
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "agent.py").write_text(
+        "from langgraph.graph.state import StateGraph\n"
+        "def route(state):\n    return state\n"
+        "builder = StateGraph(dict)\n" + workflow,
+        encoding="utf-8",
+    )
+    bom = _scan(project, tmp_path / "bom.json")
+    assert any(diagnostic in gap for gap in bom.metadata.completeness.surfaces_excluded)
+
+
 def test_shadowed_import_and_replaced_registration_method(tmp_path: Path) -> None:
     project = tmp_path / "agent"
     project.mkdir()
