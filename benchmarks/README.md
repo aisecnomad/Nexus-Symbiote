@@ -30,13 +30,6 @@ Unlike the corpus above, it does compare tools, and its report says for every
 score whether it was verified by a run, read from source, or taken from
 documentation.
 
-## AgentBOM-Bench v2.0
-
-`agentbom-bench/` holds the two-tier AgentBOM-Bench v2.0 specification,
-11-tool Tier 1 grading matrix ([REPORT.md](agentbom-bench/REPORT.md)), and the
-offline 46-case Tier 2 adversarial and capabilities lab
-([README.md](agentbom-bench/README.md), [`run_tier2_lab.py`](agentbom-bench/run_tier2_lab.py)).
-
 ## Agent BOM regression fixture
 
 `agent-bom-fixture/` is the 109-item, ten-decoy fixture of the external ten-tool Agent BOM
