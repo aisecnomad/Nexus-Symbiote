@@ -192,6 +192,7 @@ class ScanResult:
     scanner_name: str
     components: list[AnyComponent] = field(default_factory=list)
     dependencies: list[DependencyEdge] = field(default_factory=list)
+    workflow_edges: list[DependencyEdge] = field(default_factory=list, kw_only=True)
     surfaces_scanned: list[str] = field(default_factory=list)
     surfaces_excluded: list[str] = field(default_factory=list)
     accepted_default_exclusions: list[str] = field(

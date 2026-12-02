@@ -1429,6 +1429,9 @@ def scan(
     scanner_status: dict[str, str] = dict.fromkeys(all_scanners, "unknown")
     # AIBOM lookups scan the whole list; a project can declare tens of thousands of
     # tools, so index what this loop adds instead of searching for each component.
+    from nexus_symbiote.scanners.workflow import join_workflow_edges
+
+    workflow_edges = []
     collected: dict[str, Any] = {}
     for name in selected:
         if name == "model":
@@ -1464,6 +1467,7 @@ def scan(
                 source_unmapped_indexes = result.source_unmapped_indexes
                 discovery_verification = result.discovery_verification
             _merge_scan_result(name, result, aibom, collected, scan_failures)
+            workflow_edges.extend(result.workflow_edges)
             surfaces_scanned.extend(result.surfaces_scanned)
             surfaces_excluded.extend(result.surfaces_excluded)
             accepted_default_exclusions.update(result.accepted_default_exclusions)
@@ -1495,6 +1499,7 @@ def scan(
             scan_failures.append(f"{name}: {summary}")
             failures_by[name] = scan_failures[failure_count:]
             scanner_status[name] = "failed"
+    join_workflow_edges(aibom, workflow_edges)
     failure_count, exclusion_count = len(scan_failures), len(surfaces_excluded)
     try:
         # Manifest problems are recorded like collector failures; the inventory is still written.
