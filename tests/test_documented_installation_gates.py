@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).parents[1]
 BASH = shutil.which("bash")
 COMMIT = "a" * 40
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 WHEEL = f"nexus_symbiote-{VERSION}-py3-none-any.whl"
 WHEEL_BYTES = b"reviewed-wheel\n"
 

@@ -17,9 +17,9 @@ from tests.support import ROOT, load_script, scaling_ratio
 def test_version_and_spdx_license_expression_are_aligned() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     citation = yaml.safe_load((ROOT / "CITATION.cff").read_text(encoding="utf-8"))
-    assert nexus_symbiote.__version__ == "0.2.0"
-    assert pyproject["project"]["version"] == "0.2.0"
-    assert str(citation["version"]) == "0.2.0"
+    assert nexus_symbiote.__version__ == "0.3.0"
+    assert pyproject["project"]["version"] == "0.3.0"
+    assert str(citation["version"]) == "0.3.0"
     assert pyproject["project"]["license"] == (
         "MIT AND Apache-2.0 AND Community-Spec-1.0 AND CC-BY-3.0"
     )
