@@ -1324,6 +1324,24 @@ def redact_oauth_scope(value: str) -> str:
     return REDACTED
 
 
+def _schemeless_secret_locator(norm: str) -> bool:
+    """Whether a network-path reference ``//authority/path`` hides a secret or invalid port."""
+    if not norm.startswith("//"):
+        return False
+    try:
+        parts = urlsplit(norm)
+        _ = parts.port
+    except ValueError:
+        return True
+    return (
+        not parts.hostname
+        or origin_hides_secret(norm, parts)
+        or _secret_path(parts.path)
+        or has_bare_secret_segment(parts.path)
+        or _webhook_route(norm)
+    )
+
+
 def _redact_oauth_spelling(value: str) -> str:
     # Backslashes are outside the OAuth scope grammar. Browsers may treat them as
     # URL separators where urlsplit considers them part of the host.
@@ -1335,9 +1353,9 @@ def _redact_oauth_spelling(value: str) -> str:
     # scope they reduced in part. Normalize per whitespace-delimited scope token so distinct
     # scopes never fuse across spaces, while re-checking the space-joined phrase for
     # multi-word assignments or CLI flags.
-    norm_words = [norm for word in shown.split() if (norm := normalize_credential(word))]
-    norm_phrase = " ".join(norm_words)
-    check_phrase = len(norm_words) > 1 or (bool(norm_words) and "://" not in norm_words[0])
+    word_pairs = [(word, norm) for word in shown.split() if (norm := normalize_credential(word))]
+    norm_phrase = " ".join(norm for _, norm in word_pairs)
+    check_phrase = len(word_pairs) > 1 or (bool(word_pairs) and "://" not in word_pairs[0][0])
     if (
         holds_token_shape(shown, require_sk_boundary=True)
         or _SCHEMELESS_USERINFO.search(shown)
@@ -1346,8 +1364,12 @@ def _redact_oauth_spelling(value: str) -> str:
             holds_token_shape(norm, require_sk_boundary=True)
             or glued_token(norm)
             or _SCHEMELESS_USERINFO.search(norm)
-            or ("://" not in norm and (_webhook_route(norm) or redact_text(norm) != norm))
-            for norm in norm_words
+            or _schemeless_secret_locator(norm)
+            or (
+                "://" not in word
+                and ("://" in norm or _webhook_route(norm) or redact_text(norm) != norm)
+            )
+            for word, norm in word_pairs
         )
     ):
         return REDACTED

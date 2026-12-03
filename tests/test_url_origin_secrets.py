@@ -594,3 +594,25 @@ def test_idna_dot_tokens_prefixed_credential_schemes_and_spaced_disguised_assign
     assert _clean_url(spaced_model) == spaced_model
     assert _clean_url(spaced_s3) == spaced_s3
     assert _clean_url("https://example.com/pass%C2%ADword:%20hunter29/agent.tgz") is None
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("https：//hooks.slack.com/services/T00000000/B00000000/onlywordshere", REDACTED),
+        ("https:\u00ad//hooks.slack.com/services/T00000000/B00000000/onlywordshere", REDACTED),
+        ("https：//catalog.example/Zq3Lm9Vx2Rt7Ky4W", REDACTED),
+        ("https:\u00ad//catalog.example/Zq3Lm9Vx2Rt7Ky4W", REDACTED),
+        ("https：//admin:SecretPass12/read", REDACTED),
+        ("https:\u00ad//admin:SecretPass12/read", REDACTED),
+        ("//admin:SecretPass12/read", REDACTED),
+        ("//admin:hunter2/read", REDACTED),
+        ("//catalog.example/Zq3Lm9Vx2Rt7Ky4W", REDACTED),
+        ("//catalog.example/Zq3Lm9Vx\u00ad2Rt7Ky4W", REDACTED),
+        ("//catalog.example:8443/auth/read", "//catalog.example:8443/auth/read"),
+    ],
+)
+def test_oauth_scope_redacts_disguised_scheme_delimiters_and_schemeless_secret_locators(
+    scope: str, expected: str
+) -> None:
+    assert redact_oauth_scope(scope) == expected
