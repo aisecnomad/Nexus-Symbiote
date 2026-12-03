@@ -538,3 +538,59 @@ def test_rag_preserves_multiword_titles_and_withholds_disguised_name_assignments
     ]
     assert redact_url("https://api.example.com;password=hunter29/v1") == "[redacted-url]"
     assert redact_url("http://token-service:8080/v1") == "http://token-service:8080"
+
+
+def test_idna_dot_tokens_prefixed_credential_schemes_and_spaced_disguised_assignments(
+    tmp_path: Path,
+) -> None:
+    from nexus_symbiote.spdx_profiles import _clean_url
+
+    for endpoint in (
+        "https://eyJhbGciOiJIUzI1\u3002eyJzdWIiOiIxMjM0.example.com/v1",
+        "https://SG\u3002AbCdEfGhIjKlMnOp\u3002QrStUvWxYz012345.example.com/v1",
+        "//ｓｋ－1234567890123456789012.example.com/v1",
+        "x-api-key://hunter29.example.com/v1",
+        "my-password://hunter29.example.com/v1",
+        "client-secret://hunter29.example.com/v1",
+    ):
+        assert CycloneDXGenerator._service_endpoint(endpoint) is None
+
+    for benign_scheme_url, expected_origin in (
+        ("valkey://cache.example.com:6379/0", "valkey://cache.example.com:6379"),
+        ("git+https://git.example.com/org/repo.git", "git+https://git.example.com"),
+    ):
+        assert redact_url(benign_scheme_url) == expected_origin
+
+    assert redact_url("https://dp\u3002pt\u3002" + "a" * 40 + ".example.com/v1") == "[redacted-url]"
+    assert redact_url("client-secret://hunter29.example.com/v1") == "[redacted-url]"
+
+    for scope in (
+        "https://ya29\u3002abcdefghij0123456789abcd.example.com/v1",
+        "my-password://hunter29.example.com/v1",
+        "ｐａｓｓｗｏｒｄ: hunter29",
+        "pass\u00adword: hunter29",
+        "ＡＰＩ＿ＫＥＹ = pw-cccccccccccc",
+        "--pass\u00adword hunter29",
+        "https://catalog.example/read Bearer\u00ad SecretToken123456",
+    ):
+        assert redact_oauth_scope(scope) == REDACTED
+
+    sources = [
+        {"name": "docs ｐａｓｓｗｏｒｄ: hunter29"},
+        {"name": "docs pass\u00adword: hunter29"},
+        {"name": "docs ＡＰＩ＿ＫＥＹ = pw-cccccccccccc"},
+        {"name": "docs --pass\u00adword hunter29"},
+    ]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    components = RAGScanner().scan(tmp_path).components
+    assert [(c.bom_ref, c.name) for c in components] == [
+        (f"rag:rag_config.json#{idx}", "[redacted]") for idx in range(4)
+    ]
+
+    spaced_model = (
+        "https://example.com/My%20Model%20Release%202026%20Knowledge%20Base/m.safetensors"
+    )
+    spaced_s3 = "s3://bucket/Customer%20Support%20Dataset%202026/train.parquet"
+    assert _clean_url(spaced_model) == spaced_model
+    assert _clean_url(spaced_s3) == spaced_s3
+    assert _clean_url("https://example.com/pass%C2%ADword:%20hunter29/agent.tgz") is None

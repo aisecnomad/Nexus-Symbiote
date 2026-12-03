@@ -374,12 +374,15 @@ class CycloneDXGenerator(Generator):
                 return None
             return url
         hostport = parts.netloc.rpartition("@")[2]
+        norm_hostport = normalize_credential(hostport).replace("\u3002", ".")
         try:
             valid_authority = bool(parts.hostname) and (parts.port is None or parts.port >= 0)
         except ValueError:
             valid_authority = False
-        hidden = not parts.scheme and holds_token_shape(
-            hostport, require_sk_boundary=True, host=True
+        hidden = not parts.scheme and (
+            holds_token_shape(hostport, require_sk_boundary=True, host=True)
+            or holds_token_shape(norm_hostport, require_sk_boundary=True, host=True)
+            or glued_token(norm_hostport, host=True)
         )
         if (
             not valid_authority
@@ -387,7 +390,7 @@ class CycloneDXGenerator(Generator):
             or UNSAFE_TEXT.search(parts.netloc)
             or any(ignored_credential_char(ch) for ch in parts.netloc)
             or hidden
-            or _has_bare_secret_segment(normalize_credential(hostport))
+            or _has_bare_secret_segment(norm_hostport)
             or origin_hides_secret(url, parts)
         ):
             return None

@@ -56,6 +56,7 @@ _FLAG = re.compile(
 )
 # A mapping key that _ASSIGNMENT would read as the name in `name: value`.
 _CREDENTIAL_KEY = re.compile(rf"(?i){_CREDENTIAL_KEYWORD}\Z")
+_SCHEME_CREDENTIAL_KEY = re.compile(rf"(?i)(?:^|[-+.]){_CREDENTIAL_KEYWORD}\Z")
 _AUTHORIZATION_KEY = re.compile(r"(?i)(?:proxy-)?authorization")
 _COOKIE_KEY = re.compile(r"(?i)(?:set-)?cookie")
 _SCHEME_AND_VALUE = re.compile(r"([A-Za-z0-9-]{1,32})(\s++)(\S.*+)", re.DOTALL)
@@ -362,7 +363,7 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
         if (
             typed.lower() != parts.scheme
             or not _SCHEME_WORD.fullmatch(typed)
-            or _CREDENTIAL_KEY.fullmatch(typed) is not None
+            or _SCHEME_CREDENTIAL_KEY.search(typed) is not None
             or glued_token(typed)
             or holds_token_shape(typed)
             or _secret_path(typed)
@@ -370,8 +371,8 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
         ):
             return True
     host = parts.netloc.rpartition("@")[2]
-    norm_host = normalize_credential(host)
-    norm_hostname = normalize_credential(parts.hostname or "")
+    norm_host = normalize_credential(host).replace("\u3002", ".")
+    norm_hostname = normalize_credential(parts.hostname or "").replace("\u3002", ".")
     return (
         "%" in host
         or ";" in host
@@ -1332,16 +1333,21 @@ def _redact_oauth_spelling(value: str) -> str:
     # A token glued to a letter or digit, user information in a URL without a scheme, or a
     # webhook route written without one passes the rules below, also in what remains of a
     # scope they reduced in part. Normalize per whitespace-delimited scope token so distinct
-    # scopes never fuse across spaces.
+    # scopes never fuse across spaces, while re-checking the space-joined phrase for
+    # multi-word assignments or CLI flags.
+    norm_words = [norm for word in shown.split() if (norm := normalize_credential(word))]
+    norm_phrase = " ".join(norm_words)
+    check_phrase = len(norm_words) > 1 or (bool(norm_words) and "://" not in norm_words[0])
     if (
         holds_token_shape(shown, require_sk_boundary=True)
         or _SCHEMELESS_USERINFO.search(shown)
+        or (check_phrase and redact_text(norm_phrase) != norm_phrase)
         or any(
-            holds_token_shape((norm := normalize_credential(word)), require_sk_boundary=True)
+            holds_token_shape(norm, require_sk_boundary=True)
             or glued_token(norm)
             or _SCHEMELESS_USERINFO.search(norm)
             or ("://" not in norm and (_webhook_route(norm) or redact_text(norm) != norm))
-            for word in shown.split()
+            for norm in norm_words
         )
     ):
         return REDACTED

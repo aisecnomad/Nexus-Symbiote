@@ -931,10 +931,17 @@ class RAGScanner(Scanner):
             glued_token(name := redact_text(declared_name))
             or ((unquoted := unquote(unquote(name))) != name and redact_text(unquoted) != unquoted)
             or glued_token(unquoted)
+            or redact_text(
+                norm_phrase := " ".join(
+                    norm_words := [
+                        norm for part in unquoted.split() if (norm := normalize_credential(part))
+                    ]
+                )
+            )
+            != norm_phrase
             or any(
                 glued_token(norm) or _has_bare_secret_segment(norm) or redact_text(norm) != norm
-                for part in unquoted.split()
-                if (norm := normalize_credential(part))
+                for norm in norm_words
             )
         ):
             # redact_text takes a token only where a word starts; one glued to a word

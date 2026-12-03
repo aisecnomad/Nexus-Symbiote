@@ -204,17 +204,23 @@ def _clean_url(value: Any, *, legacy: bool = False) -> str | None:
     if parts.path:
         spelling = parts.path
         for _ in range(3):
-            norm_segments = [normalize_credential(seg) for seg in spelling.split("/")]
+            seg_words = [
+                [norm for word in raw_seg.split() if (norm := normalize_credential(word))]
+                for raw_seg in spelling.split("/")
+            ]
             if (
                 REDACTED in redact_text(spelling)
                 or holds_token_shape(spelling, require_sk_boundary=True)
                 or any(
-                    REDACTED in redact_text(seg)
-                    or holds_token_shape(seg, require_sk_boundary=True)
-                    or glued_token(seg)
-                    or has_bare_secret_segment(seg)
-                    for seg in norm_segments
-                    if seg
+                    REDACTED in redact_text(" ".join(words))
+                    or any(
+                        holds_token_shape(word, require_sk_boundary=True)
+                        or glued_token(word)
+                        or has_bare_secret_segment(word)
+                        for word in words
+                    )
+                    for words in seg_words
+                    if words
                 )
                 or _webhook_route(urlunsplit((scheme, parts.netloc, spelling, "", "")))
             ):
