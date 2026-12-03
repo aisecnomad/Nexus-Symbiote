@@ -312,7 +312,9 @@ class CycloneDXGenerator(Generator):
             valid_authority = bool(parts.hostname) and (parts.port is None or parts.port >= 0)
         except ValueError:
             valid_authority = False
-        hidden = not parts.scheme and holds_token_shape(hostport, require_sk_boundary=True)
+        hidden = not parts.scheme and holds_token_shape(
+            hostport, require_sk_boundary=True, host=True
+        )
         if (
             not valid_authority
             or "\\" in parts.netloc

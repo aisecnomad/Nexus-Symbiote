@@ -14,7 +14,7 @@ import ast
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from nexus_symbiote.core.enums import RiskSeverity, TrustTier
 from nexus_symbiote.core.hashing import hash_bytes, hash_canonical
@@ -914,7 +914,7 @@ class RAGScanner(Scanner):
             raise _SourceError("invalid RAG source name")
         elif len(declared_name) > _MAX_NAME:
             raise _SourceError(f"RAG source name exceeds {_MAX_NAME} characters")
-        elif glued_token(name := redact_text(declared_name)):
+        elif glued_token(name := redact_text(declared_name)) or glued_token(unquote(name)):
             # redact_text takes a token only where a word starts; one glued to a word
             # before it withholds the whole name.
             name, bom_ref = _REDACTED, f"rag:{relative}#{index}"

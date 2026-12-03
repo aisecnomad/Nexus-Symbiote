@@ -117,24 +117,40 @@ _DISTINCT_SHAPES = rf"{_OTHER_DISTINCT_SHAPES}|sk-(?:{_SK_BODY})"
 _JWT = r"eyJ[\w-]{8,}+\.[\w-]{8,}+(?:\.[\w-]++)?"
 # Credential formats with a fixed prefix. sk- also names ordinary things
 # (sk-learn-classifier), so it counts only at a word boundary.
-TOKEN_SHAPE = re.compile(
-    rf"(?<![\w-])(?:{_JWT}|sk-[\w-]{{20,}}+|(?:AKIA|ASIA)[A-Z0-9]{{16}})"
+_AWS_KEY_ID = r"(?:AKIA|ASIA)[A-Z0-9]{16}"
+_HOST_TOKEN_SHAPE = re.compile(
+    rf"(?<![\w-])(?:{_JWT}|sk-[\w-]{{20,}}+)"
     rf"|(?<![A-Za-z0-9])(?:{_DISTINCT_SHAPES})"
 )
+# Host labels can contain an ordinary region name longer than a key ID. Other
+# metadata can concatenate a real ID with unrelated letters on either side.
+TOKEN_SHAPE = re.compile(rf"{_HOST_TOKEN_SHAPE.pattern}|(?<![\w-]){_AWS_KEY_ID}")
 # Names matched against other evidence keep sk-... forms; a distinct token is redacted.
 _NAMED_TOKEN = re.compile(rf"(?<![\w-]){_JWT}|(?<![A-Za-z0-9])(?:{_DISTINCT_SHAPES})")
 # The same shapes with no boundary before them: a credential glued to a prefix, as in
 # "prod-sk-ant-...", "1ghp_..." or "xAKIA...". The sk- form also needs two digits, so a
 # plain name such as disk-management-service-v2 does not read as one.
-_EMBEDDED_TOKEN = re.compile(rf"(?:AKIA|ASIA)[A-Z0-9]{{16}}|(?:{_OTHER_DISTINCT_SHAPES})")
+# A geographical label can start with ASIA and span an ID. Exempt the complete
+# region word only; an unrelated trailing letter or digit cannot make an ID public.
+_ASIA_REGION = r"(?<![A-Za-z0-9])ASIAPACIFIC(?:NORTH|SOUTH)(?:EAST|WEST)[0-9]{1,2}(?![A-Za-z0-9])"
+_HOST_EMBEDDED_TOKEN = re.compile(rf"(?!{_ASIA_REGION}){_AWS_KEY_ID}|(?:{_OTHER_DISTINCT_SHAPES})")
+_EMBEDDED_TOKEN = re.compile(rf"{_AWS_KEY_ID}|(?:{_OTHER_DISTINCT_SHAPES})")
 _EMBEDDED_SK = re.compile(rf"sk-(?:{_SK_BODY})")
 _DISTINCT_SK_BODY = re.compile(_SK_BODY)
 _TOKEN_SEGMENT = re.compile(r"[\w-]++")
+# Dated service labels qualify only as whole host segments. Other sk- bodies,
+# including a provider token beside either service name, retain the usual checks.
+_DATED_SERVICE_LABEL = re.compile(
+    r"(?i:dask-(?:scheduler|worker)|msk-broker)(?:-[0-9]{1,4})?"
+    r"-[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?:-[0-9]{1,2})?"
+)
 # A complete public package word can end in the two letters of the key prefix.
 # Treat that lexical component as a unit. A specific provider marker with an
 # opaque body still supplies independent evidence, even after one of these words.
 _REGISTRY_SK_START = re.compile(
-    r"(?P<word>(?<![A-Za-z0-9])(?i:desk|disk|dusk|flask|husk|kiosk|mask|multitask|risk|task|tusk)-)|sk-"
+    r"(?P<word>(?<![A-Za-z0-9])(?i:ask|asterisk|brisk|cask|desk|disk|dusk|flask|harddisk|"
+    r"husk|kiosk|mask|multitask|mydisk|netdisk|obelisk|ramdisk|risk|subtask|task|tusk|"
+    r"vdisk|whisk)-)|sk-"
 )
 _PROVIDER_SK_BODY = re.compile(
     r"(?:(?:or-v1|lf)-[A-Za-z0-9_-]{20}|ant-[\w-]{20}|(?:proj|svcacct|admin)-[A-Za-z0-9]{20})"
@@ -161,9 +177,10 @@ def normalize_credential(value: str) -> str:
     return "".join(char for char in text if not ignored_credential_char(char))
 
 
-def holds_token_shape(text: str, *, require_sk_boundary: bool = False) -> bool:
+def holds_token_shape(text: str, *, require_sk_boundary: bool = False, host: bool = False) -> bool:
     """Find token shapes, optionally distinguishing a generic sk- prefix from a word suffix."""
-    if _EMBEDDED_TOKEN.search(text) or (not require_sk_boundary and _EMBEDDED_SK.search(text)):
+    embedded = _HOST_EMBEDDED_TOKEN if host else _EMBEDDED_TOKEN
+    if embedded.search(text) or (not require_sk_boundary and _EMBEDDED_SK.search(text)):
         return True
     if "sk-" not in text and "eyJ" not in text:
         return False
@@ -171,6 +188,8 @@ def holds_token_shape(text: str, *, require_sk_boundary: bool = False) -> bool:
     # can tell us anything new about the remaining length and digit count.
     for segment in _TOKEN_SEGMENT.finditer(text):
         start, end = segment.span()
+        if host and _DATED_SERVICE_LABEL.fullmatch(text, start, end):
+            continue
         if require_sk_boundary:
             key = -1
             for match in _REGISTRY_SK_START.finditer(text, start, end):
@@ -267,6 +286,9 @@ _URL_TABS = str.maketrans("", "", "\t\r\n")
 
 # Eight digits in a row: a glued generic sk- body that reads as key material.
 _KEY_DIGITS = re.compile(r"\d{8}")
+# Separators may split a credential body but are not evidence by themselves. Registry
+# words ending in ``sk`` are removed above before this compact form is considered.
+_KEY_BODY_SEPARATORS = str.maketrans("", "", "-_")
 
 
 # A scheme split into chunks by its separators is read whole for a mixed-case run.
@@ -278,7 +300,7 @@ def _mixed_case_run(text: str) -> bool:
     return len(text) >= 16 and text != text.lower() and text != text.upper()
 
 
-def glued_token(text: str) -> bool:
+def glued_token(text: str, *, host: bool = False) -> bool:
     """Whether ``text`` holds a credential format, even glued to a word before it.
 
     A word such as task- or disk- ends in the key prefix's letters, so after one only a
@@ -288,12 +310,16 @@ def glued_token(text: str) -> bool:
     ``_secret_path`` reads as a credential, as prod-sk-<20 digits> does and
     whisk-service-prod-v2-01 does not. Each word is read once, in linear time.
     """
-    if TOKEN_SHAPE.search(text) or _EMBEDDED_TOKEN.search(text):
+    token = _HOST_TOKEN_SHAPE if host else TOKEN_SHAPE
+    embedded = _HOST_EMBEDDED_TOKEN if host else _EMBEDDED_TOKEN
+    if token.search(text) or embedded.search(text):
         return True
     if "sk-" not in text and "eyJ" not in text:
         return False
     for segment in _TOKEN_SEGMENT.finditer(text):
         start, end = segment.span()
+        if host and _DATED_SERVICE_LABEL.fullmatch(text, start, end):
+            continue
         key = -1
         for match in _REGISTRY_SK_START.finditer(text, start, end):
             if match.lastgroup == "word":
@@ -305,7 +331,13 @@ def glued_token(text: str) -> bool:
             if key < 0:
                 key = match.end()
         if key >= 0 and end - key >= 20:
-            if _KEY_DIGITS.search(text, key, end) or _secret_path(text[key:end]):
+            body = text[key:end]
+            compact = body.translate(_KEY_BODY_SEPARATORS)
+            if (
+                _KEY_DIGITS.search(body)
+                or _secret_path(body)
+                or (compact != body and (_KEY_DIGITS.search(compact) or _secret_path(compact)))
+            ):
                 return True
         jwt = text.find("eyJ", start, end)
         if jwt >= 0 and end - jwt >= 11 and _JWT_PAYLOAD_START.match(text, end):
@@ -336,7 +368,7 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
         ):
             return True
     host = parts.netloc.rpartition("@")[2]
-    return "%" in host or glued_token(normalize_credential(host))
+    return "%" in host or glued_token(normalize_credential(host), host=True)
 
 
 def redact_url(value: str) -> str:
