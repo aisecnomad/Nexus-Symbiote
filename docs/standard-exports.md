@@ -36,7 +36,7 @@ When cyclonedx-python-lib reads a BOM without a timestamp, it writes the current
 | Repository scan | `metadata.lifecycles` | `pre-build`: configuration read from a repository describes what is planned to run. |
 | `metadata.authors` | `metadata.authors` | Exported when set; `scan` sets none. |
 
-Risk findings, capabilities, authorizations, trust tiers, assurance levels and deployment profiles have no standard field and stay in the extension. Remote MCP servers and A2A endpoints are components, not CycloneDX `services`, and models have no `modelCard`.
+Risk findings, capabilities, authorizations, trust tiers, assurance levels and deployment profiles have no standard field and stay in the extension. In projection 2 (`scan -f cyclonedx`), remote MCP servers and A2A endpoints are components rather than CycloneDX `services` and models have no `modelCard`; projection 3 (`export-standard -f cyclonedx`) additionally emits sanitized `services[].endpoints`, `modelCard`, `pedigree` and `licenses`.
 
 ## SPDX 3.0.1
 

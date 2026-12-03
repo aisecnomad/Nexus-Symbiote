@@ -45,7 +45,13 @@ from nexus_symbiote.scanners.source_binding import (
     whatwg_form,
 )
 from nexus_symbiote.utils.confined import ConfinedCollection, fold_name
-from nexus_symbiote.utils.secrets import glued_token, redact_text, redact_url
+from nexus_symbiote.utils.secrets import (
+    glued_token,
+    ignored_credential_char,
+    normalize_credential,
+    redact_text,
+    redact_url,
+)
 from nexus_symbiote.utils.terminal import neutralize
 
 RAG_CONFIG_PATTERNS = {
@@ -241,7 +247,12 @@ def _exported_uri(raw: str) -> tuple[str, bool]:
             # WHATWG parsers end the host at a backslash; urlsplit does not. A host
             # with a long run that mixes cases and digits is withheld, as for datasets.
             netloc = urlsplit(value).netloc
-            odd = "\\" in netloc or _has_bare_secret_segment(netloc.rpartition("@")[2])
+            hostport = netloc.rpartition("@")[2]
+            odd = (
+                "\\" in netloc
+                or any(ignored_credential_char(ch) for ch in hostport)
+                or _has_bare_secret_segment(normalize_credential(hostport))
+            )
         except ValueError:
             odd = True
         exported = "[redacted-url]" if odd else redact_url(value)
@@ -536,7 +547,9 @@ class RAGScanner(Scanner):
                 unbound = beyond_origin(raw, ORIGIN_PATHS)
                 if value != _REDACTED and (
                     len(value) > _MAX_NAME
-                    or _has_bare_secret_segment(urlsplit(raw).netloc.rpartition("@")[2])
+                    or _has_bare_secret_segment(
+                        normalize_credential(urlsplit(raw).netloc.rpartition("@")[2])
+                    )
                     or redact_text(value) != value
                 ):
                     value, unbound = _REDACTED, True
@@ -914,7 +927,12 @@ class RAGScanner(Scanner):
             raise _SourceError("invalid RAG source name")
         elif len(declared_name) > _MAX_NAME:
             raise _SourceError(f"RAG source name exceeds {_MAX_NAME} characters")
-        elif glued_token(name := redact_text(declared_name)) or glued_token(unquote(name)):
+        elif (
+            glued_token(name := redact_text(declared_name))
+            or glued_token(unquote(name))
+            or any(glued_token(normalize_credential(part)) for part in unquote(name).split())
+            or _has_bare_secret_segment(normalize_credential(unquote(name)))
+        ):
             # redact_text takes a token only where a word starts; one glued to a word
             # before it withholds the whole name.
             name, bom_ref = _REDACTED, f"rag:{relative}#{index}"

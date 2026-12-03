@@ -1322,7 +1322,13 @@ def _redact_oauth_spelling(value: str) -> str:
         holds_token_shape(shown, require_sk_boundary=True)
         or glued_token(normalize_credential(shown))
         or _SCHEMELESS_USERINFO.search(shown)
-        or any("://" not in word and _webhook_route(word) for word in shown.split())
+        or any(
+            holds_token_shape((norm := normalize_credential(word)), require_sk_boundary=True)
+            or glued_token(norm)
+            or _SCHEMELESS_USERINFO.search(norm)
+            or ("://" not in norm and (_webhook_route(norm) or redact_text(norm) != norm))
+            for word in shown.split()
+        )
     ):
         return REDACTED
     return shown
@@ -1365,8 +1371,8 @@ def _webhook_route(text: str) -> bool:
         parts = urlsplit(text if text.startswith("//") or "://" in text else "//" + text)
     except ValueError:
         return False
-    host = unquote(parts.hostname or "").rstrip(".").lower()
-    path = unquote(parts.path).lower()
+    host = normalize_credential(unquote(parts.hostname or "")).rstrip(".").lower()
+    path = normalize_credential(unquote(parts.path)).lower()
     return path not in {"", "/"} and (
         host in _WEBHOOK_HOSTS
         or any(
@@ -1384,20 +1390,23 @@ def _shown_scope(value: str) -> str:
         return value
     try:
         parsed = urlsplit(value)
+        _ = parsed.port
     except ValueError:
         return redacted
     if parsed.scheme and parsed.netloc and origin_hides_secret(value, parsed):
         return REDACTED
     # Scope URIs name the permission in their path, which redact_text would omit.
     locator = parsed.netloc + parsed.path
+    norm_path = normalize_credential(parsed.path)
     if (
         parsed.scheme
         and parsed.netloc
         and parsed.hostname
         and "\\" not in parsed.netloc
-        and not any(char in "@?#" or char.isspace() for char in value)
+        and not any(char in "@?#" or ignored_credential_char(char) for char in value)
         and redact_text(locator) == locator
-        and not _secret_path(parsed.path)
+        and redact_text(norm_path) == norm_path
+        and not _secret_path(norm_path)
         and not _webhook_route(value)
     ):
         return value

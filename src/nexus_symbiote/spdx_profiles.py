@@ -30,7 +30,15 @@ from nexus_symbiote.core.models import (
 )
 from nexus_symbiote.policy import parse_yaml_mapping
 from nexus_symbiote.utils.confined import ConfinedCollection
-from nexus_symbiote.utils.secrets import REDACTED, redact_text, redact_url
+from nexus_symbiote.utils.secrets import (
+    REDACTED,
+    _webhook_route,
+    glued_token,
+    holds_token_shape,
+    normalize_credential,
+    redact_text,
+    redact_url,
+)
 from nexus_symbiote.utils.terminal import neutralize
 
 MAX_AGENT_YAML_BYTES: Final[int] = 256 * 1024
@@ -192,8 +200,15 @@ def _clean_url(value: Any, *, legacy: bool = False) -> str | None:
     # A token-shaped host is a secret even though the path check below passes.
     if redact_url(candidate) == "[redacted-url]":
         return None
-    if parts.path and REDACTED in redact_text(unquote(parts.path)):
-        return None
+    if parts.path:
+        unquoted_path = unquote(parts.path)
+        if (
+            REDACTED in redact_text(unquoted_path)
+            or holds_token_shape(unquoted_path, require_sk_boundary=True)
+            or glued_token(normalize_credential(unquoted_path))
+            or _webhook_route(candidate)
+        ):
+            return None
     rebuilt = urlunsplit((scheme, parts.netloc, parts.path, "", ""))
     pattern = _PREVIOUS_URL_RE if legacy else _SAFE_URL_RE
     return rebuilt if pattern.fullmatch(rebuilt) else None
