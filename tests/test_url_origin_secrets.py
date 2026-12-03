@@ -437,9 +437,104 @@ def test_spdx_clean_url_refuses_glued_tokens_and_webhook_paths() -> None:
 
     assert _clean_url("https://example.com/1ghp_" + "a" * 36 + "/agent.tgz") is None
     assert _clean_url("https://example.com/AKIAIOSFOD%C2%ADNN7EXAMPLE/agent.tgz") is None
+    assert _clean_url("https://example.com/%2541KIAIOSFODNN7EXAMPLE/agent.tgz") is None
+    assert _clean_url("https://example.com/pass%C2%ADword=hunter29/agent.tgz") is None
+    assert (
+        _clean_url(
+            "https://example.com/"
+            "%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=hunter29"
+            "/agent.tgz"
+        )
+        is None
+    )
+    assert _clean_url("https://example.com/Zq3Lm9Vx2Rt7%C2%ADKy4Wp8Hs6Nd1/agent.tgz") is None
     assert _clean_url("https://hooks.slack.com/services/T00000000/B00000000/onlywordshere") is None
+    assert _clean_url("https://discord.com/api/%2577ebhooks/1/onlywordshere") is None
+    assert _clean_url("https://api.example.com;password=hunter29/v1") is None
     commit_url = (
         "https://huggingface.co/org/model/resolve/"
         "0e9e39f249a16976918f6564b8830bc894c89659/model.safetensors"
     )
     assert _clean_url(commit_url) == commit_url
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "mailto:alice：hunter29@example.com",
+        "tel:admin：hunter2＠pbx.example.com",
+        "urn:id:admin：hunter2＠db.example.com",
+        "mailto:team@admin:SecretPass12",
+        "mailto:ops@ｐａｓｓｗｏｒｄ=hunter29.example.com",
+        "tel:+1-555-123-4567;key=hunter29",
+        "tel:+1-555-123-4567;postd=98765432",
+        "https://api.example.com;password=hunter29/v1",
+        "password://hunter29.example.com/v1",
+    ],
+)
+def test_cyclonedx_rejects_nfkc_delimiters_semicolon_authorities_and_credential_schemes(
+    endpoint: str,
+) -> None:
+    assert CycloneDXGenerator._service_endpoint(endpoint) is None
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        (
+            "https://hooks\u3002slack\u3002com/services/T00000000/B00000000/onlywordshere",
+            "https://hooks\u3002slack\u3002com",
+        ),
+        ("tel:+1-555-123-4567;ext=123", "tel:+1-555-123-4567;ext=123"),
+        ("mailto:user+tag@sub.example.com", "mailto:user+tag@sub.example.com"),
+        ("http://token-service:8080/v1", "http://token-service:8080/v1"),
+    ],
+)
+def test_cyclonedx_handles_idna_webhook_dots_and_preserves_tel_ext_and_service_ports(
+    endpoint: str, expected: str
+) -> None:
+    assert CycloneDXGenerator._service_endpoint(endpoint) == expected
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("read:key JournalEntry.ReadWrite", "read:key JournalEntry.ReadWrite"),
+        ("read:gpg_key JiraProject.ReadOnly", "read:gpg_key JiraProject.ReadOnly"),
+        ("survey JenkinsBuild.ReadWrite", "survey JenkinsBuild.ReadWrite"),
+        ("https://discord\uff61com/api/webhooks/1/onlywordshere", "https://discord\uff61com"),
+        ("hooks\u3002slack\u3002com/services/T00000000/B00000000/onlywordshere", REDACTED),
+        ("https://ｐａｓｓｗｏｒｄ=hunter29.example.com/read", REDACTED),
+        ("https://pass\u00adword=hunter29.example.com/read", REDACTED),
+        ("https://ｐａｓｓｗｏｒｄ=hunter29.example.com", REDACTED),
+        ("password://hunter29.example.com/v1", REDACTED),
+        ("https://admin:hunter2/read", "[redacted-url]"),
+    ],
+)
+def test_oauth_scope_preserves_multi_scope_pairs_and_redacts_idna_or_nfkc_authority_secrets(
+    scope: str, expected: str
+) -> None:
+    assert redact_oauth_scope(scope) == expected
+
+
+def test_rag_preserves_multiword_titles_and_withholds_disguised_name_assignments(
+    tmp_path: Path,
+) -> None:
+    sources = [
+        {"name": "Internal Engineering Docs 2026"},
+        {"name": "Customer Support Knowledge Base v2"},
+        {"name": "docs ＡＰＩ＿ＫＥＹ=pw-cccccccccccc"},
+        {"name": "docs pass\u00adword=hunter29"},
+        {"name": "docs %70assword=hunter29"},
+    ]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    components = RAGScanner().scan(tmp_path).components
+    assert [(c.bom_ref, c.name) for c in components] == [
+        ("rag:Internal Engineering Docs 2026", "Internal Engineering Docs 2026"),
+        ("rag:Customer Support Knowledge Base v2", "Customer Support Knowledge Base v2"),
+        ("rag:rag_config.json#2", "[redacted]"),
+        ("rag:rag_config.json#3", "[redacted]"),
+        ("rag:rag_config.json#4", "[redacted]"),
+    ]
+    assert redact_url("https://api.example.com;password=hunter29/v1") == "[redacted-url]"
+    assert redact_url("http://token-service:8080/v1") == "http://token-service:8080"

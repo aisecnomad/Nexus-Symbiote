@@ -105,6 +105,11 @@ CREDENTIAL_CRYPTO_PROPERTIES: dict[str, Any] = {
 # registry keeps the neutral "library" type.
 REGISTRY_COMPONENT_TYPES = {"docker-hub": "container", "docker": "container", "oci": "container"}
 _BARE_SECRET_SEGMENT = re.compile(r"[A-Za-z0-9_~-]{24,}")
+_TEL_NUMBER = re.compile(r"\+?[0-9().-]*[0-9][0-9().-]*", re.ASCII)
+_TEL_PARAM = re.compile(
+    r"ext=[0-9]{1,16}|phone-context=(?:\+[0-9.-]{1,20}|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)",
+    re.ASCII,
+)
 
 
 def _has_bare_secret_segment(text: str) -> bool:
@@ -316,39 +321,50 @@ class CycloneDXGenerator(Generator):
                 return None
             if parts.scheme == "mailto":
                 local, sep, domain = parts.path.partition("@")
+                norm_local = normalize_credential(local)
+                norm_domain = normalize_credential(domain).replace("\u3002", ".")
                 if (
                     not sep
                     or not local
                     or not domain
-                    or "@" in domain
-                    or ":" in local
-                    or "/" in parts.path
+                    or not norm_local
+                    or not norm_domain
+                    or any(ch in norm_local for ch in "@:/;=")
+                    or any(ch in norm_domain for ch in "@:/;=")
                 ):
                     return None
-                norm_local = normalize_credential(local)
-                norm_domain = normalize_credential(domain)
                 if (
                     holds_token_shape(local, require_sk_boundary=True)
+                    or holds_token_shape(norm_local, require_sk_boundary=True)
                     or glued_token(norm_local)
                     or _secret_path(norm_local)
                     or _has_bare_secret_segment(norm_local)
                     or redact_text(local) != local
                     or redact_text(norm_local) != norm_local
                     or holds_token_shape(domain, require_sk_boundary=True, host=True)
+                    or holds_token_shape(norm_domain, require_sk_boundary=True, host=True)
                     or glued_token(norm_domain, host=True)
                     or _has_bare_secret_segment(norm_domain)
                     or redact_text(domain) != domain
+                    or redact_text(norm_domain) != norm_domain
                 ):
                     return None
                 return url
-            if parts.scheme == "tel" and any(ch in parts.path for ch in "@:/"):
-                return None
-            if parts.scheme == "urn" and ("@" in parts.path or "//" in parts.path):
-                return None
             norm_opaque = normalize_credential(parts.path)
+            if parts.scheme == "tel":
+                if any(ch in norm_opaque for ch in "@:/"):
+                    return None
+                number, *params = norm_opaque.split(";")
+                if not _TEL_NUMBER.fullmatch(number) or not all(
+                    _TEL_PARAM.fullmatch(param) for param in params
+                ):
+                    return None
+            if parts.scheme == "urn" and ("@" in norm_opaque or "//" in norm_opaque):
+                return None
             norm_url = normalize_credential(url)
             if (
                 holds_token_shape(parts.path, require_sk_boundary=True)
+                or holds_token_shape(norm_opaque, require_sk_boundary=True)
                 or glued_token(norm_opaque)
                 or _secret_path(norm_opaque)
                 or _has_bare_secret_segment(norm_opaque)

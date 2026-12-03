@@ -352,15 +352,17 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
     upper case), so the scheme is read as typed: a short scheme word with no token shape
     and no run that ``_secret_path`` reads as a credential (16 letters and digits mixed,
     or 20 letters in mixed case), nor 16 characters in mixed case once its separators are
-    removed. The host must have no percent-escape or IPv6 zone ID, and hold no token shape,
-    even one glued to a word before it, once ``normalize_credential`` has read fullwidth
-    letters as ASCII and dropped format characters such as a soft hyphen.
+    removed, nor a credential assignment keyword. The host must have no percent-escape,
+    IPv6 zone ID or ``;`` / ``=`` assignment delimiter, and hold no token shape or
+    redacted credential spelling once ``normalize_credential`` has read fullwidth letters
+    as ASCII and dropped format characters such as a soft hyphen.
     """
     if parts.scheme:
         typed = value.lstrip(_URL_LEADING).translate(_URL_TABS)[: len(parts.scheme)]
         if (
             typed.lower() != parts.scheme
             or not _SCHEME_WORD.fullmatch(typed)
+            or _CREDENTIAL_KEY.fullmatch(typed) is not None
             or glued_token(typed)
             or holds_token_shape(typed)
             or _secret_path(typed)
@@ -368,7 +370,19 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
         ):
             return True
     host = parts.netloc.rpartition("@")[2]
-    return "%" in host or glued_token(normalize_credential(host), host=True)
+    norm_host = normalize_credential(host)
+    norm_hostname = normalize_credential(parts.hostname or "")
+    return (
+        "%" in host
+        or ";" in host
+        or "=" in host
+        or ";" in norm_host
+        or "=" in norm_host
+        or "/" in norm_host
+        or "/" in norm_hostname
+        or glued_token(norm_host, host=True)
+        or redact_text(norm_hostname) != norm_hostname
+    )
 
 
 def redact_url(value: str) -> str:
@@ -1317,10 +1331,10 @@ def _redact_oauth_spelling(value: str) -> str:
     shown = _shown_scope(value)
     # A token glued to a letter or digit, user information in a URL without a scheme, or a
     # webhook route written without one passes the rules below, also in what remains of a
-    # scope they reduced in part.
+    # scope they reduced in part. Normalize per whitespace-delimited scope token so distinct
+    # scopes never fuse across spaces.
     if (
         holds_token_shape(shown, require_sk_boundary=True)
-        or glued_token(normalize_credential(shown))
         or _SCHEMELESS_USERINFO.search(shown)
         or any(
             holds_token_shape((norm := normalize_credential(word)), require_sk_boundary=True)
@@ -1339,6 +1353,20 @@ def _redact_oauth_spelling(value: str) -> str:
 # of a Slack, Discord or Teams webhook URL does. Permission paths are words, such as
 # ``auth/drive.readonly``, ``User.Read`` or ``task-scheduler-read-2024``.
 _SECRET_PATH_RUN = re.compile(r"[A-Za-z0-9]{16,}")
+_BARE_SECRET_RUN = re.compile(r"[A-Za-z0-9_~-]{24,}")
+
+
+def has_bare_secret_segment(text: str) -> bool:
+    """Whether ``text`` holds a 24+ character run mixing upper, lower and digit characters."""
+    for match in _BARE_SECRET_RUN.finditer(text):
+        seg = match.group()
+        if (
+            any(ch.isdigit() for ch in seg)
+            and any(ch.islower() for ch in seg)
+            and any(ch.isupper() for ch in seg)
+        ):
+            return True
+    return False
 
 
 def _secret_path(path: str) -> bool:
@@ -1371,7 +1399,12 @@ def _webhook_route(text: str) -> bool:
         parts = urlsplit(text if text.startswith("//") or "://" in text else "//" + text)
     except ValueError:
         return False
-    host = normalize_credential(unquote(parts.hostname or "")).rstrip(".").lower()
+    host = (
+        normalize_credential(unquote(parts.hostname or ""))
+        .replace("\u3002", ".")
+        .rstrip(".")
+        .lower()
+    )
     path = normalize_credential(unquote(parts.path)).lower()
     return path not in {"", "/"} and (
         host in _WEBHOOK_HOSTS

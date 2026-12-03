@@ -929,9 +929,13 @@ class RAGScanner(Scanner):
             raise _SourceError(f"RAG source name exceeds {_MAX_NAME} characters")
         elif (
             glued_token(name := redact_text(declared_name))
-            or glued_token(unquote(name))
-            or any(glued_token(normalize_credential(part)) for part in unquote(name).split())
-            or _has_bare_secret_segment(normalize_credential(unquote(name)))
+            or ((unquoted := unquote(unquote(name))) != name and redact_text(unquoted) != unquoted)
+            or glued_token(unquoted)
+            or any(
+                glued_token(norm) or _has_bare_secret_segment(norm) or redact_text(norm) != norm
+                for part in unquoted.split()
+                if (norm := normalize_credential(part))
+            )
         ):
             # redact_text takes a token only where a word starts; one glued to a word
             # before it withholds the whole name.

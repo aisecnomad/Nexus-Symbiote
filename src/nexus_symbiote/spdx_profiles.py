@@ -34,6 +34,7 @@ from nexus_symbiote.utils.secrets import (
     REDACTED,
     _webhook_route,
     glued_token,
+    has_bare_secret_segment,
     holds_token_shape,
     normalize_credential,
     redact_text,
@@ -198,16 +199,31 @@ def _clean_url(value: Any, *, legacy: bool = False) -> str | None:
     if parts.username or parts.password or "@" in parts.netloc:
         return None
     # A token-shaped host is a secret even though the path check below passes.
-    if redact_url(candidate) == "[redacted-url]":
+    if redact_url(candidate) == "[redacted-url]" or _webhook_route(candidate):
         return None
     if parts.path:
-        unquoted_path = unquote(parts.path)
-        if (
-            REDACTED in redact_text(unquoted_path)
-            or holds_token_shape(unquoted_path, require_sk_boundary=True)
-            or glued_token(normalize_credential(unquoted_path))
-            or _webhook_route(candidate)
-        ):
+        spelling = parts.path
+        for _ in range(3):
+            norm_segments = [normalize_credential(seg) for seg in spelling.split("/")]
+            if (
+                REDACTED in redact_text(spelling)
+                or holds_token_shape(spelling, require_sk_boundary=True)
+                or any(
+                    REDACTED in redact_text(seg)
+                    or holds_token_shape(seg, require_sk_boundary=True)
+                    or glued_token(seg)
+                    or has_bare_secret_segment(seg)
+                    for seg in norm_segments
+                    if seg
+                )
+                or _webhook_route(urlunsplit((scheme, parts.netloc, spelling, "", "")))
+            ):
+                return None
+            decoded = unquote(spelling)
+            if decoded == spelling:
+                break
+            spelling = decoded
+        else:
             return None
     rebuilt = urlunsplit((scheme, parts.netloc, parts.path, "", ""))
     pattern = _PREVIOUS_URL_RE if legacy else _SAFE_URL_RE
