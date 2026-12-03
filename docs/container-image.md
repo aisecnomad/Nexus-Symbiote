@@ -16,8 +16,8 @@ The [`Dockerfile`](../Dockerfile) installs into a virtual environment on the Deb
 - the release wheel with `--no-index --no-deps`, so nothing else is resolved.
 
 The build context holds only the `Dockerfile`, the lock and the wheel. The image runs as
-the unprivileged user 10001, its installed environment is owned by root, and its entry
-point is `nexus-symbiote`. The CLI is offline unless `--live` is given; the image cannot
+the unprivileged user and group 10001, its installed environment is owned by root, and
+its entry point is `nexus-symbiote`. The CLI is offline unless `--live` is given; the image cannot
 take the network away by itself, so run it with `--network none`.
 
 ## Verify and run a published image
