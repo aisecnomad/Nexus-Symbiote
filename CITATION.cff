@@ -14,8 +14,8 @@ url: https://github.com/aisecnomad/Nexus-Symbiote
 # SPDX schemas (Community-Spec-1.0 AND CC-BY-3.0); see src/nexus_symbiote/generators/schemas/vendor/NOTICE.txt.
 license: MIT
 # scripts/check_repository_hygiene.py requires this version to match pyproject.toml.
-version: 0.2.0
-date-released: "2026-11-25"
+version: 0.3.0
+date-released: "2026-12-06"
 keywords:
   - aibom
   - agent-bill-of-materials

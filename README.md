@@ -62,22 +62,22 @@ Activate with `cd Nexus-Symbiote && . .venv/bin/activate`. Optional extras: `.[s
 
 ### Install a verified release
 
-Requires Python 3.11–3.14, git, curl, and the [GitHub CLI](https://cli.github.com/) (`gh auth login`). Downloads the published `v0.2.0` wheel, verifies its GitHub build attestation against the signed `v0.2.0` tag commit, and installs the hash-locked runtime:
+Requires Python 3.11–3.14, git, curl, and the [GitHub CLI](https://cli.github.com/) (`gh auth login`). Downloads the published `v0.3.0` wheel, verifies its GitHub build attestation against the signed `v0.3.0` tag commit, and installs the hash-locked runtime:
 
 ```bash
 (
   set -euo pipefail
   python3 -m venv --clear .venv
-  commit="$(git ls-remote https://github.com/aisecnomad/Nexus-Symbiote.git 'refs/tags/v0.2.0^{}' | cut -f1)"
-  test -n "$commit" || { echo "tag v0.2.0 not found" >&2; exit 1; }
-  .venv/bin/python -m pip download --no-deps --only-binary=:all: nexus-symbiote==0.2.0 -d dist
-  gh attestation verify dist/nexus_symbiote-0.2.0-py3-none-any.whl --repo aisecnomad/Nexus-Symbiote \
+  commit="$(git ls-remote https://github.com/aisecnomad/Nexus-Symbiote.git 'refs/tags/v0.3.0^{}' | cut -f1)"
+  test -n "$commit" || { echo "tag v0.3.0 not found" >&2; exit 1; }
+  .venv/bin/python -m pip download --no-deps --only-binary=:all: nexus-symbiote==0.3.0 -d dist
+  gh attestation verify dist/nexus_symbiote-0.3.0-py3-none-any.whl --repo aisecnomad/Nexus-Symbiote \
     --signer-workflow aisecnomad/Nexus-Symbiote/.github/workflows/release.yml \
     --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
   curl -fsSL -o requirements-action.lock \
     "https://raw.githubusercontent.com/aisecnomad/Nexus-Symbiote/$commit/requirements-action.lock"
   .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-action.lock
-  .venv/bin/python -m pip install --no-deps dist/nexus_symbiote-0.2.0-py3-none-any.whl
+  .venv/bin/python -m pip install --no-deps dist/nexus_symbiote-0.3.0-py3-none-any.whl
   .venv/bin/nexus-symbiote --version
 )
 ```
