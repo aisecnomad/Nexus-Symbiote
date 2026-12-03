@@ -60,7 +60,7 @@ nexus-symbiote risk demo.json --no-project-policy
 nexus-symbiote validate demo.json --project examples/demo-agent --no-project-policy
 ```
 
-The scan records 11 components across 9 types (risk score 41, below the default threshold of 50). `validate` exits 1 intentionally — the model's integrity stays `UNKNOWN` until verified by an operator [signer policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md#operator-signature-policy). Continue with the [offline walkthrough](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/examples/README.md) or the [public-agent tutorial](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/tutorials/scanning-a-public-agent.md).
+The scan records 11 components across 9 types and eleven findings (risk score 41, below the default threshold of 50). `validate` exits 1 intentionally — the model's integrity stays `UNKNOWN` until verified by an operator [signer policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md#operator-signature-policy). Continue with the [offline walkthrough](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/examples/README.md) or the [public-agent tutorial](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/tutorials/scanning-a-public-agent.md).
 
 ### Scan your own agent
 
