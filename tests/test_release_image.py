@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -223,3 +224,12 @@ def test_the_dockerfile_installs_the_hash_locked_runtime_and_runs_unprivileged()
     assert user == "10001:10001"
     assert f"= {user}\n" in run_step("image")["run"]
     assert '\nENTRYPOINT ["/opt/nexus-symbiote/bin/nexus-symbiote"]\n' in text
+
+
+def test_the_image_user_owns_its_group_and_the_label_names_every_license():
+    text = (ROOT / "Dockerfile").read_text()
+    assert "groupadd --system --gid 10001 symbiote" in text
+    assert "useradd --system --uid 10001 --gid 10001 " in text
+    assert "--user-group" not in text
+    license_ = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["license"]
+    assert re.findall(r"org\.opencontainers\.image\.licenses=\"([^\"]*)\"", text) == [license_]
