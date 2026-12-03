@@ -170,7 +170,8 @@ def test_every_component_with_oauth_scopes_is_named_as_the_release_notes_say(
     assert change["type"] == "agent" and change["severity"] == "high"
     assert change["details"] == ['capabilities changed: OAuth scopes added: "support:admin"']
     changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
-    notes = " ".join(changelog.split("\n## [", 2)[1].split())
+    # Unreleased and the newest release, so the check holds before and after a release cut.
+    notes = " ".join(" ".join(changelog.split("\n## [", 3)[1:3]).split())
     assert "from an A2A card instead" not in notes
     assert "every component that declares `capabilities.oauth_scopes`" in notes
     assert "Scope values from the compared inventories now appear in drift output" in notes
