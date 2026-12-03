@@ -567,6 +567,8 @@ class PythonReader:
         self._files = files
         self.export_names: set[str] = set()
         self._star_names: dict[str, frozenset[str] | None] = {}
+        self._reexports: dict[str, set[str]] = {}
+        self._public_exports: set[str] = set()
         self._descriptors: set[tuple[str, str]] = set()
         self._exported: dict[tuple[str, str, str | None], tuple[str, bool]] = {}
         self._resolved: dict[tuple[str, str], tuple[str | None, bool]] = {}
@@ -655,6 +657,57 @@ class PythonReader:
                         )
         self._finish_module(module)
 
+    def index_reexports(self, path: str, text: str) -> None:
+        """Keep project wildcard edges and export visibility before reading callers."""
+        self._cut = self._shallow = False
+        module = self._load(path, text)
+        if module is None:
+            return
+        self._steps = self._allowance(module)
+        if module.star_paths:
+            self._reexports[path] = module.star_paths
+            if "__all__" in module.bindings.get(None, {}) or module.loud:
+                self._star_names[path] = self._starred_names(module)
+            else:
+                # Public bindings include names brought in by the wildcard itself.
+                self._star_names[path] = None
+                self._public_exports.add(path)
+            file = PurePosixPath(path)
+            self.export_names.add(file.parent.name if file.name == "__init__.py" else file.stem)
+        self._finish_module(module)
+
+    def _star_loader(self, paths: set[str], name: str, method: str | None) -> str | None:
+        if len(paths) >= self._steps:
+            self._cut = True
+            return None
+        self._steps -= len(paths)
+        pending = list(paths)
+        seen: set[str] = set()
+        while pending:
+            self._steps -= 1
+            if self._steps <= 0:
+                return None
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            visible = self._star_names.get(path)
+            if (visible is not None and name not in visible) or (
+                path in self._public_exports and name.startswith("_")
+            ):
+                continue
+            exported = self._exported.get((path, name, method))
+            if exported is not None:
+                return exported[0]
+            parents = self._reexports.get(path)
+            if parents:
+                if len(parents) >= self._steps:
+                    self._cut = True
+                    return None
+                self._steps -= len(parents)
+                pending.extend(parents)
+        return None
+
     def _project_symbol(self, module: Module, target: ast.expr) -> tuple[str, str] | None:
         if not isinstance(target, (ast.Name, ast.Attribute)):
             return None
@@ -689,18 +742,7 @@ class PythonReader:
             return None
         key = (target.id, method)
         if key not in module.star_loaders:
-            module.star_loaders[key] = None
-            for path in module.star_paths:
-                self._steps -= 1
-                if self._steps <= 0:
-                    break
-                visible = self._star_names.get(path)
-                if visible is not None and target.id not in visible:
-                    continue
-                exported = self._exported.get((path, target.id, method))
-                if exported is not None:
-                    module.star_loaders[key] = exported[0]
-                    break
+            module.star_loaders[key] = self._star_loader(module.star_paths, target.id, method)
         loader = module.star_loaders[key]
         return (loader, False) if loader is not None else None
 
@@ -889,7 +931,7 @@ class PythonReader:
                     module.starred = True
                     if self._star_names and len(base) <= MAX_ORIGIN:
                         path = self._project_file(base, module.path.rpartition("/")[0])
-                        if path in self._star_names and path is not None:
+                        if path is not None:
                             module.star_paths.add(path)
                 elif len(base) > MAX_ORIGIN:
                     self._bind_import(module, alias, alias.asname or alias.name, base)

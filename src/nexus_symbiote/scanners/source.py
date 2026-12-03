@@ -31,6 +31,8 @@ from nexus_symbiote.scanners.source_python_tables import IMPORTED, SDK_IMPORT, S
 from nexus_symbiote.scanners.source_references import Declarations
 from nexus_symbiote.utils.confined import ConfinedCollection
 
+_STAR_IMPORT = re.compile(r"\bimport(?:\s|\\\r?\n)*\*")
+
 SKIPPED_DIRECTORIES = frozenset(
     {"tests", "test", "__tests__", "dist", "build", "docs", "benchmarks", "examples"}
 )
@@ -207,6 +209,16 @@ class SourceScanner(Scanner):
             for location, text, sdk, fits in imported:
                 if sdk and fits:
                     python.index_classes(location, text)
+
+        if python.export_names:
+            for location, text, _, fits in candidates:
+                if "*" in text and _STAR_IMPORT.search(text):
+                    if fits:
+                        python.index_reexports(location, text)
+                    else:
+                        result.surfaces_excluded.append(
+                            f"{location}: possible wildcard re-export exceeds the syntax-bytes limit; not read"
+                        )
 
         for location, text, sdk, fits in candidates:
             if not sdk and (
