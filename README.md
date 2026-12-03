@@ -47,11 +47,11 @@ pip install "nexus-symbiote[sigstore]"  # Sigstore signature verification only
 pip install "nexus-symbiote[cyclonedx]" # CycloneDX schema validation only
 ```
 
-Requires Python 3.11–3.14 on Linux or macOS. For security-critical deployments, see [verified installation](#verified-installation) (attestation-checked wheels and hash-locked dependencies). For contributors: `make install-locked` (see [CONTRIBUTING.md](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/CONTRIBUTING.md)).
+Requires Python 3.11–3.14 on Linux or macOS (Windows fails closed by design; see [platforms](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/SECURITY.md#platforms)). Commands marked `(0.3.0)` below require `0.3.0+` or a [reviewed source checkout](#install-from-reviewed-source). For security-critical deployments, see [verified installation](#verified-installation) (attestation-checked wheels and hash-locked dependencies). For contributors: `make install-locked` (see [CONTRIBUTING.md](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/CONTRIBUTING.md)).
 
 ### Try it in 60 seconds
 
-Inventory the bundled [demo agent](https://github.com/aisecnomad/Nexus-Symbiote/tree/main/examples/demo-agent) completely offline:
+From a [reviewed source checkout](#install-from-reviewed-source), inventory the bundled [demo agent](https://github.com/aisecnomad/Nexus-Symbiote/tree/main/examples/demo-agent) completely offline:
 
 ```bash
 nexus-symbiote scan examples/demo-agent -o demo.json
@@ -118,15 +118,15 @@ Every control has explicit bounds: see [known limitations](https://github.com/ai
 
 | Collector | Surface | Records |
 | --- | --- | --- |
-| `mcp` | MCP clients & servers | Launchers, package pins, transports, endpoints, static tool declarations & fingerprints |
+| `mcp` | MCP clients & servers | Launchers, package pins, transports, endpoints, static tool declarations, capabilities, SQL analysis & fingerprints |
 | `model` | Model weights | File SHA-256, serialization safety, SafeTensors headers, Keras inspection, signature status |
 | `prompt` | Instructions & skills | Content digests, `@path` imports, hidden-character and hidden-markup findings |
-| `rag` | RAG & vector stores | Retrieval sources, store/index/embedding identities, URI origins, dataset declarations |
+| `rag` | RAG & vector stores | Retrieval sources, store/index/embedding identities, URI origins, guardrail/eval digests, dataset declarations |
 | `registry` | Packages & images | [AI package catalog](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/registry-collector.md#ai-package-catalog) pins, lockfile integrity, container digests, index redirects |
 | `a2a` | A2A agent cards | Endpoints, security schemes, OAuth scopes, card signature status |
 | `ide_agents` | IDE agent settings | Permission modes, blanket grants, hook commands, settings digests |
 | `shadowscan` | [ShadowScan](https://github.com/Hunzee-VC/Nexus-ShadowScan) reports | Imported discovery claims kept separate from local evidence |
-| `source` | Application source | Model identifiers Python code gives an SDK, tool capabilities, SQL analysis — each with file and line |
+| `source` | Application source | Model identifiers Python code gives an SDK and compiled LangGraph workflows — each with file and line |
 
 Nothing read is executed, imported, or loaded. Omitting a collector via `--scanner` records it as `unknown`, never clean. Full path coverage: [collector reference](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/collectors.md).
 
@@ -140,13 +140,13 @@ Nothing read is executed, imported, or loaded. Omitting a collector via `--scann
 | `summary` · `init` · `baseline` | Summarize an inventory, generate policy, approve a baseline snapshot |
 | `digest` · `attest` · `verify-attestation` | Compute [content digests](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/reproducible-inventories.md#the-content-digest) and sign/verify DSSE [inventory attestations](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/inventory-attestation.md) |
 | `graph` · `blast-radius` · `trifecta` | Offline [HTML exposure graphs](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/graph-view.md), impact analysis, and lethal capability flows |
-| `crosswalk` · `minimum-elements` · `security-graph` | [Compliance frameworks](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/framework-crosswalk.md), [G7 minimum elements](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/minimum-elements.md), and advisory correlation chains |
+| `crosswalk` · `minimum-elements` · `security-graph` `(0.3.0)` | [Compliance frameworks](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/framework-crosswalk.md), [G7 minimum elements](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/minimum-elements.md), and advisory correlation chains |
 | `audit-control-plane` · `evidence-profile` | Audit hooks/bridges/steering surfaces and per-component evidence |
 | `export-standard` · `export-policy` · `vex` · `export-inventory` | Typed CycloneDX/SPDX, default-deny Cedar/Rego policies, VEX triage, and ShadowScan lists |
 | `verify-artifact` · `verify-discovery` | Verify local digests/Sigstore bundles and ShadowScan report integrity |
 | `import-shadowscan` · `import-sbom` | Import [ShadowScan](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/shadowscan-integration.md) reports and foreign CycloneDX/SPDX SBOMs |
-| `trace-diff` · `k8s-drift` · `mcp-server` | Compare [OTLP traces](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/trace-evidence.md), reconcile Kubernetes ML-BOMs, and serve offline MCP queries |
-| `runtime keygen/sign/verify/…` | Manage signed [runtime contracts](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/runtime-contract-reference.md) and verify receipt chains |
+| `trace-diff` · `k8s-drift` `(0.3.0)` · `mcp-server` `(0.3.0)` | Compare [OTLP traces](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/trace-evidence.md), reconcile Kubernetes ML-BOMs, and serve offline MCP queries |
+| `runtime keygen/sign/verify/…` | Manage signed [runtime contracts](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/runtime-contract-reference.md) and verify receipt chains (`verify-receipts`, `0.3.0`) |
 | `discover-mcp` · `verify-live` · `advisories` | Opt-in **live mode**: MCP observation, pinned launcher verification, and OSV lookups |
 
 Exit codes: `0` passed, `1` gate/input failure, `2` usage error (`--detailed-exit-codes` splits `3` gate vs `4` input/internal). Full reference: [CLI reference](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/cli-reference.md).
