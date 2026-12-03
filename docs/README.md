@@ -4,7 +4,7 @@ Every page answers one of three questions: **why** Nexus SymBiote works the way 
 
 | New here? | Go to |
 | --- | --- |
-| 60-second overview & verified install | [README](../README.md) |
+| Install from PyPI & try in 60 seconds | [README quick start](../README.md#quick-start) |
 | Run the offline demo end-to-end | [Examples walkthrough](../examples/README.md) |
 | Scan a real repository & wire CI | [Scanning a public agent](tutorials/scanning-a-public-agent.md) |
 | Learn core terms (`AgentBOM`, gaps, assurance) | [Glossary](glossary.md) |

@@ -9,7 +9,7 @@ Nexus SymBiote is alpha security tooling maintained by a single developer on a b
 | Report a security vulnerability | [SECURITY.md](SECURITY.md) — use private vulnerability reporting, never a public issue |
 | Report a bug or request a feature | [GitHub Issues](https://github.com/aisecnomad/Nexus-Symbiote/issues) |
 | Browse guides and references | [Documentation hub](docs/README.md) |
-| Install or contribute | [Verified release](README.md#install-a-verified-release) · [Reviewed source](README.md#install-from-reviewed-source) · [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Install or contribute | [Quick start](README.md#quick-start) · [Verified release](README.md#install-a-verified-release) · [Reviewed source](README.md#install-from-reviewed-source) · [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Understand trust model & limits | [Security model](docs/security-model.md) · [Known limitations](docs/known-limitations.md) · [Runtime assurance](docs/runtime-assurance.md) |
 | Import ShadowScan discovery | [ShadowScan integration](docs/shadowscan-integration.md) |
 | Release & repository controls | [Releasing](docs/releasing.md) · [Repository controls](docs/repository-controls.md) |

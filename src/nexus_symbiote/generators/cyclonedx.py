@@ -105,6 +105,11 @@ CREDENTIAL_CRYPTO_PROPERTIES: dict[str, Any] = {
 # registry keeps the neutral "library" type.
 REGISTRY_COMPONENT_TYPES = {"docker-hub": "container", "docker": "container", "oci": "container"}
 _BARE_SECRET_SEGMENT = re.compile(r"[A-Za-z0-9_~-]{24,}")
+_TEL_NUMBER = re.compile(r"\+?[0-9().-]*[0-9][0-9().-]*", re.ASCII)
+_TEL_PARAM = re.compile(
+    r"ext=[0-9]{1,16}|phone-context=(?:\+[0-9.-]{1,20}|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)",
+    re.ASCII,
+)
 
 
 def _has_bare_secret_segment(text: str) -> bool:
@@ -286,12 +291,15 @@ class CycloneDXGenerator(Generator):
     def _service_endpoint(url: str) -> str | None:
         from nexus_symbiote.utils.secrets import (
             _secret_path,
+            _webhook_route,
             glued_token,
             holds_token_shape,
+            ignored_credential_char,
             normalize_credential,
             origin_hides_secret,
             redact_text,
         )
+        from nexus_symbiote.utils.terminal import UNSAFE_TEXT
 
         if not _is_iri_reference(url):
             return None
@@ -300,36 +308,106 @@ class CycloneDXGenerator(Generator):
         except ValueError:
             return None
         if not parts.netloc:
-            opaque = url.partition(":")[2]
-            allowed_opaque = parts.scheme in {"urn", "tel"} or (
-                parts.scheme == "mailto" and ":" not in opaque.partition("@")[0]
-            )
-            if not allowed_opaque:
+            if (
+                parts.scheme not in {"urn", "tel", "mailto"}
+                or not parts.path
+                or parts.query
+                or parts.fragment
+                or "%" in url
+                or "\\" in url
+                or UNSAFE_TEXT.search(url)
+                or any(ignored_credential_char(ch) for ch in url)
+            ):
                 return None
-            return None if redact_text(url) != url or _secret_path(url) else url
+            if parts.scheme == "mailto":
+                local, sep, domain = parts.path.partition("@")
+                norm_local = normalize_credential(local)
+                norm_domain = normalize_credential(domain).replace("\u3002", ".")
+                if (
+                    not sep
+                    or not local
+                    or not domain
+                    or not norm_local
+                    or not norm_domain
+                    or any(ch in norm_local for ch in "@:/;=")
+                    or any(ch in norm_domain for ch in "@:/;=")
+                ):
+                    return None
+                if (
+                    holds_token_shape(local, require_sk_boundary=True)
+                    or holds_token_shape(norm_local, require_sk_boundary=True)
+                    or glued_token(norm_local)
+                    or _secret_path(norm_local)
+                    or _has_bare_secret_segment(norm_local)
+                    or redact_text(local) != local
+                    or redact_text(norm_local) != norm_local
+                    or holds_token_shape(domain, require_sk_boundary=True, host=True)
+                    or holds_token_shape(norm_domain, require_sk_boundary=True, host=True)
+                    or glued_token(norm_domain, host=True)
+                    or _has_bare_secret_segment(norm_domain)
+                    or redact_text(domain) != domain
+                    or redact_text(norm_domain) != norm_domain
+                ):
+                    return None
+                return url
+            norm_opaque = normalize_credential(parts.path)
+            if parts.scheme == "tel":
+                if any(ch in norm_opaque for ch in "@:/"):
+                    return None
+                number, *params = norm_opaque.split(";")
+                if not _TEL_NUMBER.fullmatch(number) or not all(
+                    _TEL_PARAM.fullmatch(param) for param in params
+                ):
+                    return None
+            if parts.scheme == "urn" and ("@" in norm_opaque or "//" in norm_opaque):
+                return None
+            norm_url = normalize_credential(url)
+            if (
+                holds_token_shape(parts.path, require_sk_boundary=True)
+                or holds_token_shape(norm_opaque, require_sk_boundary=True)
+                or glued_token(norm_opaque)
+                or _secret_path(norm_opaque)
+                or _has_bare_secret_segment(norm_opaque)
+                or redact_text(url) != url
+                or redact_text(norm_url) != norm_url
+            ):
+                return None
+            return url
         hostport = parts.netloc.rpartition("@")[2]
+        norm_hostport = normalize_credential(hostport).replace("\u3002", ".")
         try:
             valid_authority = bool(parts.hostname) and (parts.port is None or parts.port >= 0)
         except ValueError:
             valid_authority = False
-        hidden = not parts.scheme and holds_token_shape(
-            hostport, require_sk_boundary=True, host=True
+        hidden = not parts.scheme and (
+            holds_token_shape(hostport, require_sk_boundary=True, host=True)
+            or holds_token_shape(norm_hostport, require_sk_boundary=True, host=True)
+            or glued_token(norm_hostport, host=True)
         )
         if (
             not valid_authority
             or "\\" in parts.netloc
+            or UNSAFE_TEXT.search(parts.netloc)
+            or any(ignored_credential_char(ch) for ch in parts.netloc)
             or hidden
-            or _has_bare_secret_segment(normalize_credential(hostport))
+            or _has_bare_secret_segment(norm_hostport)
             or origin_hides_secret(url, parts)
         ):
             return None
         path = parts.path
+        norm_path = normalize_credential(path)
         if (
             "%" in path
+            or UNSAFE_TEXT.search(path)
+            or any(ignored_credential_char(ch) for ch in path)
             or holds_token_shape(path, require_sk_boundary=True)
-            or glued_token(normalize_credential(path))
-            or _secret_path(path)
+            or holds_token_shape(norm_path, require_sk_boundary=True)
+            or glued_token(norm_path)
+            or _secret_path(norm_path)
+            or _has_bare_secret_segment(norm_path)
             or redact_text(path) != path
+            or redact_text(norm_path) != norm_path
+            or _webhook_route(url)
         ):
             path = ""
         cleaned = urlunsplit((parts.scheme, hostport, path, "", ""))

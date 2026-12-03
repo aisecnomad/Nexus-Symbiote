@@ -334,3 +334,285 @@ def test_cyclonedx_keeps_plain_cloud_and_opaque_endpoints(endpoint: str) -> None
 )
 def test_oauth_scope_with_a_secret_origin_is_redacted(scope: str) -> None:
     assert redact_oauth_scope(scope) == REDACTED
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "mailto:1ghp_" + "a" * 36 + "@example.com",
+        "urn:id:1ghp_" + "a" * 36,
+        "mailto:AKIAIOSFO%44NN7EXAMPLE@example.com",
+        "mailto:ＡＫＩＡＩＯＳＦＯＤＮＮ７ＥＸＡＭＰＬＥ@example.com",
+        "mailto:AKIAIOSFOD\u00adNN7EXAMPLE@example.com",
+        "urn:https:user:SecretPass@db.example.com/app",
+        "tel:admin:hunter2@pbx.example.com",
+        "mailto:team@example.com?body=hunter29#fragSecret",
+        "https://api\u00ad.example.com/v1",
+    ],
+)
+def test_cyclonedx_rejects_opaque_and_format_disguised_secret_endpoints(endpoint: str) -> None:
+    assert CycloneDXGenerator._service_endpoint(endpoint) is None
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ("https://api.example.com/v1/Zq3Lm9Vx\u00ad2Rt7Ky4W", "https://api.example.com"),
+        ("https://api.example.com/v1/Ｚｑ３Ｌｍ９Ｖｘ２Ｒｔ７Ｋｙ４Ｗ", "https://api.example.com"),
+        (
+            "https://hooks.slack.com/services/T00000000/B00000000/onlywordshere",
+            "https://hooks.slack.com",
+        ),
+        (
+            "mailto:ops@d1234abcd5678ef90.cloudfront.net",
+            "mailto:ops@d1234abcd5678ef90.cloudfront.net",
+        ),
+        ("urn:example:svc", "urn:example:svc"),
+        (
+            "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        ),
+        (
+            "urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+            "urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+        ),
+        (
+            "https://api.example.com/orgs/11111111-2222-3333-4444-555555555555/mcp",
+            "https://api.example.com/orgs/11111111-2222-3333-4444-555555555555/mcp",
+        ),
+    ],
+)
+def test_cyclonedx_strips_normalized_secret_paths_and_keeps_benign_opaque_endpoints(
+    endpoint: str, expected: str
+) -> None:
+    assert CycloneDXGenerator._service_endpoint(endpoint) == expected
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("https://admin:SecretPass12/read", "[redacted-url]"),
+        ("https://catalog.example/Zq3Lm9Vx\u00ad2Rt7Ky4W", "https://catalog.example"),
+        ("https://catalog.example/Ｚｑ３Ｌｍ９Ｖｘ２Ｒｔ７Ｋｙ４Ｗ", "https://catalog.example"),
+        ("https://discord.com/api/web\u00adhooks/1/onlywordshere", "https://discord.com"),
+        ("hooks.slack.com\u00ad/services/T/B/onlywordshere", REDACTED),
+        ("ＡＰＩ＿ＫＥＹ=pw-cccccccccccc", REDACTED),
+        ("https://catalog.example:8443/auth/read", "https://catalog.example:8443/auth/read"),
+        (
+            "https://catalog.example/read openid",
+            "https://catalog.example openid",
+        ),
+    ],
+)
+def test_oauth_scope_redacts_invalid_port_and_normalized_path_or_webhook_secrets(
+    scope: str, expected: str
+) -> None:
+    assert redact_oauth_scope(scope) == expected
+
+
+def test_rag_withholds_fullwidth_and_cf_split_secrets_in_names_and_uris(tmp_path: Path) -> None:
+    sources = [
+        {
+            "name": "docs xＡＫＩＡＩＯＳＦＯＤＮＮ７ＥＸＡＭＰＬＥ",
+            "source_uris": [
+                "https://Zq3Lm9Vx2Rt7\u00adKy4Wp8Hs6Nd1.example.com/a",
+                "https://Ｚｑ３Ｌｍ９Ｖｘ２Ｒｔ７Ｋｙ４Ｗｐ８Ｈｓ６Ｎｄ１Ｇｆ５Ｊｃ０Ｂｂ.example.com/a",
+            ],
+        },
+        {"name": "docs xAKIAIOSFOD\u00adNN7EXAMPLE"},
+        {"name": "docs AKIAIOSFOD\u00adNN7EXAMPLE"},
+    ]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    components = RAGScanner().scan(tmp_path).components
+    assert [(c.bom_ref, c.name) for c in components] == [
+        ("rag:rag_config.json#0", "[redacted]"),
+        ("rag:rag_config.json#1", "[redacted]"),
+        ("rag:rag_config.json#2", "[redacted]"),
+    ]
+    assert components[0].source_uris == ["[redacted-url]", "[redacted-url]"]
+
+
+def test_spdx_clean_url_refuses_glued_tokens_and_webhook_paths() -> None:
+    from nexus_symbiote.spdx_profiles import _clean_url
+
+    assert _clean_url("https://example.com/1ghp_" + "a" * 36 + "/agent.tgz") is None
+    assert _clean_url("https://example.com/AKIAIOSFOD%C2%ADNN7EXAMPLE/agent.tgz") is None
+    assert _clean_url("https://example.com/%2541KIAIOSFODNN7EXAMPLE/agent.tgz") is None
+    assert _clean_url("https://example.com/pass%C2%ADword=hunter29/agent.tgz") is None
+    assert (
+        _clean_url(
+            "https://example.com/"
+            "%EF%BD%90%EF%BD%81%EF%BD%93%EF%BD%93%EF%BD%97%EF%BD%8F%EF%BD%92%EF%BD%84=hunter29"
+            "/agent.tgz"
+        )
+        is None
+    )
+    assert _clean_url("https://example.com/Zq3Lm9Vx2Rt7%C2%ADKy4Wp8Hs6Nd1/agent.tgz") is None
+    assert _clean_url("https://hooks.slack.com/services/T00000000/B00000000/onlywordshere") is None
+    assert _clean_url("https://discord.com/api/%2577ebhooks/1/onlywordshere") is None
+    assert _clean_url("https://api.example.com;password=hunter29/v1") is None
+    commit_url = (
+        "https://huggingface.co/org/model/resolve/"
+        "0e9e39f249a16976918f6564b8830bc894c89659/model.safetensors"
+    )
+    assert _clean_url(commit_url) == commit_url
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "mailto:alice：hunter29@example.com",
+        "tel:admin：hunter2＠pbx.example.com",
+        "urn:id:admin：hunter2＠db.example.com",
+        "mailto:team@admin:SecretPass12",
+        "mailto:ops@ｐａｓｓｗｏｒｄ=hunter29.example.com",
+        "tel:+1-555-123-4567;key=hunter29",
+        "tel:+1-555-123-4567;postd=98765432",
+        "https://api.example.com;password=hunter29/v1",
+        "password://hunter29.example.com/v1",
+    ],
+)
+def test_cyclonedx_rejects_nfkc_delimiters_semicolon_authorities_and_credential_schemes(
+    endpoint: str,
+) -> None:
+    assert CycloneDXGenerator._service_endpoint(endpoint) is None
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        (
+            "https://hooks\u3002slack\u3002com/services/T00000000/B00000000/onlywordshere",
+            "https://hooks\u3002slack\u3002com",
+        ),
+        ("tel:+1-555-123-4567;ext=123", "tel:+1-555-123-4567;ext=123"),
+        ("mailto:user+tag@sub.example.com", "mailto:user+tag@sub.example.com"),
+        ("http://token-service:8080/v1", "http://token-service:8080/v1"),
+    ],
+)
+def test_cyclonedx_handles_idna_webhook_dots_and_preserves_tel_ext_and_service_ports(
+    endpoint: str, expected: str
+) -> None:
+    assert CycloneDXGenerator._service_endpoint(endpoint) == expected
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("read:key JournalEntry.ReadWrite", "read:key JournalEntry.ReadWrite"),
+        ("read:gpg_key JiraProject.ReadOnly", "read:gpg_key JiraProject.ReadOnly"),
+        ("survey JenkinsBuild.ReadWrite", "survey JenkinsBuild.ReadWrite"),
+        ("https://discord\uff61com/api/webhooks/1/onlywordshere", "https://discord\uff61com"),
+        ("hooks\u3002slack\u3002com/services/T00000000/B00000000/onlywordshere", REDACTED),
+        ("https://ｐａｓｓｗｏｒｄ=hunter29.example.com/read", REDACTED),
+        ("https://pass\u00adword=hunter29.example.com/read", REDACTED),
+        ("https://ｐａｓｓｗｏｒｄ=hunter29.example.com", REDACTED),
+        ("password://hunter29.example.com/v1", REDACTED),
+        ("https://admin:hunter2/read", "[redacted-url]"),
+    ],
+)
+def test_oauth_scope_preserves_multi_scope_pairs_and_redacts_idna_or_nfkc_authority_secrets(
+    scope: str, expected: str
+) -> None:
+    assert redact_oauth_scope(scope) == expected
+
+
+def test_rag_preserves_multiword_titles_and_withholds_disguised_name_assignments(
+    tmp_path: Path,
+) -> None:
+    sources = [
+        {"name": "Internal Engineering Docs 2026"},
+        {"name": "Customer Support Knowledge Base v2"},
+        {"name": "docs ＡＰＩ＿ＫＥＹ=pw-cccccccccccc"},
+        {"name": "docs pass\u00adword=hunter29"},
+        {"name": "docs %70assword=hunter29"},
+    ]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    components = RAGScanner().scan(tmp_path).components
+    assert [(c.bom_ref, c.name) for c in components] == [
+        ("rag:Internal Engineering Docs 2026", "Internal Engineering Docs 2026"),
+        ("rag:Customer Support Knowledge Base v2", "Customer Support Knowledge Base v2"),
+        ("rag:rag_config.json#2", "[redacted]"),
+        ("rag:rag_config.json#3", "[redacted]"),
+        ("rag:rag_config.json#4", "[redacted]"),
+    ]
+    assert redact_url("https://api.example.com;password=hunter29/v1") == "[redacted-url]"
+    assert redact_url("http://token-service:8080/v1") == "http://token-service:8080"
+
+
+def test_idna_dot_tokens_prefixed_credential_schemes_and_spaced_disguised_assignments(
+    tmp_path: Path,
+) -> None:
+    from nexus_symbiote.spdx_profiles import _clean_url
+
+    for endpoint in (
+        "https://eyJhbGciOiJIUzI1\u3002eyJzdWIiOiIxMjM0.example.com/v1",
+        "https://SG\u3002AbCdEfGhIjKlMnOp\u3002QrStUvWxYz012345.example.com/v1",
+        "//ｓｋ－1234567890123456789012.example.com/v1",
+        "x-api-key://hunter29.example.com/v1",
+        "my-password://hunter29.example.com/v1",
+        "client-secret://hunter29.example.com/v1",
+    ):
+        assert CycloneDXGenerator._service_endpoint(endpoint) is None
+
+    for benign_scheme_url, expected_origin in (
+        ("valkey://cache.example.com:6379/0", "valkey://cache.example.com:6379"),
+        ("git+https://git.example.com/org/repo.git", "git+https://git.example.com"),
+    ):
+        assert redact_url(benign_scheme_url) == expected_origin
+
+    assert redact_url("https://dp\u3002pt\u3002" + "a" * 40 + ".example.com/v1") == "[redacted-url]"
+    assert redact_url("client-secret://hunter29.example.com/v1") == "[redacted-url]"
+
+    for scope in (
+        "https://ya29\u3002abcdefghij0123456789abcd.example.com/v1",
+        "my-password://hunter29.example.com/v1",
+        "ｐａｓｓｗｏｒｄ: hunter29",
+        "pass\u00adword: hunter29",
+        "ＡＰＩ＿ＫＥＹ = pw-cccccccccccc",
+        "--pass\u00adword hunter29",
+        "https://catalog.example/read Bearer\u00ad SecretToken123456",
+    ):
+        assert redact_oauth_scope(scope) == REDACTED
+
+    sources = [
+        {"name": "docs ｐａｓｓｗｏｒｄ: hunter29"},
+        {"name": "docs pass\u00adword: hunter29"},
+        {"name": "docs ＡＰＩ＿ＫＥＹ = pw-cccccccccccc"},
+        {"name": "docs --pass\u00adword hunter29"},
+    ]
+    _write(tmp_path, "rag_config.json", json.dumps({"sources": sources}))
+    components = RAGScanner().scan(tmp_path).components
+    assert [(c.bom_ref, c.name) for c in components] == [
+        (f"rag:rag_config.json#{idx}", "[redacted]") for idx in range(4)
+    ]
+
+    spaced_model = (
+        "https://example.com/My%20Model%20Release%202026%20Knowledge%20Base/m.safetensors"
+    )
+    spaced_s3 = "s3://bucket/Customer%20Support%20Dataset%202026/train.parquet"
+    assert _clean_url(spaced_model) == spaced_model
+    assert _clean_url(spaced_s3) == spaced_s3
+    assert _clean_url("https://example.com/pass%C2%ADword:%20hunter29/agent.tgz") is None
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("https：//hooks.slack.com/services/T00000000/B00000000/onlywordshere", REDACTED),
+        ("https:\u00ad//hooks.slack.com/services/T00000000/B00000000/onlywordshere", REDACTED),
+        ("https：//catalog.example/Zq3Lm9Vx2Rt7Ky4W", REDACTED),
+        ("https:\u00ad//catalog.example/Zq3Lm9Vx2Rt7Ky4W", REDACTED),
+        ("https：//admin:SecretPass12/read", REDACTED),
+        ("https:\u00ad//admin:SecretPass12/read", REDACTED),
+        ("//admin:SecretPass12/read", REDACTED),
+        ("//admin:hunter2/read", REDACTED),
+        ("//catalog.example/Zq3Lm9Vx2Rt7Ky4W", REDACTED),
+        ("//catalog.example/Zq3Lm9Vx\u00ad2Rt7Ky4W", REDACTED),
+        ("//catalog.example:8443/auth/read", "//catalog.example:8443/auth/read"),
+    ],
+)
+def test_oauth_scope_redacts_disguised_scheme_delimiters_and_schemeless_secret_locators(
+    scope: str, expected: str
+) -> None:
+    assert redact_oauth_scope(scope) == expected

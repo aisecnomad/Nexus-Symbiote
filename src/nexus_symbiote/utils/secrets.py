@@ -56,6 +56,7 @@ _FLAG = re.compile(
 )
 # A mapping key that _ASSIGNMENT would read as the name in `name: value`.
 _CREDENTIAL_KEY = re.compile(rf"(?i){_CREDENTIAL_KEYWORD}\Z")
+_SCHEME_CREDENTIAL_KEY = re.compile(rf"(?i)(?:^|[-+.]){_CREDENTIAL_KEYWORD}\Z")
 _AUTHORIZATION_KEY = re.compile(r"(?i)(?:proxy-)?authorization")
 _COOKIE_KEY = re.compile(r"(?i)(?:set-)?cookie")
 _SCHEME_AND_VALUE = re.compile(r"([A-Za-z0-9-]{1,32})(\s++)(\S.*+)", re.DOTALL)
@@ -352,15 +353,17 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
     upper case), so the scheme is read as typed: a short scheme word with no token shape
     and no run that ``_secret_path`` reads as a credential (16 letters and digits mixed,
     or 20 letters in mixed case), nor 16 characters in mixed case once its separators are
-    removed. The host must have no percent-escape or IPv6 zone ID, and hold no token shape,
-    even one glued to a word before it, once ``normalize_credential`` has read fullwidth
-    letters as ASCII and dropped format characters such as a soft hyphen.
+    removed, nor a credential assignment keyword. The host must have no percent-escape,
+    IPv6 zone ID or ``;`` / ``=`` assignment delimiter, and hold no token shape or
+    redacted credential spelling once ``normalize_credential`` has read fullwidth letters
+    as ASCII and dropped format characters such as a soft hyphen.
     """
     if parts.scheme:
         typed = value.lstrip(_URL_LEADING).translate(_URL_TABS)[: len(parts.scheme)]
         if (
             typed.lower() != parts.scheme
             or not _SCHEME_WORD.fullmatch(typed)
+            or _SCHEME_CREDENTIAL_KEY.search(typed) is not None
             or glued_token(typed)
             or holds_token_shape(typed)
             or _secret_path(typed)
@@ -368,7 +371,19 @@ def origin_hides_secret(value: str, parts: SplitResult) -> bool:
         ):
             return True
     host = parts.netloc.rpartition("@")[2]
-    return "%" in host or glued_token(normalize_credential(host), host=True)
+    norm_host = normalize_credential(host).replace("\u3002", ".")
+    norm_hostname = normalize_credential(parts.hostname or "").replace("\u3002", ".")
+    return (
+        "%" in host
+        or ";" in host
+        or "=" in host
+        or ";" in norm_host
+        or "=" in norm_host
+        or "/" in norm_host
+        or "/" in norm_hostname
+        or glued_token(norm_host, host=True)
+        or redact_text(norm_hostname) != norm_hostname
+    )
 
 
 def redact_url(value: str) -> str:
@@ -1309,6 +1324,24 @@ def redact_oauth_scope(value: str) -> str:
     return REDACTED
 
 
+def _schemeless_secret_locator(norm: str) -> bool:
+    """Whether a network-path reference ``//authority/path`` hides a secret or invalid port."""
+    if not norm.startswith("//"):
+        return False
+    try:
+        parts = urlsplit(norm)
+        _ = parts.port
+    except ValueError:
+        return True
+    return (
+        not parts.hostname
+        or origin_hides_secret(norm, parts)
+        or _secret_path(parts.path)
+        or has_bare_secret_segment(parts.path)
+        or _webhook_route(norm)
+    )
+
+
 def _redact_oauth_spelling(value: str) -> str:
     # Backslashes are outside the OAuth scope grammar. Browsers may treat them as
     # URL separators where urlsplit considers them part of the host.
@@ -1317,12 +1350,27 @@ def _redact_oauth_spelling(value: str) -> str:
     shown = _shown_scope(value)
     # A token glued to a letter or digit, user information in a URL without a scheme, or a
     # webhook route written without one passes the rules below, also in what remains of a
-    # scope they reduced in part.
+    # scope they reduced in part. Normalize per whitespace-delimited scope token so distinct
+    # scopes never fuse across spaces, while re-checking the space-joined phrase for
+    # multi-word assignments or CLI flags.
+    word_pairs = [(word, norm) for word in shown.split() if (norm := normalize_credential(word))]
+    norm_phrase = " ".join(norm for _, norm in word_pairs)
+    check_phrase = len(word_pairs) > 1 or (bool(word_pairs) and "://" not in word_pairs[0][0])
     if (
         holds_token_shape(shown, require_sk_boundary=True)
-        or glued_token(normalize_credential(shown))
         or _SCHEMELESS_USERINFO.search(shown)
-        or any("://" not in word and _webhook_route(word) for word in shown.split())
+        or (check_phrase and redact_text(norm_phrase) != norm_phrase)
+        or any(
+            holds_token_shape(norm, require_sk_boundary=True)
+            or glued_token(norm)
+            or _SCHEMELESS_USERINFO.search(norm)
+            or _schemeless_secret_locator(norm)
+            or (
+                "://" not in word
+                and ("://" in norm or _webhook_route(norm) or redact_text(norm) != norm)
+            )
+            for word, norm in word_pairs
+        )
     ):
         return REDACTED
     return shown
@@ -1333,6 +1381,20 @@ def _redact_oauth_spelling(value: str) -> str:
 # of a Slack, Discord or Teams webhook URL does. Permission paths are words, such as
 # ``auth/drive.readonly``, ``User.Read`` or ``task-scheduler-read-2024``.
 _SECRET_PATH_RUN = re.compile(r"[A-Za-z0-9]{16,}")
+_BARE_SECRET_RUN = re.compile(r"[A-Za-z0-9_~-]{24,}")
+
+
+def has_bare_secret_segment(text: str) -> bool:
+    """Whether ``text`` holds a 24+ character run mixing upper, lower and digit characters."""
+    for match in _BARE_SECRET_RUN.finditer(text):
+        seg = match.group()
+        if (
+            any(ch.isdigit() for ch in seg)
+            and any(ch.islower() for ch in seg)
+            and any(ch.isupper() for ch in seg)
+        ):
+            return True
+    return False
 
 
 def _secret_path(path: str) -> bool:
@@ -1365,8 +1427,13 @@ def _webhook_route(text: str) -> bool:
         parts = urlsplit(text if text.startswith("//") or "://" in text else "//" + text)
     except ValueError:
         return False
-    host = unquote(parts.hostname or "").rstrip(".").lower()
-    path = unquote(parts.path).lower()
+    host = (
+        normalize_credential(unquote(parts.hostname or ""))
+        .replace("\u3002", ".")
+        .rstrip(".")
+        .lower()
+    )
+    path = normalize_credential(unquote(parts.path)).lower()
     return path not in {"", "/"} and (
         host in _WEBHOOK_HOSTS
         or any(
@@ -1384,20 +1451,23 @@ def _shown_scope(value: str) -> str:
         return value
     try:
         parsed = urlsplit(value)
+        _ = parsed.port
     except ValueError:
         return redacted
     if parsed.scheme and parsed.netloc and origin_hides_secret(value, parsed):
         return REDACTED
     # Scope URIs name the permission in their path, which redact_text would omit.
     locator = parsed.netloc + parsed.path
+    norm_path = normalize_credential(parsed.path)
     if (
         parsed.scheme
         and parsed.netloc
         and parsed.hostname
         and "\\" not in parsed.netloc
-        and not any(char in "@?#" or char.isspace() for char in value)
+        and not any(char in "@?#" or ignored_credential_char(char) for char in value)
         and redact_text(locator) == locator
-        and not _secret_path(parsed.path)
+        and redact_text(norm_path) == norm_path
+        and not _secret_path(norm_path)
         and not _webhook_route(value)
     ):
         return value

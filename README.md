@@ -9,9 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/nexus-symbiote/"><img src="https://img.shields.io/pypi/v/nexus-symbiote?logo=pypi&logoColor=white" alt="PyPI"></a>
   <a href="https://github.com/aisecnomad/Nexus-Symbiote/actions/workflows/ci.yml"><img src="https://github.com/aisecnomad/Nexus-Symbiote/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/aisecnomad/Nexus-Symbiote/actions/workflows/codeql.yml"><img src="https://github.com/aisecnomad/Nexus-Symbiote/actions/workflows/codeql.yml/badge.svg?branch=main" alt="CodeQL"></a>
-  <a href="https://github.com/aisecnomad/Nexus-Symbiote/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 | 3.12 | 3.13 | 3.14"></a>
+  <a href="https://github.com/aisecnomad/Nexus-Symbiote/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-3776AB?logo=python&logoColor=white" alt="Python 3.11 | 3.12 | 3.13 | 3.14"></a>
   <a href="https://github.com/aisecnomad/Nexus-Symbiote/blob/main/LICENSE"><img src="https://img.shields.io/github/license/aisecnomad/Nexus-Symbiote" alt="MIT license"></a>
   <a href="#project-status"><img src="https://img.shields.io/badge/status-alpha-orange" alt="Status: alpha"></a>
   <a href="#what-it-produces"><img src="https://img.shields.io/badge/exports-CycloneDX%201.7%20%7C%20SPDX%203.0.1%20%7C%20SARIF%20%7C%20VEX-0B7285" alt="Exports: CycloneDX 1.7, SPDX 3.0.1, SARIF, VEX"></a>
@@ -26,89 +27,40 @@
   <a href="#project-status"><b>Status</b></a>
 </p>
 
-Nexus SymBiote generates an **Agent Bill of Materials (AgentBOM)** — an evidence-backed inventory of the MCP servers, models, instruction files, retrieval sources, A2A cards, IDE agent settings, packages, and container images an AI agent is assembled from. It inspects projects **statically and offline by default** without executing them, gates on risk and supply-chain drift, and exports to **CycloneDX 1.7**, **SPDX 3.0.1**, **SARIF 2.1.0**, and **VEX**.
-
-```bash
-nexus-symbiote scan ./my-agent --no-project-policy --accept-default-exclude root:.git -o agentbom.json
-nexus-symbiote risk agentbom.json --no-project-policy --threshold 50
-nexus-symbiote diff reviewed.json agentbom.json --fail-on-alert
-```
+Nexus SymBiote generates an **Agent Bill of Materials (AgentBOM)** — an evidence-backed inventory of everything an AI agent is assembled from: MCP servers, model weights, instruction files, retrieval sources, A2A cards, IDE agent settings, packages, and container images. It inspects projects **statically and offline by default**, gates on risk and supply-chain drift, and exports to **CycloneDX 1.7**, **SPDX 3.0.1**, **SARIF 2.1.0**, and **VEX**.
 
 > **Alpha.** Interfaces, formats, and policy semantics may change. Not related to the 2022 Linux malware *Symbiote*. Review [known detection gaps](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/known-limitations.md) and [what results do and do not establish](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/security-model.md#what-results-do-and-do-not-establish) before using outputs in approval decisions.
 
 ## Quick start
 
-### Install from reviewed source
-
-Requires git and Python 3.11–3.14 on Linux or macOS (Windows fails closed by design; see [platforms](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/SECURITY.md#platforms)). Replace `REVIEWED_COMMIT_SHA` with the full 40-character commit SHA you reviewed and run as one block:
+### Install
 
 ```bash
-(
-  set -euo pipefail
-  reviewed_commit='REVIEWED_COMMIT_SHA'
-  [[ "$reviewed_commit" =~ ^[0-9a-f]{40}$ ]]
-  git clone https://github.com/aisecnomad/Nexus-Symbiote.git
-  cd Nexus-Symbiote
-  git checkout --detach "$reviewed_commit"
-  test "$(git rev-parse HEAD)" = "$reviewed_commit"
-  python3 -m venv --clear .venv
-  .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-action.lock
-  .venv/bin/python -m pip install --no-deps --no-build-isolation .
-  .venv/bin/nexus-symbiote --version
-)
+pip install nexus-symbiote
 ```
 
-Activate with `cd Nexus-Symbiote && . .venv/bin/activate`. Optional extras: `.[sigstore]`, `.[cyclonedx]`, or `.[all]`. For contributors, run `make install-locked` (see [CONTRIBUTING.md](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/CONTRIBUTING.md)).
-
-### Install a verified release
-
-Requires Python 3.11–3.14, git, curl, and the [GitHub CLI](https://cli.github.com/) (`gh auth login`). Downloads the published `v0.3.0` wheel, verifies its GitHub build attestation against the signed `v0.3.0` tag commit, and installs the hash-locked runtime:
+Optional extras:
 
 ```bash
-(
-  set -euo pipefail
-  python3 -m venv --clear .venv
-  commit="$(git ls-remote https://github.com/aisecnomad/Nexus-Symbiote.git 'refs/tags/v0.3.0^{}' | cut -f1)"
-  test -n "$commit" || { echo "tag v0.3.0 not found" >&2; exit 1; }
-  .venv/bin/python -m pip download --no-deps --only-binary=:all: nexus-symbiote==0.3.0 -d dist
-  gh attestation verify dist/nexus_symbiote-0.3.0-py3-none-any.whl --repo aisecnomad/Nexus-Symbiote \
-    --signer-workflow aisecnomad/Nexus-Symbiote/.github/workflows/release.yml \
-    --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
-  curl -fsSL -o requirements-action.lock \
-    "https://raw.githubusercontent.com/aisecnomad/Nexus-Symbiote/$commit/requirements-action.lock"
-  .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-action.lock
-  .venv/bin/python -m pip install --no-deps dist/nexus_symbiote-0.3.0-py3-none-any.whl
-  .venv/bin/nexus-symbiote --version
-)
+pip install "nexus-symbiote[all]"       # Sigstore + CycloneDX validation
+pip install "nexus-symbiote[sigstore]"  # Sigstore signature verification only
+pip install "nexus-symbiote[cyclonedx]" # CycloneDX schema validation only
 ```
 
-See [Releasing](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/releasing.md) for attestation details and offline verification with `--bundle`.
+Requires Python 3.11–3.14 on Linux or macOS (Windows fails closed by design; see [platforms](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/SECURITY.md#platforms)). Commands marked `(0.3.0)` below require `0.3.0+` or a [reviewed source checkout](#install-from-reviewed-source). For security-critical deployments, see [verified installation](#verified-installation) (attestation-checked wheels and hash-locked dependencies). For contributors: `make install-locked` (see [CONTRIBUTING.md](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/CONTRIBUTING.md)).
 
 ### Try it in 60 seconds
 
 From a [reviewed source checkout](#install-from-reviewed-source), inventory the bundled [demo agent](https://github.com/aisecnomad/Nexus-Symbiote/tree/main/examples/demo-agent) completely offline:
 
 ```bash
-nexus-symbiote scan examples/demo-agent -o demo.aibom.json
-nexus-symbiote summary demo.aibom.json
-nexus-symbiote risk demo.aibom.json --no-project-policy
-nexus-symbiote validate demo.aibom.json --project examples/demo-agent --no-project-policy
+nexus-symbiote scan examples/demo-agent -o demo.json
+nexus-symbiote summary demo.json
+nexus-symbiote risk demo.json --no-project-policy
+nexus-symbiote validate demo.json --project examples/demo-agent --no-project-policy
 ```
 
-The scan records 11 components across 9 types and eleven findings (risk score 41, below the default threshold of 50). `validate` exits 1 intentionally: completeness passes, but the model's integrity stays `UNKNOWN` without an operator-owned [signer policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md#operator-signature-policy).
-
-Pin the model digest in a policy outside the checkout (using a trusted digest in production):
-
-```bash
-policy_dir="$(mktemp -d)"   # must lie outside the scanned repository
-digest="$(sha256sum examples/demo-agent/models/intent-classifier.safetensors | cut -d' ' -f1)"
-printf '{"version": 2, "artifacts": [{"kind": "digest-pin", "expected_sha256": "sha256:%s",
-  "artifact_path": "models/intent-classifier.safetensors"}]}\n' "$digest" > "$policy_dir/signers.json"
-nexus-symbiote validate demo.aibom.json --project examples/demo-agent --no-project-policy \
-  --signature-policy "$policy_dir/signers.json"
-```
-
-`validate` now exits 0. Continue with the [offline examples walkthrough](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/examples/README.md) (drift, exports, ShadowScan import, OTLP traces) or the [public-agent tutorial](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/tutorials/scanning-a-public-agent.md).
+The scan records 11 components across 9 types and eleven findings (risk score 41, below the default threshold of 50). `validate` exits 1 intentionally — the model's integrity stays `UNKNOWN` until verified by an operator [signer policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md#operator-signature-policy). Continue with the [offline walkthrough](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/examples/README.md) or the [public-agent tutorial](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/tutorials/scanning-a-public-agent.md).
 
 ### Scan your own agent
 
@@ -118,7 +70,7 @@ nexus-symbiote validate agentbom.json --project /path/to/agent --no-project-poli
 nexus-symbiote risk agentbom.json --project /path/to/agent --no-project-policy --accept-default-exclude root:.git --threshold 50
 ```
 
-Checkout policies (`.nexus-symbiote.yaml`) automatically tighten gates, require `--accept-project-policy` for relaxations, and are ignored with `--no-project-policy`. Passing `--project` forces fresh local evidence collection and fails on any mismatch.
+Checkout policies (`.nexus-symbiote.yaml`) automatically tighten gates. Generate one with `nexus-symbiote init`.
 
 ## Why
 
@@ -127,12 +79,13 @@ Checkout policies (`.nexus-symbiote.yaml`) automatically tighten gates, require 
 | Supply-chain risk | What Nexus SymBiote does |
 | --- | --- |
 | **Floating dependencies** | Flags unpinned MCP packages (`@latest`) and container images lacking digest pins |
-| **Tool rug pulls** | Fingerprints MCP tool definitions via RFC 8785 JCS ([live observations](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/offline-and-live-modes.md#detect-drift-on-a-remote-mcp-server) and declared static tools) so changes fire critical drift alerts |
+| **Tool rug pulls** | Fingerprints MCP tool definitions via RFC 8785 JCS ([live observations](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/offline-and-live-modes.md#detect-drift-on-a-remote-mcp-server) and static tools) so changes fire critical drift alerts |
 | **Endpoint & scope widening** | Raises critical/high drift alerts when MCP or A2A hosts move or OAuth scopes expand |
-| **Unsafe or unsigned weights** | Classifies model formats without loading them, validates SafeTensors headers, and keeps integrity `UNKNOWN` until verified by your [signer policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md#operator-signature-policy) |
+| **Unsafe or unsigned weights** | Classifies model formats without loading them, validates SafeTensors headers, keeps integrity `UNKNOWN` until verified by your [signer policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md#operator-signature-policy) |
 | **Hidden prompt injection** | Detects bidi/zero-width/tag characters and hidden HTML/Markdown comments in instructions and tool metadata |
 | **Over-broad IDE permissions** | Flags `bypassPermissions`, blanket allow rules (`Bash(*)`), risky hooks, and unapproved settings drift |
-| **Credential exposure** | Records secret names only, redacts known token patterns, and flags hardcoded literals |
+| **Credential exposure** | Records secret names only, redacts known token patterns, flags hardcoded literals with operator [credential allowlists](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/credential-allowlist.md) |
+| **Model declarations in source** | Extracts model identifiers from Python SDK calls (OpenAI, Anthropic, LiteLLM, LangChain, etc.) with file and line |
 
 Every control has explicit bounds: see [known limitations](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/known-limitations.md) and the [security model](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/security-model.md).
 
@@ -165,15 +118,15 @@ Every control has explicit bounds: see [known limitations](https://github.com/ai
 
 | Collector | Surface | Records |
 | --- | --- | --- |
-| `mcp` | MCP clients & servers | Launchers, package pins, transports, endpoints, static tool declarations & fingerprints |
-| `model` | Model weights | File SHA-256, serialization safety, SafeTensors headers, signature status |
+| `mcp` | MCP clients & servers | Launchers, package pins, transports, endpoints, static tool declarations, capabilities, SQL analysis & fingerprints |
+| `model` | Model weights | File SHA-256, serialization safety, SafeTensors headers, Keras inspection, signature status |
 | `prompt` | Instructions & skills | Content digests, `@path` imports, hidden-character and hidden-markup findings |
-| `rag` | RAG & vector stores | Retrieval sources, store/index/embedding identities, URI origins, guardrail/eval digests |
+| `rag` | RAG & vector stores | Retrieval sources, store/index/embedding identities, URI origins, guardrail/eval digests, dataset declarations |
 | `registry` | Packages & images | [AI package catalog](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/registry-collector.md#ai-package-catalog) pins, lockfile integrity, container digests, index redirects |
 | `a2a` | A2A agent cards | Endpoints, security schemes, OAuth scopes, card signature status |
 | `ide_agents` | IDE agent settings | Permission modes, blanket grants, hook commands, settings digests |
 | `shadowscan` | [ShadowScan](https://github.com/Hunzee-VC/Nexus-ShadowScan) reports | Imported discovery claims kept separate from local evidence |
-| `source` | Application source | Model identifiers that Python code gives an SDK, each with file and line |
+| `source` | Application source | Model identifiers Python code gives an SDK and compiled LangGraph workflows — each with file and line |
 
 Nothing read is executed, imported, or loaded. Omitting a collector via `--scanner` records it as `unknown`, never clean. Full path coverage: [collector reference](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/collectors.md).
 
@@ -182,15 +135,19 @@ Nothing read is executed, imported, or loaded. Omitting a collector via `--scann
 | Command | Purpose |
 | --- | --- |
 | `scan` | Inventory a project into native JSON, CycloneDX, SPDX, or SARIF |
-| `validate` / `risk` | Enforce completeness, integrity, signer policy, and [risk policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/policy-reference.md) gates |
-| `diff` / `diff-instructions` | Gate [supply-chain drift](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/drift-gate.md#what-the-alerts-mean) and instruction-scope changes |
-| `digest` / `attest` / `verify-attestation` | Compute [content digests](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/reproducible-inventories.md#the-content-digest) and sign/verify DSSE [inventory attestations](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/inventory-attestation.md) |
-| `trace-diff` / `audit-control-plane` / `trifecta` | Compare [OTLP traces](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/trace-evidence.md), audit hooks/bridges/steering surfaces, and flag lethal trifectas |
-| `crosswalk` / `minimum-elements` / `graph` | Map [compliance frameworks](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/framework-crosswalk.md), check [G7 minimum elements](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/minimum-elements.md), and render offline [HTML graphs](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/graph-view.md) |
-| `export-standard` / `export-policy` / `vex` | Export typed CycloneDX/SPDX, default-deny Cedar/Rego policies, and VEX triage |
-| `verify-artifact` / `verify-discovery` / `import-shadowscan` | Verify local digests/Sigstore bundles and import/verify ShadowScan reports |
-| `runtime keygen/sign/verify/…` | Manage signed [runtime contracts](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/runtime-contract-reference.md) |
-| `discover-mcp` / `verify-live` / `advisories` | Opt-in **live mode** MCP observation, pinned stdio verification, and OSV lookups |
+| `validate` · `risk` | Enforce completeness, integrity, [signer policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/model-integrity.md#operator-signature-policy), and [risk policy](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/policy-reference.md) gates |
+| `diff` · `diff-instructions` | Gate [supply-chain drift](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/drift-gate.md#what-the-alerts-mean) and instruction-scope changes |
+| `summary` · `init` · `baseline` | Summarize an inventory, generate policy, approve a baseline snapshot |
+| `digest` · `attest` · `verify-attestation` | Compute [content digests](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/reproducible-inventories.md#the-content-digest) and sign/verify DSSE [inventory attestations](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/inventory-attestation.md) |
+| `graph` · `blast-radius` · `trifecta` | Offline [HTML exposure graphs](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/graph-view.md), impact analysis, and lethal capability flows |
+| `crosswalk` · `minimum-elements` · `security-graph` `(0.3.0)` | [Compliance frameworks](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/framework-crosswalk.md), [G7 minimum elements](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/minimum-elements.md), and advisory correlation chains |
+| `audit-control-plane` · `evidence-profile` | Audit hooks/bridges/steering surfaces and per-component evidence |
+| `export-standard` · `export-policy` · `vex` · `export-inventory` | Typed CycloneDX/SPDX, default-deny Cedar/Rego policies, VEX triage, and ShadowScan lists |
+| `verify-artifact` · `verify-discovery` | Verify local digests/Sigstore bundles and ShadowScan report integrity |
+| `import-shadowscan` · `import-sbom` | Import [ShadowScan](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/shadowscan-integration.md) reports and foreign CycloneDX/SPDX SBOMs |
+| `trace-diff` · `k8s-drift` `(0.3.0)` · `mcp-server` `(0.3.0)` | Compare [OTLP traces](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/trace-evidence.md), reconcile Kubernetes ML-BOMs, and serve offline MCP queries |
+| `runtime keygen/sign/verify/…` | Manage signed [runtime contracts](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/runtime-contract-reference.md) and verify receipt chains (`verify-receipts`, `0.3.0`) |
+| `discover-mcp` · `verify-live` · `advisories` | Opt-in **live mode**: MCP observation, pinned launcher verification, and OSV lookups |
 
 Exit codes: `0` passed, `1` gate/input failure, `2` usage error (`--detailed-exit-codes` splits `3` gate vs `4` input/internal). Full reference: [CLI reference](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/cli-reference.md).
 
@@ -203,6 +160,7 @@ Exit codes: `0` passed, `1` gate/input failure, `2` usage error (`--detailed-exi
 | SARIF 2.1.0 | `scan -f sarif` | GitHub Code Scanning and SARIF viewers |
 | CycloneDX VEX | `vex` | Triage statements (`in_triage`) and operator VEX decisions |
 | Graph / Crosswalk / Attestation | `graph` · `crosswalk` · `attest` | Offline HTML exposure paths, compliance mappings, DSSE/in-toto signatures |
+| Cedar / Rego policies | `export-policy` | Default-deny authorization policies from inventory evidence |
 
 ## CI integration
 
@@ -259,9 +217,63 @@ Without `NEXUS_SYMBIOTE_SOURCE_BINDING_KEY`, redacted arguments, environment val
 
 Every command is **offline by default**. Only `discover-mcp`, `advisories`, and `verify-live` access the network/processes, and only with `--live` or `NEXUS_SYMBIOTE_MODE=live` ([offline and live modes](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/offline-and-live-modes.md)). Generate `.nexus-symbiote.yaml` with `nexus-symbiote init` ([policy reference](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/policy-reference.md)). Optional [pre-commit hooks](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/cli-reference.md#pre-commit-hooks) are a local convenience, not a security control.
 
+## Verified installation
+
+For security-critical deployments, use an attestation-verified wheel or reviewed source instead of a plain `pip install`.
+
+<a id="install-a-verified-release"></a>
+
+### Install a verified release
+
+Requires Python 3.11–3.14, git, curl, and the [GitHub CLI](https://cli.github.com/) (`gh auth login`). Downloads the published `v0.3.0` wheel, verifies its GitHub build attestation against the signed `v0.3.0` tag commit, and installs the hash-locked runtime:
+
+```bash
+(
+  set -euo pipefail
+  python3 -m venv --clear .venv
+  commit="$(git ls-remote https://github.com/aisecnomad/Nexus-Symbiote.git 'refs/tags/v0.3.0^{}' | cut -f1)"
+  test -n "$commit" || { echo "tag v0.3.0 not found" >&2; exit 1; }
+  .venv/bin/python -m pip download --no-deps --only-binary=:all: nexus-symbiote==0.3.0 -d dist
+  gh attestation verify dist/nexus_symbiote-0.3.0-py3-none-any.whl --repo aisecnomad/Nexus-Symbiote \
+    --signer-workflow aisecnomad/Nexus-Symbiote/.github/workflows/release.yml \
+    --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
+  curl -fsSL -o requirements-action.lock \
+    "https://raw.githubusercontent.com/aisecnomad/Nexus-Symbiote/$commit/requirements-action.lock"
+  .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-action.lock
+  .venv/bin/python -m pip install --no-deps dist/nexus_symbiote-0.3.0-py3-none-any.whl
+  .venv/bin/nexus-symbiote --version
+)
+```
+
+See [Releasing](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/releasing.md) for attestation details and offline verification with `--bundle`.
+
+<a id="install-from-reviewed-source"></a>
+
+### Install from reviewed source
+
+Requires git and Python 3.11–3.14. Replace `REVIEWED_COMMIT_SHA` with the full 40-character commit SHA you reviewed and run as one block:
+
+```bash
+(
+  set -euo pipefail
+  reviewed_commit='REVIEWED_COMMIT_SHA'
+  [[ "$reviewed_commit" =~ ^[0-9a-f]{40}$ ]]
+  git clone https://github.com/aisecnomad/Nexus-Symbiote.git
+  cd Nexus-Symbiote
+  git checkout --detach "$reviewed_commit"
+  test "$(git rev-parse HEAD)" = "$reviewed_commit"
+  python3 -m venv --clear .venv
+  .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-action.lock
+  .venv/bin/python -m pip install --no-deps --no-build-isolation .
+  .venv/bin/nexus-symbiote --version
+)
+```
+
+Activate with `cd Nexus-Symbiote && . .venv/bin/activate`. Optional extras: `.[sigstore]`, `.[cyclonedx]`, or `.[all]`.
+
 ## Documentation
 
-Browse the full [documentation hub](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/README.md) or jump straight to your goal:
+Browse the full [documentation hub](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/README.md) or jump to your goal:
 
 | Goal | Start here |
 | --- | --- |
