@@ -2,7 +2,7 @@
 # Build it from a context that holds only this file, requirements-action.lock and one
 # release wheel (docs/container-image.md); the release workflow pushes and attests it.
 # Both stages use the same base, pinned by digest; Dependabot proposes its updates.
-FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS install
+FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS install
 COPY requirements-action.lock nexus_symbiote-*-py3-none-any.whl /tmp/build/
 RUN python -m venv /opt/nexus-symbiote \
     && /opt/nexus-symbiote/bin/python -m pip install --no-cache-dir --disable-pip-version-check \
@@ -11,11 +11,10 @@ RUN python -m venv /opt/nexus-symbiote \
         --only-binary=:all: --no-index --no-deps /tmp/build/nexus_symbiote-*-py3-none-any.whl \
     && /opt/nexus-symbiote/bin/python -m pip check
 
-FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 LABEL org.opencontainers.image.title="nexus-symbiote" \
-      org.opencontainers.image.licenses="MIT AND Apache-2.0 AND Community-Spec-1.0 AND CC-BY-3.0"
-RUN groupadd --system --gid 10001 symbiote \
-    && useradd --system --uid 10001 --gid symbiote --home-dir /home/symbiote --create-home \
+      org.opencontainers.image.licenses="MIT"
+RUN useradd --system --user-group --uid 10001 --home-dir /home/symbiote --create-home \
         --shell /usr/sbin/nologin symbiote
 COPY --from=install /opt/nexus-symbiote /opt/nexus-symbiote
 ENV PATH=/opt/nexus-symbiote/bin:$PATH \
