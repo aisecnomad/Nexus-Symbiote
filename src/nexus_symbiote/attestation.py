@@ -335,12 +335,14 @@ def _statement(value: object) -> tuple[InventoryPredicate, str]:
 def _signing_keys(
     signers: Sequence[ContractSigner],
 ) -> list[tuple[str, ContractSigner, Ed25519PublicKey]]:
+    from nexus_symbiote.runtime import is_valid_ed25519_public_key
+
     if not 1 <= len(signers) <= MAX_SIGNATURES:
         raise AttestationError("configuration-invalid")
     keys = []
     for signer in signers:
         public = signer.public_key()
-        if not isinstance(public, Ed25519PublicKey):
+        if not is_valid_ed25519_public_key(public):
             raise AttestationError("configuration-invalid")
         keys.append((key_id(public), signer, public))
     if len({name for name, _, _ in keys}) != len(keys):
@@ -412,6 +414,8 @@ def _verification_time(
     now: datetime | None,
 ) -> datetime:
     """Refuse a configuration that is ambiguous or could never verify; return the time."""
+    from nexus_symbiote.runtime import is_valid_ed25519_public_key
+
     when = datetime.now(UTC) if now is None else now
     if (
         purpose not in get_args(Purpose)
@@ -420,7 +424,7 @@ def _verification_time(
         or not 1 <= threshold <= MAX_SIGNATURES
         or threshold > len(trusted_keys)
         or not all(
-            isinstance(public, Ed25519PublicKey) and key_id(public) == name
+            is_valid_ed25519_public_key(public) and key_id(public) == name
             for name, public in trusted_keys.items()
         )
         or (max_age is not None and (type(max_age) is not timedelta or max_age <= timedelta()))

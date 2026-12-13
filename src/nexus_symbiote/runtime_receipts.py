@@ -217,6 +217,16 @@ def _locked_log(path: Path) -> Iterator[BinaryIO]:
     """Hold a writer lock on the same private file used to inspect and append the chain."""
     parent = open_directory_nofollow(path.parent)
     try:
+        if os.name == "posix":
+            parent_info = os.fstat(parent)
+            if parent_info.st_uid != os.geteuid():
+                raise ReceiptError("receipt log directory must be owned by the current user")
+            if parent_info.st_mode & 0o002:
+                raise ReceiptError("receipt log directory cannot be world-writable")
+            if (parent_info.st_mode & 0o020) and not (parent_info.st_mode & stat.S_ISVTX):
+                raise ReceiptError(
+                    "receipt log directory cannot be group-writable without the sticky bit"
+                )
         flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
         fd = os.open(path.name, flags, 0o600, dir_fd=parent)
         with os.fdopen(fd, "r+b", buffering=0) as stream:
@@ -247,6 +257,8 @@ class ReceiptChainSink:
         signer: ContractSigner | None = None,
         trusted_keys: Mapping[str, Ed25519PublicKey] | None = None,
     ) -> None:
+        from nexus_symbiote.runtime import is_valid_ed25519_public_key
+
         self.path = path.absolute()
         self.signer = signer
         self._hashes: list[str] = []
@@ -255,9 +267,14 @@ class ReceiptChainSink:
         self._ring = dict(trusted_keys or {})
         if signer is not None:
             public = signer.public_key()
+            if not is_valid_ed25519_public_key(public):
+                raise ReceiptError("receipt signer public key is not a valid canonical Ed25519 key")
             if trusted_keys is not None and (
                 key_id(public) not in trusted_keys
-                or any(key_id(pub) != kid for kid, pub in trusted_keys.items())
+                or any(
+                    not is_valid_ed25519_public_key(pub) or key_id(pub) != kid
+                    for kid, pub in trusted_keys.items()
+                )
             ):
                 raise ReceiptError("receipt signer is not trusted by the supplied ring")
             self._ring[key_id(public)] = public
@@ -346,13 +363,21 @@ class ReceiptChainSink:
         signer_kid: str | None = None
         signature_b64: str | None = None
         if self.signer is not None:
-            public = self.signer.public_key()
-            signer_kid = key_id(public)
+            try:
+                public = self.signer.public_key()
+                signer_kid = key_id(public)
+            except (AuthorizationError, TypeError, ValueError) as exc:
+                raise ReceiptError(
+                    "receipt signer public key is not a valid canonical Ed25519 key"
+                ) from exc
             if signer_kid not in self._ring:
                 raise ReceiptError("current receipt signer is not trusted by the configured ring")
             msg = _signing_message(body)
-            raw_sig = self.signer.sign(msg)
-            public.verify(raw_sig, msg)
+            try:
+                raw_sig = self.signer.sign(msg)
+                public.verify(raw_sig, msg)
+            except (InvalidSignature, TypeError, ValueError) as exc:
+                raise ReceiptError("receipt signer produced an invalid Ed25519 signature") from exc
             signature_b64 = base64.b64encode(raw_sig).decode("ascii")
 
         envelope = {
@@ -400,12 +425,17 @@ def _verify_stream(
     *,
     allow_empty: bool = False,
 ) -> tuple[ReceiptVerificationResult, list[str]]:
+    from nexus_symbiote.runtime import is_valid_ed25519_public_key
+
     before = os.fstat(stream.fileno())
     if before.st_size > MAX_RECEIPT_FILE_BYTES:
         return _failed("receipt log exceeds maximum size limit"), []
     ring = dict(trusted_keys or {})
     if (require_signatures or trusted_keys is not None) and (
-        not ring or any(key_id(pub) != kid for kid, pub in ring.items())
+        not ring
+        or any(
+            not is_valid_ed25519_public_key(pub) or key_id(pub) != kid for kid, pub in ring.items()
+        )
     ):
         return _failed("signature verification requires a valid trusted Ed25519 key ring"), []
 
