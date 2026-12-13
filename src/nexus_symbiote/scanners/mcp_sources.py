@@ -1,6 +1,6 @@
-"""MCP and agent SDK references in Python, TypeScript and JavaScript, found without running it.
+"""MCP and agent SDK references in Python, TypeScript, JavaScript and Go, read statically.
 
-Only files that contain an SDK marker are parsed: the MCP SDK, or for Python one of
+Only files with an SDK marker or direct server-helper link are parsed: the MCP SDK, or for Python one of
 the agent frameworks whose tools are collected. Finding them is a streaming search
 under the collector's source budget, so unrelated source files appear nowhere in the
 inventory, and plain ASCII ones that fit the budget never fail the collector. Python
@@ -37,6 +37,7 @@ from nexus_symbiote import limits
 from nexus_symbiote.core.enums import TrustTier
 from nexus_symbiote.core.models import MCPClientComponent
 from nexus_symbiote.scanners.base import KnownValues, ScanResult, SourceBudget, parse_python
+from nexus_symbiote.scanners.go_mcp import collect_go_source
 from nexus_symbiote.scanners.js_comments import without_js_comments
 from nexus_symbiote.scanners.python_tools import (
     _AGENT_FACTORIES,
@@ -49,6 +50,7 @@ from nexus_symbiote.scanners.python_tools import (
     _ProjectImports,
     collect_python_tools,
 )
+from nexus_symbiote.scanners.ts_helpers import ImportedHelpers
 from nexus_symbiote.scanners.ts_tools import (
     LAUNCHED,
     NOT_SOURCE_NAMES,
@@ -106,13 +108,19 @@ _FRAMEWORK_IMPORTS = frozenset({*_DECORATOR_IMPORTS, *_AGENT_FACTORIES})
 _FRAMEWORK_MODULES = frozenset(module for module, _ in _FRAMEWORK_IMPORTS)
 _PYTHON_NEEDLES = frozenset(marker.encode() for marker in _PYTHON_MARKERS)
 _CLIENT_MARKER = b"@modelcontextprotocol/sdk"
-_NEEDLES = (*_PYTHON_NEEDLES, *SOURCE_MARKERS, _CLIENT_MARKER)
+_GO_MARKERS = frozenset(
+    {b"github.com/modelcontextprotocol/go-sdk/mcp", b"github.com/mark3labs/mcp-go/"}
+)
+_HELPER_MARKER = b"export"
+_NEEDLES = (*_PYTHON_NEEDLES, *SOURCE_MARKERS, _CLIENT_MARKER, _HELPER_MARKER, *_GO_MARKERS)
 _OVERLAP = max(len(needle) for needle in _NEEDLES) - 1
 # Earlier releases read only these, and hold a root-level one to valid UTF-8.
 _CHECKED_SUFFIXES = frozenset({".ts", ".js"})
 # Client references are listed by suffix, .ts and .js first as before.
 _CLIENT_SUFFIXES = (".ts", ".js", *sorted(SCRIPT_SUFFIXES - {".ts", ".js"}))
-_SCRIPT_MARKERS = {needle.decode(): needle for needle in (*SOURCE_MARKERS, _CLIENT_MARKER)}
+_SCRIPT_MARKERS = {
+    needle.decode(): needle for needle in (*SOURCE_MARKERS, _CLIENT_MARKER, _HELPER_MARKER)
+}
 _TEXT_OVERLAP = max(len(marker) for marker in _SCRIPT_MARKERS) - 1
 _CHUNK_BYTES = 1024 * 1024
 _LINE = re.compile(rb"([^\r\n]*)(\r\n|\r|\n)?")
@@ -1489,7 +1497,16 @@ def collect_source_references(
     clients = [
         _Kind(_script_source(suffix, started), _client_candidate) for suffix in _CLIENT_SUFFIXES
     ]
-    kinds = (servers, python, *clients)
+    go = _Kind(
+        lambda path: (
+            path.suffix == ".go"
+            and not path.name.endswith("_test.go")
+            and _SKIPPED_TREES.isdisjoint(path.parts)
+        ),
+        lambda path, source: bool(source.found & _GO_MARKERS),
+    )
+    helpers = ImportedHelpers()
+    kinds = (servers, python, go, *clients)
     python_paths = frozenset(path for path in sources if path.suffix == ".py")
     plain_modules: dict[Path, _PassiveModule] = {}
     # Include non-Python files and nested directories as possible import
@@ -1574,6 +1591,19 @@ def collect_source_references(
                 names = _plain_module_names(path, source, python_nodes.value)
                 if names is not None:
                     plain_modules[path] = names
+            if (
+                _HELPER_MARKER in source.found
+                and servers.eligible(path)
+                and files.link_target(path) is None
+            ):
+                # Hand off only bytes already charged to this scan's source budget.
+                # The helpers never resolve a path by opening it on disk.
+                if source.size > settings.syntax_bytes:
+                    helpers.refused[path] = limits.bound("syntax-bytes").exceeded()
+                elif not source.complete:
+                    helpers.refused[path] = limits.bound("file-bytes").exceeded()
+                else:
+                    helpers.sources[path] = source.head
             candidate = False
             for kind in kinds:
                 if not kind.eligible(path):
@@ -1600,7 +1630,13 @@ def collect_source_references(
     detected: list[str] = []
     for path, content in servers.selected:
         before = _outcome(result)
-        collect_typescript_source(path, content, result, known)
+        collect_typescript_source(path, content, result, known, helpers=helpers)
+        if _outcome(result) != before:
+            surfaces.append(path.as_posix())
+    helpers.collect(result, known, surfaces)
+    for path, content in go.selected:
+        before = _outcome(result)
+        collect_go_source(path, content, result)
         if _outcome(result) != before:
             surfaces.append(path.as_posix())
     for path, content in python.selected:

@@ -47,6 +47,44 @@ factory ran, or construct a tool-definition fingerprint. Effective descriptors
 and runtime registration remain unknown; compare observed descriptors separately
 before approving a live call.
 
+## Imported registration helpers
+
+When a server is the first argument of a direct call to a named local ES import,
+the scanner also reads a helper written as an exported function or a
+`const` arrow. It can follow one further named import if the first parameter is
+forwarded unchanged. For example, a server file can call `bind(server)`, with
+`bind` imported from `./helpers.js` and defined there as follows.
+
+```js
+import { add } from "./tools.js";
+export const bind = (s) => { add(s); };
+```
+
+In `tools.js`, a literal registration made on the same parameter is sufficient.
+
+```js
+export function add(s) {
+  s.registerTool("read_note", {}, handler);
+}
+```
+
+The tool points to its server and the file holding the registration. Its
+`registration_via` property is `imported-helper`. Alternative branches
+contribute the union of the declarations they name. A helper reached more than
+once for the same server contributes its declaration once. This does not
+establish that a branch executes, which tools are live together, or what an
+imported handler does.
+
+Only exact relative paths with a supported file extension and bytes already
+collected under the source budget qualify. No package, alias or implicit
+extension resolution occurs. A missing named export, a dynamic registration, a
+reassigned first parameter, an unrecognised use of that parameter, a helper
+shared across different servers or forwarding beyond two imports records a
+coverage gap. The supported bodies consist of direct calls, optionally awaited.
+Passing a server through a container, a return value or another alias can still
+leave no gap. The scan allows up to 1,000 imported helper calls and registrations
+combined. Exceeding this limit is a collection failure.
+
 ## Files and grammars
 
 `.ts`, `.mts` and `.cts` files are parsed with the TypeScript grammar of
@@ -58,7 +96,7 @@ a file it cannot parse, and a file in which it reads a comparison such as
 `a < b > (c)` as a call with type arguments. A TypeScript file that does not parse
 is a failure, `invalid TypeScript syntax`.
 
-A file is parsed when its text contains `@modelcontextprotocol/` together with
+Outside the imported helpers above, a file is parsed when its text contains `@modelcontextprotocol/` together with
 `McpServer` or `ClientTransport`, or names a server or client module of the SDK: it
 contains `@modelcontextprotocol/sdk/server`, `@modelcontextprotocol/sdk/client`,
 `@modelcontextprotocol/sdk/dist` or `@modelcontextprotocol/sdk@`, or
@@ -161,9 +199,9 @@ These leave no gap:
   `tool` or `registerTool` call: its low-level `server.server`, as in
   `server.server.setRequestHandler(...)`; `tool` or `registerTool` reached through
   `bind`, `call` or `apply`, or replaced by a wrapper; and the server passed to a
-  function, returned or exported, after which code in a file that does not name the
-  SDK can register tools on it. The server is inventoried with the tools registered
-  in the supported form only. Within a parsed file, a registration on a receiver the
+  function outside the [imported helper](#imported-registration-helpers) forms,
+  returned or exported, after which other code can register tools on it. The
+  server is inventoried with the tools registered in the supported forms only. Within a parsed file, a registration on a receiver the
   analysis cannot resolve is still a gap.
 - Servers built with other frameworks.
 

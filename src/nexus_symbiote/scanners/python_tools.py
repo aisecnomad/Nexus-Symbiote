@@ -19,6 +19,7 @@ from nexus_symbiote.core.models import (
     ToolComponent,
 )
 from nexus_symbiote.scanners.base import KnownValues, ScanResult, declared_server_name
+from nexus_symbiote.scanners.python_tool_lists import literal_tool_list
 from nexus_symbiote.scanners.tool_capabilities import (
     EVIDENCE,
     UNCLASSIFIED,
@@ -526,6 +527,19 @@ def _record_decorator(
             f"{path.as_posix()}:{deco.lineno}: unresolved Python MCP tool name"
         )
         return
+    _record_source_tool(deco, name, server, path, source_digest, result, func_node, imports)
+
+
+def _record_source_tool(
+    deco: ast.Call | ast.Attribute,
+    name: str,
+    server: MCPServerComponent,
+    path: Path,
+    source_digest: str,
+    result: ScanResult,
+    func_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None,
+    imports: PythonScopes | None = None,
+) -> None:
     ref = f"tool:{server.bom_ref}/{name}"
     if ref in server.tool_refs:
         result.scan_failures.append(
@@ -1032,10 +1046,6 @@ def _report_import_scope(
     *,
     project_imports: _ProjectImports | None,
 ) -> None:
-    if _reaches_low_level(nodes):
-        result.surfaces_excluded.append(
-            f"{path.as_posix()}: low-level MCP server tool list uncollected"
-        )
     modules = {module for module, _ in _FACTORIES}
     qualified_import = any(
         isinstance(node, ast.Import) and any(a.name in modules for a in node.names)
@@ -2474,6 +2484,61 @@ def _report_unused_factories(
         )
 
 
+def _collect_low_level(
+    tree: ast.Module,
+    nodes: list[ast.AST],
+    parents: dict[ast.AST, ast.AST],
+    parsed: _ParsedAnnotations,
+    bindings: Counter[str],
+    source: str,
+    path: Path,
+    result: ScanResult,
+    known: KnownValues | None,
+    project_imports: _ProjectImports | None,
+) -> bool:
+    listing = literal_tool_list(
+        tree, nodes, parents, bindings, project_imports.shadows if project_imports else None, known
+    )
+    if (
+        listing is None
+        or parsed.overflow
+        or _reflective_access(parsed.all_nodes, parsed.all_parents, bindings)
+    ):
+        return False
+    if listing.entry_count > 1000:
+        result.scan_failures.append(
+            f"{path.as_posix()}: Python MCP tool registration limit exceeded"
+        )
+        return False
+    call = listing.constructor
+    if not isinstance(call.func, ast.Name):
+        return False
+    source_digest = hash_bytes(source.encode("utf-8"))
+    found = _server_from_assignment(
+        listing.server,
+        {call},
+        {call.func.id: listing.imported},
+        set(tree.body),
+        bindings,
+        set(),
+        path,
+        source_digest,
+        known,
+    )
+    if found is None:
+        return False
+    _, server = found
+    result.components.append(server)
+    if listing.entry_count != len(listing.tools):
+        result.surfaces_excluded.append(
+            f"{path.as_posix()}: unresolved Python MCP tool list entries omitted"
+        )
+    for descriptor, name in listing.tools:
+        # A list callback describes tools. Its body is not any tool's implementation.
+        _record_source_tool(descriptor, name, server, path, source_digest, result)
+    return True
+
+
 def collect_python_tools(
     tree: ast.Module,
     nodes: list[ast.AST],
@@ -2539,6 +2604,16 @@ def collect_python_tools(
     sdk_import = _imports_mcp_sdk(nodes)
     parsed = _parse_string_annotations(nodes, parents)
     annotations = _annotation_names(nodes, parsed.roots, project_imports=project_imports)
+    if _reaches_low_level(nodes):
+        collected = _collect_low_level(
+            tree, nodes, parents, parsed, bindings, source, path, result, known, project_imports
+        )
+        reason = (
+            "low-level MCP tool names only; dispatch and effective descriptors uncollected"
+            if collected
+            else "low-level MCP server tool list uncollected"
+        )
+        result.surfaces_excluded.append(f"{path.as_posix()}: {reason}")
     _report_import_scope(imports, nodes, annotations, path, result, project_imports=project_imports)
     _report_context_handles(parsed, sdk_import, bindings, path, result, project_imports)
     _report_unused_factories(nodes, annotations, factories, path, result)
