@@ -205,8 +205,8 @@ def open_directory_nofollow(directory: Path) -> int:
 
     cloexec = getattr(os, "O_CLOEXEC", 0)
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec
-    o_path = getattr(os, "O_PATH", 0)
-    path_flags = (o_path | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec) if o_path else 0
+    search_flag = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) or getattr(os, "O_EXEC", 0)
+    path_flags = (search_flag | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec) if search_flag else 0
     current_fd: int | None = None
     prefix = Path(parts[0])
     try:
@@ -230,11 +230,13 @@ def open_directory_nofollow(directory: Path) -> int:
                             current_fd = next_fd
                             continue
                         except PermissionError:
-                            # Expected when O_PATH open is also denied; fall back to validated lstat below.
+                            # Expected when search-only open is also denied; verify via dir_fd below.
                             pass
-                    os.close(current_fd)
-                    current_fd = None
-                    st = os.lstat(prefix)
+                    try:
+                        st = os.stat(part, dir_fd=current_fd, follow_symlinks=False)
+                    finally:
+                        os.close(current_fd)
+                        current_fd = None
                     if not stat.S_ISDIR(st.st_mode):
                         raise OSError(f"Not a directory: {prefix}") from None
                     continue

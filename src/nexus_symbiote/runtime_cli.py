@@ -351,6 +351,8 @@ def _load_private(path: Path, passphrase: bytes | None) -> Ed25519PrivateKey:
 
 
 def _load_public(path: Path) -> Ed25519PublicKey:
+    from nexus_symbiote.runtime import AuthorizationError, validate_ed25519_public_key
+
     try:
         public = serialization.load_pem_public_key(
             _read(path, MAX_KEY_BYTES, trust_anchor="public key file")
@@ -359,6 +361,10 @@ def _load_public(path: Path) -> Ed25519PublicKey:
         raise _KeyFileError("public key could not be loaded") from exc
     if not isinstance(public, Ed25519PublicKey):
         raise _KeyFileError("only Ed25519 public keys are supported")
+    try:
+        validate_ed25519_public_key(public)
+    except AuthorizationError as exc:
+        raise _KeyFileError("public key is not a valid canonical Ed25519 key") from exc
     return public
 
 
@@ -786,6 +792,11 @@ def register(
     help="Fail if any receipt in the chain is unsigned.",
 )
 @click.option(
+    "--require-authenticated",
+    is_flag=True,
+    help="Fail unless every receipt is cryptographically authenticated against --public-key.",
+)
+@click.option(
     "--expected-merkle-root",
     default=None,
     help="Fail unless the verified batch Merkle root equals this sha256:... digest.",
@@ -794,14 +805,16 @@ def verify_receipts(
     receipts_path: Path,
     keys: tuple[Path, ...],
     require_signatures: bool,
+    require_authenticated: bool,
     expected_merkle_root: str | None,
 ) -> None:
     """Verify an offline hash-chained runtime receipt log and its Merkle root."""
     from nexus_symbiote.runtime_receipts import verify_receipt_chain
     from nexus_symbiote.utils.terminal import neutralize
 
-    if require_signatures and not keys:
-        raise click.UsageError("--require-signatures requires at least one --public-key")
+    if (require_signatures or require_authenticated) and not keys:
+        flag = "--require-authenticated" if require_authenticated else "--require-signatures"
+        raise click.UsageError(f"{flag} requires at least one --public-key")
     if keys:
         _check_key_placement(
             keys,
@@ -814,15 +827,16 @@ def verify_receipts(
         result = verify_receipt_chain(
             receipts_path,
             trusted_keys=ring,
-            require_signatures=require_signatures,
+            require_signatures=require_signatures or require_authenticated,
             expected_merkle_root=expected_merkle_root,
         )
     except _HANDLED as exc:
         raise click.ClickException(_safe_error(exc, "receipt verification")) from None
     click.echo(json_text(json.dumps(result.to_dict(), indent=2)))
-    if not result.verified:
+    if not result.verified or (require_authenticated and not result.authenticated):
+        reasons = list(result.errors) or ["receipt chain is not cryptographically authenticated"]
         raise click.ClickException(
-            "runtime receipt verification failed: " + neutralize("; ".join(result.errors))
+            "runtime receipt verification failed: " + neutralize("; ".join(reasons))
         )
 
 

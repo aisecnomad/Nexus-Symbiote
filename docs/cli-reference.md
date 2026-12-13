@@ -990,6 +990,7 @@ nexus-symbiote runtime verify-receipts [OPTIONS] RECEIPTS_PATH
 |---|---|
 | `--public-key` `PATH` | Trusted Ed25519 public key PEM for signed receipts (repeatable). |
 | `--require-signatures` | Fail if any receipt in the chain is unsigned. |
+| `--require-authenticated` | Fail unless every receipt is cryptographically authenticated against `--public-key`. |
 | `--expected-merkle-root` `TEXT` | Fail unless the verified batch Merkle root equals this `sha256:...` digest. |
 
 ### `security-graph`
