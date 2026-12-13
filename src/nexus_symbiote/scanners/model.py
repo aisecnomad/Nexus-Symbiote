@@ -851,16 +851,12 @@ def _zip_directory(
             if members is None and (
                 (
                     0 <= begin <= start + directory_end - directory_size
-                    and (
-                        begin < start
-                        or directory_size > MAX_ZIP_DIRECTORY_BYTES
-                        or data[begin - start : begin - start + 4] == b"PK\x01\x02"
-                    )
+                    and _central_sig_at(stream, data, start, size, begin)
                 )
                 or (
                     directory_size > 0
                     and start + directory_end - directory_size < begin <= size - directory_size
-                    and (begin < start or data[begin - start : begin - start + 4] == b"PK\x01\x02")
+                    and _central_sig_at(stream, data, start, size, begin)
                 )
             ):
                 # A directory past the bound, or one that starts but cannot be read,
@@ -1012,6 +1008,66 @@ def _reread(stream: BinaryIO, offset: int, size: int) -> bytes:
         data: bytes = reread(offset, size)
         return data
     return os.pread(stream.fileno(), size, offset)
+
+
+def _central_sig_at(stream: BinaryIO, data: bytes, start: int, size: int, begin: int) -> bool:
+    """Whether ``begin`` starts a ``PK\\x01\\x02`` central-directory entry within ``size``."""
+    if begin < 0 or begin + 4 > size:
+        return False
+    if begin >= start:
+        return data[begin - start : begin - start + 4] == b"PK\x01\x02"
+    getvalue = getattr(stream, "getvalue", None)
+    if getvalue is not None:
+        buf: bytes = getvalue()
+        return buf[begin : begin + 4] == b"PK\x01\x02"
+    return _reread(stream, begin, 4) == b"PK\x01\x02"
+
+
+def _peek_tail(stream: BinaryIO, size: int, total_size: int) -> bytes:
+    """Read up to ``size`` bytes ending at ``total_size`` without advancing ``stream``."""
+    peek = getattr(stream, "peek_tail", None)
+    if peek is not None:
+        data: bytes = peek(size, total_size)
+        return data
+    want = min(max(0, size), max(0, total_size))
+    if want == 0:
+        return b""
+    getvalue = getattr(stream, "getvalue", None)
+    if getvalue is not None:
+        buf: bytes = getvalue()
+        return buf[total_size - want : total_size]
+    fd = stream.fileno()
+    chunks: list[bytes] = []
+    cursor = total_size - want
+    remaining = want
+    while remaining > 0:
+        part = os.pread(fd, min(remaining, 65536), cursor)
+        if not part:
+            break
+        chunks.append(part)
+        cursor += len(part)
+        remaining -= len(part)
+    return b"".join(chunks)
+
+
+def _buffer_has_zip_eocd(data: bytes) -> bool:
+    """Whether ``data`` holds an EOCD signature where ``zipfile`` or ``miniz`` searches."""
+    end_record = len(data) - 22
+    if end_record < 0:
+        return False
+    if data[end_record : end_record + 4] == b"PK\x05\x06" and data[-2:] == b"\0\0":
+        return True
+    found = data.rfind(b"PK\x05\x06", max(0, len(data) - _MINIZ_END_SEARCH), len(data) - 18)
+    return 0 <= found <= len(data) - 22
+
+
+def _has_zip_end_record(stream: BinaryIO, kept: bytes, size: int) -> bool:
+    """Check whether ``stream`` ends with a candidate ZIP EOCD without draining non-ZIPs."""
+    if size < 22:
+        return False
+    if len(kept) >= size:
+        return _buffer_has_zip_eocd(kept[:size])
+    return _buffer_has_zip_eocd(_peek_tail(stream, min(size, _ZIP_END_RECORD_BYTES), size))
 
 
 MAX_ZIP_LZMA_DICT_BYTES = 16 * 1024 * 1024
@@ -1322,7 +1378,10 @@ def _keras_config_has_code(document: object, *, required: bool) -> bool | None:
         # Other archive formats use both config.json and class_name for their own
         # settings. A serialized Keras namespace provides independent evidence.
         module = document.get("module") if isinstance(document, dict) else None
-        if not isinstance(module, str) or module.split(".", 1)[0] != "keras":
+        if not isinstance(module, str) or not (
+            module in {"keras", "tensorflow.keras", "tf_keras", "keras_core"}
+            or module.startswith(("keras.", "tensorflow.keras.", "tf_keras.", "keras_core."))
+        ):
             return False
     if not isinstance(document, dict) or not isinstance(document.get("class_name"), str):
         return None
@@ -1616,17 +1675,9 @@ def _recognized_code_container(
         return (
             verdict if verdict is not None else (SerializationSafety.UNKNOWN, ZIP_DIRECTORY_UNREAD)
         )
-    if not expect_keras:
-        if prefix[:6] == _NUMPY_MAGIC:
-            array = _object_array(prefix, stream.read, budget)
-            if array is None:
-                return SerializationSafety.UNKNOWN, NUMPY_HEADER_UNREAD
-            return (
-                (SerializationSafety.UNSAFE_CODE_EXECUTION, NUMPY_OBJECT_ARRAY) if array else None
-            )
-        return _recognized_pickle(stream, prefix, size, by_content=by_content)
-    # Keras opens .keras containers via zipfile, which scans backward from EOF and loads
-    # prefixed archives (zipapp shebangs, leading metadata, or arbitrary padding bytes).
+    # Loaders backed by zipfile or miniz (torch.load, np.load, keras.models.load_model)
+    # scan backward from EOF and load prefixed or polyglot ZIP archives regardless of
+    # leading SafeTensors headers, shebangs, or arbitrary padding bytes.
     capture = _CaptureReader(stream)
     if prefix[:6] == _NUMPY_MAGIC:
         array = _object_array(prefix, capture.read, budget)
@@ -1640,8 +1691,17 @@ def _recognized_code_container(
         if non_zip is not None and non_zip[0] is SerializationSafety.UNSAFE_CODE_EXECUTION:
             return non_zip
     kept = prefix + bytes(capture.captured)
-    zip_verdict = _inspect_zip_container(stream, kept, size, budget, expect_keras=True)
+    if not expect_keras and not _has_zip_end_record(stream, kept, size):
+        return non_zip
+    zip_verdict = _inspect_zip_container(stream, kept, size, budget, expect_keras=expect_keras)
     if zip_verdict is None:
+        return non_zip
+    if (
+        non_zip is not None
+        and zip_verdict[0] is not SerializationSafety.UNSAFE_CODE_EXECUTION
+        and non_zip[1] in _CONTENT_UNREAD
+        and zip_verdict[1] == ZIP_WITHOUT_PICKLE
+    ):
         return non_zip
     return zip_verdict
 
@@ -1727,9 +1787,10 @@ def inspect_model_format(
                     budget or InspectionBudget(),
                     by_content=True,
                 )
-                if (
-                    polyglot is not None
-                    and polyglot[0] is SerializationSafety.UNSAFE_CODE_EXECUTION
+                if polyglot is not None and (
+                    polyglot[0] is SerializationSafety.UNSAFE_CODE_EXECUTION
+                    or polyglot[1] in _CONTENT_UNREAD
+                    or polyglot[1] == ZIP_WITHOUT_PICKLE
                 ):
                     return polyglot
                 return (
@@ -1878,6 +1939,9 @@ class _CaptureReader:
     def reread(self, offset: int, size: int) -> bytes:
         return _reread(self._stream, offset, size)
 
+    def peek_tail(self, size: int, total_size: int) -> bytes:
+        return _peek_tail(self._stream, size, total_size)
+
 
 class _PrefixedStream:
     """Serve already-read bytes before continuing from ``stream``, hashing each byte once."""
@@ -1909,6 +1973,9 @@ class _PrefixedStream:
     def reread(self, offset: int, size: int) -> bytes:
         return _reread(self._stream, offset, size)
 
+    def peek_tail(self, size: int, total_size: int) -> bytes:
+        return _peek_tail(self._stream, size, total_size)
+
 
 class _HeadReader:
     """Keep the first bytes read from ``stream``, where a wrapper's header sits."""
@@ -1927,6 +1994,9 @@ class _HeadReader:
 
     def reread(self, offset: int, size: int) -> bytes:
         return _reread(self._stream, offset, size)
+
+    def peek_tail(self, size: int, total_size: int) -> bytes:
+        return _peek_tail(self._stream, size, total_size)
 
     def start(self, length: int) -> bytes:
         """The first ``length`` bytes, reading on past what inspection read if needed."""
@@ -1967,21 +2037,38 @@ class _HashingModelReader:
             raise OSError("re-read past the bytes inspected")
         return _reread(self.stream, offset, size)
 
+    def peek_tail(self, size: int, total_size: int) -> bytes:
+        if total_size > self.limit:
+            raise OSError("model artifact exceeds the hash byte limit")
+        return _peek_tail(self.stream, size, total_size)
+
 
 class _ReplayReader:
-    """Re-read from the start of a hashed stream: the inspected prefix, then the rest."""
+    """Re-read from the start of a hashed stream: the inspected bytes, then the rest."""
 
     def __init__(self, observed: _HashingModelReader) -> None:
-        if observed.bytes_read > len(observed.prefix):
-            raise OSError("inspection consumed more than the retained prefix")
-        self._replay = bytes(observed.prefix[: observed.bytes_read])
         self._observed = observed
+        self._pos = 0
+        self._inspected = observed.bytes_read
+        self._prefix = bytes(observed.prefix[: min(len(observed.prefix), self._inspected)])
 
     def read(self, size: int) -> bytes:
-        if self._replay:
-            data, self._replay = self._replay[:size], self._replay[size:]
+        if size <= 0:
+            return b""
+        if self._pos < len(self._prefix):
+            end = min(len(self._prefix), self._pos + size)
+            data = self._prefix[self._pos : end]
+            self._pos = end
             return data
-        return self._observed.read(size)
+        if self._pos < self._inspected:
+            step = min(65536, size, self._inspected - self._pos)
+            data = self._observed.reread(self._pos, step)
+            self._pos += len(data)
+            return data
+        data = self._observed.read(size)
+        self._pos += len(data)
+        self._inspected = self._observed.bytes_read
+        return data
 
 
 @dataclass(frozen=True)
@@ -2070,10 +2157,16 @@ def _complete_observation(
             artifact_size=before.st_size,
             max_header_bytes=MAX_MODEL_HEADER_BYTES,
         )
-    elif key in ("onnx", "gguf") and explanation in _ZIP_UNRATED:
-        # The directory was read from the archive's end, past the prefix a format
-        # reader replays; an archive holds no ONNX external data and no GGUF metadata,
-        # which is what the readers found before the directory was read.
+    elif (
+        key in ("onnx", "gguf")
+        and explanation in _ZIP_UNRATED
+        and (
+            observed.prefix.startswith((b"PK\x03\x04", b"PK\x05\x06"))
+            or (key == "gguf" and not observed.prefix.startswith(GGUF_MAGIC))
+        )
+    ):
+        # The file is a ZIP archive rather than an ONNX/GGUF stream, so it holds no ONNX
+        # external data and no GGUF metadata.
         if key == "onnx":
             extra["external_data"] = ()
         else:
