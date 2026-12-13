@@ -120,6 +120,9 @@ def _modelfile(path: str, text: str, found: Declarations) -> None:
 
 
 def _invalid_model_path(name: str, *, allow_tag: bool) -> bool:
+    # The shared identifier parser strips whitespace. Validate the literal as supplied.
+    if name != name.strip():
+        return True
     last = name.rsplit("/", 1)[-1]
     if any(part in {"", ".", ".."} for part in name.split("/")):
         return True

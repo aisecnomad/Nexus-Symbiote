@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from nexus_symbiote import limits
+from nexus_symbiote.cli import main
 from nexus_symbiote.core.enums import AssuranceLevel
 from nexus_symbiote.core.models import ModelComponent, RegistryEntryComponent
 from nexus_symbiote.scanners import source_declarations
@@ -574,6 +575,8 @@ def test_only_the_first_modelfile_instruction_can_declare_a_base(tmp_path):
         "FROM models/../local-weights",
         "FROM models/./local-weights",
         "FROM llama3.2:",
+        'FROM "llama3.2: "',
+        'FROM " ../local"',
         "FROM name::tag",
         "FROM /home/user/model",
         "FROM user/file.safetensors",
@@ -654,6 +657,7 @@ def test_promptfoo_short_ids_in_json_and_yaml(tmp_path):
         "providers: [ollama:llama3.2:]",
         "providers: [ollama:name::tag]",
         "providers: [ollama:chat:llama3.2:]",
+        'providers: ["ollama:chat:llama3.2: "]',
         "providers: [anthropic:messages:good]\nproviders: [openai:other]",
         "providers: [openai:bad",
         "providers: [openai:chat:good, &alias openai:bad]",
@@ -662,6 +666,26 @@ def test_promptfoo_short_ids_in_json_and_yaml(tmp_path):
 def test_promptfoo_declares_uncertainty(tmp_path, source):
     result = _scan(tmp_path, **{"promptfooconfig.yaml": source})
     assert not result.components and result.surfaces_excluded
+
+
+def test_promptfoo_json_omits_empty_tags_but_keeps_valid_neighbors(tmp_path, runner):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "promptfooconfig.json").write_text(
+        '{"providers": [\n"ollama:chat:llama3.2: ",\n"ollama:chat:llama3.2:3b"\n]}',
+        encoding="utf-8",
+    )
+    output = tmp_path / "inventory.json"
+    result = runner.invoke(
+        main, ["scan", str(root), "--no-project-policy", "--report-only", "-o", str(output)]
+    )
+    assert result.exit_code == 0, result.output
+    bom = json.loads(output.read_text(encoding="utf-8"))
+    gaps = bom["metadata"]["completeness"]["surfaces_excluded"]
+    assert "promptfooconfig.json:2: Promptfoo model provider unresolved" in gaps
+    [model] = [item for item in bom["components"] if item["component_type"] == "model"]
+    assert model["name"] == "llama3.2:3b"
+    assert model["claims"]["source_reference"]["locator"] == "promptfooconfig.json:3"
 
 
 def test_promptfoo_respects_excluded_paths_and_link_targets(tmp_path):
