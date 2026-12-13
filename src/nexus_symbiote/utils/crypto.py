@@ -612,6 +612,8 @@ def _write_raw_nofollow(dir_fd: int, name: str, payload: bytes) -> None:
         with contextlib.suppress(OSError):
             os.unlink(temp_name, dir_fd=dir_fd)
         raise
+    with contextlib.suppress(OSError):
+        os.fsync(dir_fd)
 
 
 def _refresh_seeded_sigstore_cache(trusted_root: Path, content: bytes) -> bytes:
@@ -900,7 +902,8 @@ def _extract_rekor_checkpoint_details(bundle: Any) -> tuple[dict[str, Any], str 
         inner = getattr(entry, "_inner", None)
         proof = getattr(inner, "inclusion_proof", None)
         if proof is None:
-            if type(bundle).__module__.startswith("sigstore"):
+            mod = type(bundle).__module__
+            if mod == "sigstore" or mod.startswith(("sigstore.", "sigstore_models.")):
                 return {}, "Rekor inclusion proof is missing from Sigstore bundle"
             return {}, None
         log_index = getattr(proof, "log_index", None)

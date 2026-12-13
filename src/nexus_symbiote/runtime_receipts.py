@@ -363,13 +363,21 @@ class ReceiptChainSink:
         signer_kid: str | None = None
         signature_b64: str | None = None
         if self.signer is not None:
-            public = self.signer.public_key()
-            signer_kid = key_id(public)
+            try:
+                public = self.signer.public_key()
+                signer_kid = key_id(public)
+            except (AuthorizationError, TypeError, ValueError) as exc:
+                raise ReceiptError(
+                    "receipt signer public key is not a valid canonical Ed25519 key"
+                ) from exc
             if signer_kid not in self._ring:
                 raise ReceiptError("current receipt signer is not trusted by the configured ring")
             msg = _signing_message(body)
-            raw_sig = self.signer.sign(msg)
-            public.verify(raw_sig, msg)
+            try:
+                raw_sig = self.signer.sign(msg)
+                public.verify(raw_sig, msg)
+            except (InvalidSignature, TypeError, ValueError) as exc:
+                raise ReceiptError("receipt signer produced an invalid Ed25519 signature") from exc
             signature_b64 = base64.b64encode(raw_sig).decode("ascii")
 
         envelope = {

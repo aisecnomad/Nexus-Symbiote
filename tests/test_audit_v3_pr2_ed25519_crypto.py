@@ -113,9 +113,12 @@ def test_ed25519_rfc8032_validation_blocks_noncanonical_torsion_negzero_and_offc
         with pytest.raises(Exception, match="canonical Ed25519"):
             runtime_cli_mod._load_public(pem_file)
 
-    # Also verify attestation.sign_statement, verify_attestation, and ReceiptChainSink reject low-order keys.
+    # Also verify attestation.sign_statement, verify_attestation, ReceiptChainSink, and
+    # vex_decisions._load_trusted_keys reject low-order and mixed-order (A + T_2) keys.
     identity_pub = Ed25519PublicKey.from_public_bytes((1).to_bytes(32, "little"))
-    fake_kid = "ed25519:" + hashlib.sha256(b"\x01" + b"\x00" * 31).hexdigest()
+    identity_spki_kid = hashlib.sha256(
+        identity_pub.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    ).hexdigest()
     now = datetime(2026, 12, 13, 6, 0, tzinfo=UTC)
     payload = b'{"inventory": "test"}'
     stmt = build_statement(payload, name="inventory.json", purpose="generated", signed_at=now)
@@ -130,26 +133,82 @@ def test_ed25519_rfc8032_validation_blocks_noncanonical_torsion_negzero_and_offc
             env,
             payload,
             purpose="generated",
-            trusted_keys={fake_kid: identity_pub},
+            trusted_keys={identity_spki_kid: identity_pub},
             now=now,
         )
 
     with pytest.raises(ReceiptError, match="canonical Ed25519"):
         ReceiptChainSink(tmp_path / "receipts.jsonl", signer=bad_signer)
 
+    # Mixed-order public key A + T_2 (adding order-2 point (0, p - 1) negates (x, y) mod p)
+    # must be rejected so one private scalar cannot satisfy multiple SPKI key_ids.
+    valid_raw = valid_pub.public_bytes(Encoding.Raw, PublicFormat.Raw)
+    prime = (1 << 255) - 19
+    encoded_valid = int.from_bytes(valid_raw, "little")
+    y_valid = encoded_valid & ((1 << 255) - 1)
+    sign_valid = encoded_valid >> 255
+    # Adding T_2 = (0, -1) on twisted Edwards curve yields (-x, -y), flipping both y -> p - y and x's parity.
+    mixed_y = (prime - y_valid) % prime
+    mixed_sign = sign_valid ^ 1
+    mixed_raw = (mixed_y | (mixed_sign << 255)).to_bytes(32, "little")
+    mixed_pub = Ed25519PublicKey.from_public_bytes(mixed_raw)
+    assert not is_valid_ed25519_public_key(mixed_pub)
+    with pytest.raises(AuthorizationError):
+        validate_ed25519_public_key(mixed_pub)
+    with pytest.raises(AuthorizationError):
+        key_id(mixed_pub)
+
+    from nexus_symbiote.vex_decisions import VEXDecisionError, _load_trusted_keys
+
+    mixed_pem = tmp_path / "mixed.pub"
+    mixed_pem.write_bytes(_ed25519_spki_pem(mixed_raw))
+    with pytest.raises(VEXDecisionError, match="canonical Ed25519"):
+        _load_trusted_keys([mixed_pem])
+
 
 def test_runtime_verify_receipts_require_authenticated_and_rejects_shared_parent_dir(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    shared_dir = tmp_path / "world_writable"
-    shared_dir.mkdir()
-    os.chmod(shared_dir, 0o777)  # noqa: S103
+    import stat as stat_mod
+
+    shared_dir = tmp_path / "shared_parent"
+    shared_dir.mkdir(mode=0o700)
+    shared_stat = os.stat(shared_dir)
+    real_fstat = os.fstat
+
+    def _spoof_fstat(mode_override: int | None = None, uid_override: int | None = None) -> Any:
+        def _fake(fd: int) -> os.stat_result:
+            info = real_fstat(fd)
+            if (info.st_dev, info.st_ino) == (shared_stat.st_dev, shared_stat.st_ino):
+                fields = list(info)
+                if mode_override is not None:
+                    fields[stat_mod.ST_MODE] = stat_mod.S_IFDIR | mode_override
+                if uid_override is not None:
+                    fields[stat_mod.ST_UID] = uid_override
+                return os.stat_result(fields)
+            return info
+
+        return _fake
+
+    # Simulated world-writable (0o777) and foreign-owned parent directories fail closed
+    # without creating a world-writable directory on disk.
+    monkeypatch.setattr(os, "fstat", _spoof_fstat(mode_override=0o777))
+    with pytest.raises(ReceiptError, match="world-writable"):
+        ReceiptChainSink(shared_dir / "receipts.jsonl")
+
+    monkeypatch.setattr(os, "fstat", _spoof_fstat(uid_override=shared_stat.st_uid + 1))
+    with pytest.raises(ReceiptError, match="owned by the current user"):
+        ReceiptChainSink(shared_dir / "receipts.jsonl")
+    monkeypatch.undo()
+
+    # Real POSIX group-writable non-sticky (0o770) parent directory fails closed.
+    shared_dir.chmod(0o770)
     try:
-        if os.stat(shared_dir).st_mode & 0o002:
-            with pytest.raises(ReceiptError, match="world-writable"):
+        if os.stat(shared_dir).st_mode & 0o020:
+            with pytest.raises(ReceiptError, match="group-writable"):
                 ReceiptChainSink(shared_dir / "receipts.jsonl")
     finally:
-        os.chmod(shared_dir, 0o700)
+        shared_dir.chmod(0o700)
 
     log_dir = tmp_path / "logs"
     log_dir.mkdir(mode=0o700)
@@ -274,6 +333,10 @@ def test_crypto_rekor_missing_proof_oms_cross_subdir_and_execute_only_ancestor_t
     exec_only = tmp_path / "exec_ancestor"
     leaf = exec_only / "leaf"
     leaf.mkdir(parents=True)
+    linked_leaf = exec_only / "linked_leaf"
+    linked_leaf.symlink_to(leaf)
+    linked_ancestor = tmp_path / "linked_ancestor"
+    linked_ancestor.symlink_to(exec_only)
     os.chmod(exec_only, 0o100)
     try:
         fd = open_directory_nofollow(leaf)
@@ -281,5 +344,9 @@ def test_crypto_rekor_missing_proof_oms_cross_subdir_and_execute_only_ancestor_t
             assert os.fstat(fd).st_ino == os.stat(leaf).st_ino
         finally:
             os.close(fd)
+        with pytest.raises(OSError):
+            open_directory_nofollow(linked_leaf)
+        with pytest.raises(OSError):
+            open_directory_nofollow(linked_ancestor / "leaf")
     finally:
         os.chmod(exec_only, 0o700)

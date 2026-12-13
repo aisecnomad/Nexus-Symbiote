@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import binascii
 import copy
+import functools
 import hashlib
 import ipaddress
 import json
@@ -25,7 +26,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Generic, Literal, NoReturn, Protocol, TypeVar, cast
+from typing import Annotated, Any, Generic, Literal, NoReturn, Protocol, TypeGuard, TypeVar, cast
 
 import rfc8785
 from cryptography.exceptions import InvalidSignature
@@ -591,7 +592,10 @@ class Decision:
 
 
 _ED25519_PRIME = (1 << 255) - 19
+_ED25519_L = (1 << 252) + 27742317777372353535851937790883648493
 _ED25519_D = (-121665 * pow(121666, -1, _ED25519_PRIME)) % _ED25519_PRIME
+_ED25519_2D = (2 * _ED25519_D) % _ED25519_PRIME
+_ED25519_SQRT_M1 = pow(2, (_ED25519_PRIME - 1) // 4, _ED25519_PRIME)
 _ED25519_SMALL_ORDER_POINTS = frozenset(
     bytes.fromhex(point)
     for point in (
@@ -607,40 +611,72 @@ _ED25519_SMALL_ORDER_POINTS = frozenset(
 )
 
 
+def _ed25519_add(
+    p1: tuple[int, int, int, int], p2: tuple[int, int, int, int]
+) -> tuple[int, int, int, int]:
+    """RFC 8032 section 5.1.4 complete extended twisted Edwards point addition."""
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    p = _ED25519_PRIME
+    a = ((y1 - x1) * (y2 - x2)) % p
+    b = ((y1 + x1) * (y2 + x2)) % p
+    c = (t1 * _ED25519_2D * t2) % p
+    d = (z1 * 2 * z2) % p
+    e = (b - a) % p
+    f = (d - c) % p
+    g = (d + c) % p
+    h = (b + a) % p
+    return ((e * f) % p, (g * h) % p, (f * g) % p, (e * h) % p)
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_canonical_prime_order_ed25519_raw(raw: bytes) -> bool:
+    """Return True iff ``raw`` encodes a canonical Ed25519 point in E[l] \\ {O}."""
+    if len(raw) != 32 or raw in _ED25519_SMALL_ORDER_POINTS:
+        return False
+    p = _ED25519_PRIME
+    encoded = int.from_bytes(raw, "little")
+    y = encoded & ((1 << 255) - 1)
+    if y >= p:
+        return False
+    u = (y * y - 1) % p
+    if u == 0:
+        # Both canonical x=0 points (0, 1) and (0, -1) are already in _ED25519_SMALL_ORDER_POINTS;
+        # the remaining u == 0 encodings have sign bit x_0 == 1 (RFC 8032 invalid negative zero).
+        return False
+    v = (_ED25519_D * y * y + 1) % p
+    uv3 = (u * pow(v, 3, p)) % p
+    uv7 = (uv3 * pow(v, 4, p)) % p
+    x = (uv3 * pow(uv7, (p - 5) // 8, p)) % p
+    check = (v * x * x) % p
+    if check == (-u) % p:
+        x = (x * _ED25519_SQRT_M1) % p
+    elif check != u:
+        return False
+    if (x & 1) != (encoded >> 255):
+        x = p - x
+    # Verify exact prime-order subgroup membership [l]P == O so mixed-order points A + T
+    # (T in E[8] \ {O}) cannot produce distinct SPKI key_id aliases for the same private scalar.
+    acc = (0, 1, 1, 0)
+    addend = (x, y, 1, (x * y) % p)
+    k = _ED25519_L
+    while k:
+        if k & 1:
+            acc = _ed25519_add(acc, addend)
+        addend = _ed25519_add(addend, addend)
+        k >>= 1
+    return acc[0] % p == 0 and (acc[1] - acc[2]) % p == 0
+
+
 def validate_ed25519_public_key(key: Ed25519PublicKey) -> bytes:
-    """Validate RFC 8032 canonical encoding, curve membership, and prime-cofactor non-torsion."""
+    """Validate RFC 8032 canonical encoding, curve membership, and prime-order subgroup."""
     if not isinstance(key, Ed25519PublicKey):
         raise AuthorizationError(
             "only Ed25519 public keys are supported",
             reason="configuration-invalid",
         )
     raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    if len(raw) != 32 or raw in _ED25519_SMALL_ORDER_POINTS:
-        raise AuthorizationError(
-            "invalid, non-canonical, or small-order Ed25519 public key",
-            reason="configuration-invalid",
-        )
-    encoded = int.from_bytes(raw, "little")
-    y = encoded & ((1 << 255) - 1)
-    if y >= _ED25519_PRIME:
-        raise AuthorizationError(
-            "invalid, non-canonical, or small-order Ed25519 public key",
-            reason="configuration-invalid",
-        )
-    u = (y * y - 1) % _ED25519_PRIME
-    if u == 0:
-        # Both canonical x=0 points (0, 1) and (0, -1) are already in _ED25519_SMALL_ORDER_POINTS;
-        # the remaining u == 0 encodings have sign bit x_0 == 1 (RFC 8032 invalid negative zero).
-        raise AuthorizationError(
-            "invalid, non-canonical, or small-order Ed25519 public key",
-            reason="configuration-invalid",
-        )
-    v = (_ED25519_D * y * y + 1) % _ED25519_PRIME
-    uv3 = (u * pow(v, 3, _ED25519_PRIME)) % _ED25519_PRIME
-    uv7 = (uv3 * pow(v, 4, _ED25519_PRIME)) % _ED25519_PRIME
-    cand = (uv3 * pow(uv7, (_ED25519_PRIME - 5) // 8, _ED25519_PRIME)) % _ED25519_PRIME
-    check = (v * cand * cand) % _ED25519_PRIME
-    if check != u and check != (-u) % _ED25519_PRIME:
+    if not _is_canonical_prime_order_ed25519_raw(raw):
         raise AuthorizationError(
             "invalid, non-canonical, or small-order Ed25519 public key",
             reason="configuration-invalid",
@@ -648,8 +684,8 @@ def validate_ed25519_public_key(key: Ed25519PublicKey) -> bytes:
     return raw
 
 
-def is_valid_ed25519_public_key(key: object) -> bool:
-    """Return True iff ``key`` is a valid canonical non-torsion ``Ed25519PublicKey``."""
+def is_valid_ed25519_public_key(key: object) -> TypeGuard[Ed25519PublicKey]:
+    """Return True iff ``key`` is a valid canonical prime-order ``Ed25519PublicKey``."""
     if not isinstance(key, Ed25519PublicKey):
         return False
     try:

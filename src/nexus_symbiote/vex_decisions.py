@@ -338,7 +338,7 @@ def load_vex_decisions(
 
 
 def _load_trusted_keys(key_paths: Sequence[Path]) -> dict[str, Ed25519PublicKey]:
-    from nexus_symbiote.runtime import key_id
+    from nexus_symbiote.runtime import AuthorizationError, key_id, validate_ed25519_public_key
 
     ring: dict[str, Ed25519PublicKey] = {}
     for key_path in key_paths:
@@ -349,7 +349,12 @@ def _load_trusted_keys(key_paths: Sequence[Path]) -> dict[str, Ed25519PublicKey]
             raise VEXDecisionError("Trusted key could not be loaded as Ed25519 PEM") from exc
         if not isinstance(public, Ed25519PublicKey):
             raise VEXDecisionError("Only Ed25519 public keys are supported")
-        ring[key_id(public)] = public
+        try:
+            validate_ed25519_public_key(public)
+            kid = key_id(public)
+        except AuthorizationError as exc:
+            raise VEXDecisionError("Trusted key is not a valid canonical Ed25519 key") from exc
+        ring[kid] = public
     return ring
 
 
