@@ -373,7 +373,7 @@ def evaluate_fresh(corpus_id: str, scores: dict[str, Any]) -> tuple[dict[str, An
 
 def _installed_package() -> bool:
     """A release check must not silently import the checkout or an editable link."""
-    if not sys.flags.isolated:
+    if not sys.flags.isolated or not nexus_symbiote.__file__:
         return False
     try:
         package = distribution("nexus-symbiote")

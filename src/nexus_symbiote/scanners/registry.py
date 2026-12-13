@@ -44,7 +44,9 @@ from nexus_symbiote.scanners.mcp import (
     npm_scope_registry,
 )
 from nexus_symbiote.scanners.mcp_launch import expands
-from nexus_symbiote.scanners.yarn_lockfile import _yarn_lockfile_stanzas
+from nexus_symbiote.scanners.yarn_lockfile import (
+    _yarn_lockfile_stanzas as _yarn_lockfile_stanzas,
+)
 from nexus_symbiote.utils.confined import ConfinedCollection, recorded_count
 from nexus_symbiote.utils.secrets import (
     REDACTED,

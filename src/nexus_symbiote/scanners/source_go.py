@@ -21,11 +21,15 @@ _PACKAGES = {
 }
 
 
-def _requests(module: str) -> tuple[str, set[str]] | None:
+def _strip_major_version(module: str) -> str:
     root, _, tail = module.rpartition("/")
-    if tail.startswith("v") and tail[1:].isdigit():
-        module = root
-    return _PACKAGES.get(module)
+    if root and tail.startswith("v") and tail[1:].isdigit():
+        return root
+    return module
+
+
+def _requests(module: str) -> tuple[str, set[str]] | None:
+    return _PACKAGES.get(_strip_major_version(module))
 
 
 def _read_imports(items: list[Token]) -> tuple[dict[str, set[str]], set[int]]:
@@ -35,7 +39,10 @@ def _read_imports(items: list[Token]) -> tuple[dict[str, set[str]], set[int]]:
     names: set[str] = set()
     for name, alias, position in imports(items):
         package = _requests(name)
-        local = alias or (package[0] if package is not None else name.rsplit("/", 1)[-1])
+        default_name = (
+            package[0] if package is not None else _strip_major_version(name).rsplit("/", 1)[-1]
+        )
+        local = alias or default_name
         if local == "_":
             continue
         if local in aliases or (package is not None and (local == "." or local in names)):

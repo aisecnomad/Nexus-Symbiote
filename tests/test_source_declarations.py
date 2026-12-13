@@ -552,6 +552,7 @@ def test_only_the_first_modelfile_instruction_can_declare_a_base(tmp_path):
     source = (
         '# FROM commented\n\nfrom "llama3.2:3b" # local inference\n'
         'SYSTEM """Follow these instructions\nFROM ignored\n"""\n'
+        'MESSAGE user """Hello\nFROM ignored\n"""\n'
         'TEMPLATE "FROM not-a-model" # template\n'
         "PARAMETER temperature 0.2\n"
     )
@@ -629,12 +630,14 @@ def test_promptfoo_short_ids_in_json_and_yaml(tmp_path):
     result = _scan(
         tmp_path,
         **{
-            "promptfooconfig.json": '{"providers":["openai:gpt-4o-mini"]}',
+            "promptfooconfig.json": '{\n\t"providers": [\n\t\t"openai:gpt-4o-mini"\n\t]\n}\n',
             "tmp/promptfooconfig.yml": "providers: anthropic:claude-3",
             "other.yaml": "providers: anthropic:ignored",
         },
     )
-    assert set(_models(result)) == {"gpt-4o-mini", "claude-3"}
+    models = _models(result)
+    assert set(models) == {"gpt-4o-mini", "claude-3"}
+    assert models["gpt-4o-mini"].properties["declaration_line"] == 3
     assert not result.surfaces_excluded
 
 
@@ -646,6 +649,11 @@ def test_promptfoo_short_ids_in_json_and_yaml(tmp_path):
         "providers: [openai:assistant:asst_id]",
         "providers: ['openai:chat:{{ model }}']",
         "providers: [ollama:./local]",
+        "providers: [ollama:models/../local]",
+        "providers: [openai:chat:models/../local]",
+        "providers: [ollama:llama3.2:]",
+        "providers: [ollama:name::tag]",
+        "providers: [ollama:chat:llama3.2:]",
         "providers: [anthropic:messages:good]\nproviders: [openai:other]",
         "providers: [openai:bad",
         "providers: [openai:chat:good, &alias openai:bad]",
@@ -662,3 +670,88 @@ def test_promptfoo_respects_excluded_paths_and_link_targets(tmp_path):
         tmp_path, **{".env": "providers: openai:ignore", ".aws/promptfooconfig.json": "{}"}
     )
     assert not result.components and len(result.surfaces_excluded) == 2
+
+
+def test_reassigned_alias_member_mutation_withholds_sdk_call_without_false_positive(tmp_path):
+    mutated = """import OpenAI from "openai";
+const client = new OpenAI();
+let alias;
+alias = client.responses;
+alias.create = custom;
+client.responses.create({model: "spoofed-model"});
+"""
+    mutated_result = _scan(tmp_path / "mutated", **{"mutated.ts": mutated})
+    assert not _models(mutated_result)
+    assert "mutated.ts:5: SDK binding or member modified" in mutated_result.surfaces_excluded
+
+    unmutated = """import OpenAI from "openai";
+const client = new OpenAI();
+let alias;
+alias = client.responses;
+client.responses.create({model: "unchanged-model"});
+"""
+    clean_result = _scan(tmp_path / "clean", **{"clean.ts": unmutated})
+    assert set(_models(clean_result)) == {"unchanged-model"}
+    assert not clean_result.surfaces_excluded
+
+
+def test_typescript_import_require_reports_dynamic_import_gap(tmp_path):
+    code = """import OpenAI = require("openai");
+const client = new OpenAI();
+client.responses.create({model: "gpt-4o"});
+"""
+    result = _scan(tmp_path, **{"legacy.ts": code})
+    assert not _models(result)
+    assert "legacy.ts:1: dynamic SDK import not followed" in result.surfaces_excluded
+
+
+def test_tab_indented_json_assistant_parses_with_exact_line(tmp_path):
+    tabbed = '{\n\t"object": "assistant",\n\t"model": "gpt-4o-mini"\n}\n'
+    result = _scan(tmp_path, **{"assistant.json": tabbed})
+    models = _models(result)
+    assert set(models) == {"gpt-4o-mini"}
+    assert models["gpt-4o-mini"].properties["declaration_line"] == 3
+    assert not result.surfaces_excluded
+
+
+def test_bedrock_equality_expression_does_not_emit_false_gap(tmp_path):
+    tf = """resource "aws_bedrock_custom_model" "m" {
+  base_model_identifier = "anthropic.claude-3-sonnet-20240229-v1:0"
+}
+locals {
+  is_claude = var.model_id == "anthropic.claude-3"
+}
+"""
+    result = _scan(tmp_path, **{"bedrock.tf": tf})
+    assert set(_models(result)) == {"anthropic.claude-3-sonnet-20240229-v1:0"}
+    assert not result.surfaces_excluded
+
+
+def test_kubernetes_null_command_and_args_with_image_line_gap(tmp_path):
+    manifest = """apiVersion: v1
+kind: Pod
+spec:
+  containers:
+    - name: serve
+      image: vllm/vllm-openai:v0.6.3
+      command: null
+      args: null
+"""
+    result = _scan(tmp_path, **{"k8s/pod.yaml": manifest})
+    assert not _models(result)
+    assert "k8s/pod.yaml:6: Kubernetes model argument unresolved" in result.surfaces_excluded
+
+
+def test_go_non_sdk_major_version_import_collision_is_ambiguous(tmp_path):
+    code = """package p
+import (
+    "example.com/pkg/openai/v2"
+    "github.com/sashabaranov/go-openai"
+)
+var req = openai.ChatCompletionRequest{Model: "chat-4"}
+"""
+    result = _scan(tmp_path, **{"models.go": code})
+    assert not _models(result)
+    assert (
+        "models.go:1: source declaration syntax or binding unsupported" in result.surfaces_excluded
+    )

@@ -69,6 +69,17 @@ def _imports(
     for statement in root.named_children:
         if statement.type != "import_statement" or statement.id in index.erased:
             continue
+        require_clause = next(
+            (c for c in statement.named_children if c.type == "import_require_clause"),
+            None,
+        )
+        if require_clause is not None:
+            required = ts._string_value(require_clause.child_by_field_name("source"))
+            if required in _MODULES:
+                found.gap(
+                    path, require_clause.start_point.row + 1, "dynamic SDK import not followed"
+                )
+            continue
         module = ts._string_value(statement.child_by_field_name("source"))
         if module is None or module not in _MODULES:
             continue
@@ -117,23 +128,32 @@ def _write_target(node: Node) -> Node | None:
     return None
 
 
-def _written_receivers(target: Node) -> Iterator[Node]:
-    """Follow only the written side of patterns and member assignments."""
-    pending: list[Node | None] = [target]
+def _written_receivers(target: Node) -> Iterator[tuple[Node, bool]]:
+    """Follow the written side of patterns and member assignments, noting member mutations."""
+    pending: list[tuple[Node | None, bool]] = [(target, False)]
     while pending:
-        part = ts._operand(pending.pop())
+        raw, via_member = pending.pop()
+        part = ts._operand(raw)
         if part is None:
             continue
         if part.type in {"array_pattern", "object_pattern", "rest_pattern"}:
-            pending.extend(part.named_children)
+            pending.extend((child, via_member) for child in part.named_children)
         elif part.type in {"assignment_pattern", "object_assignment_pattern"}:
-            pending.append(part.child_by_field_name("left"))
+            pending.append((part.child_by_field_name("left"), via_member))
         elif part.type == "pair_pattern":
-            pending.append(part.child_by_field_name("value"))
+            pending.append((part.child_by_field_name("value"), via_member))
         elif part.type in {"member_expression", "subscript_expression"}:
-            pending.append(part.child_by_field_name("object"))
+            pending.append((part.child_by_field_name("object"), True))
         elif part.type in {"identifier", "shorthand_property_identifier_pattern"}:
-            yield part
+            yield part, via_member
+
+
+def _alias_source(value: Node | None, lookup: ts._Resolver) -> int | _SDK | None:
+    current = ts._operand(value)
+    while current is not None and current.type in {"member_expression", "subscript_expression"}:
+        current = ts._operand(current.child_by_field_name("object"))
+    source = lookup.lookup(current)
+    return source if isinstance(source, (int, _SDK)) else None
 
 
 def _modified(
@@ -141,23 +161,26 @@ def _modified(
 ) -> dict[int, int]:
     """An explicit write can replace a receiver or one of its SDK methods."""
     writes: dict[int, int] = {}
+    member_writes: dict[int, int] = {}
     modified_imports: set[_SDK] = set()
-    aliases: dict[int, int | _SDK] = {}
+    aliases: dict[int, set[int | _SDK]] = {}
     for node in index.nodes:
         if node.id in index.erased:
             continue
         # Destructured bindings share their declarator ID in the lexical index.
         if node.type == "variable_declarator":
-            value = ts._operand(node.child_by_field_name("value"))
-            while value is not None and value.type in {"member_expression", "subscript_expression"}:
-                value = ts._operand(value.child_by_field_name("object"))
-            source = lookup.lookup(value)
-            if isinstance(source, (int, _SDK)):
-                aliases[node.id] = source
+            source = _alias_source(node.child_by_field_name("value"), lookup)
+            if source is not None:
+                aliases.setdefault(node.id, set()).add(source)
         target = _write_target(node)
         if target is None:
             continue
-        for receiver in _written_receivers(target):
+        assigned_source = (
+            _alias_source(node.child_by_field_name("right"), lookup)
+            if node.type == "assignment_expression"
+            else None
+        )
+        for receiver, via_member in _written_receivers(target):
             binding = lookup.lookup(receiver)
             line = receiver.start_point.row + 1
             if isinstance(binding, _SDK):
@@ -165,17 +188,27 @@ def _modified(
                 found.gap(path, line, "SDK binding or member modified")
             elif isinstance(binding, int):
                 writes.setdefault(binding, line)
-    # Visit each written binding at most once, including cycles and chained aliases.
-    pending = list(writes)
+                if via_member:
+                    member_writes.setdefault(binding, line)
+                elif assigned_source is not None:
+                    aliases.setdefault(binding, set()).add(assigned_source)
+    # Propagate member mutations across chained and reassigned aliases without false positives
+    # on a simple local reassignment (e.g. `alias = client.responses` with no member write).
+    pending = list(member_writes)
+    visited = set(pending)
     while pending:
         local = pending.pop()
-        source = aliases.get(local)
-        if isinstance(source, _SDK):
-            modified_imports.add(source)
-            found.gap(path, writes[local], "SDK binding or member modified")
-        elif isinstance(source, int) and source not in writes:
-            writes[source] = writes[local]
-            pending.append(source)
+        line = member_writes[local]
+        for source in aliases.get(local, ()):
+            if isinstance(source, _SDK):
+                modified_imports.add(source)
+                found.gap(path, line, "SDK binding or member modified")
+            elif isinstance(source, int):
+                writes.setdefault(source, line)
+                if source not in visited:
+                    visited.add(source)
+                    member_writes.setdefault(source, line)
+                    pending.append(source)
     # Two local names imported for the same factory share its methods.
     for key, imported in lookup.bindings.items():
         if isinstance(imported, _SDK) and imported in modified_imports:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -37,6 +38,7 @@ _OPERATIONS = {
 _HCL_TOKEN = re.compile(
     r'\s+|//[^\n]*|\#[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\[^\n])*"|[\w-]+|<<|/\*|.', re.S
 )
+_JSON_TOKEN = re.compile(r'[ \t\r\n]+|"(?:[^"\\]|\\.)*"|[{}\[\]:,]|[^\s{}\[\]:,"]+')
 
 
 def additional_source(path: PurePosixPath) -> bool:
@@ -95,6 +97,13 @@ def _modelfile(path: str, text: str, found: Declarations) -> None:
             "REQUIRES",
         }:
             raise ValueError("unsupported Modelfile instruction")
+        elif command == "MESSAGE":
+            parts = argument.split(maxsplit=1)
+            message_arg = parts[1] if len(parts) == 2 else ""
+            if message_arg.startswith('"'):
+                delimiter = '"""' if message_arg.startswith('"""') else '"'
+                if _continues(message_arg[len(delimiter) :], delimiter):
+                    quote = delimiter
         elif argument.startswith('"'):
             delimiter = '"""' if argument.startswith('"""') else '"'
             if _continues(argument[len(delimiter) :], delimiter):
@@ -103,46 +112,72 @@ def _modelfile(path: str, text: str, found: Declarations) -> None:
         raise ValueError("incomplete Modelfile")
     line, name = base
     # A filesystem path or an empty tag is not a registry model identifier.
-    last = name.rsplit("/", 1)[-1]
     if (
-        any(part in {"", ".", ".."} for part in name.split("/"))
-        or last.startswith(":")
-        or last.endswith(":")
-        or last.count(":") > 1
+        _invalid_model_path(name, allow_tag=True)
         or found.model(name, path, line, method="ollama-modelfile") is None
     ):
         found.gap(path, line, "Ollama base model unresolved")
 
 
+def _invalid_model_path(name: str, *, allow_tag: bool) -> bool:
+    last = name.rsplit("/", 1)[-1]
+    if any(part in {"", ".", ".."} for part in name.split("/")):
+        return True
+    return allow_tag and (last.startswith(":") or last.endswith(":") or last.count(":") > 1)
+
+
 def _promptfoo(path: str, raw: bytes, text: str, found: Declarations) -> None:
     """Only root provider IDs, preserving the position of each repeated declaration."""
-    _check_tokens(text)
+    entries: list[tuple[object, int]] = []
     if path.endswith(".json"):
-        parse_json_strict(raw)
-    doc = parse_yaml_mapping(text, max_nodes=YAML_TOKEN_LIMIT)
-    if "providers" not in doc:
-        return
-    tree = yaml.compose(text, Loader=bounded_flow_loader())
-    if not isinstance(tree, yaml.MappingNode):
-        raise ValueError("expected mapping")
-    providers = next((value for key, value in tree.value if key.value == "providers"), None)
-    if providers is None:
-        raise ValueError("unsupported provider key")
-    for node in providers.value if isinstance(providers, yaml.SequenceNode) else [providers]:
-        if isinstance(node, yaml.MappingNode):
-            node = next((value for key, value in node.value if key.value == "id"), node)
-        literal = node.value if isinstance(node, yaml.ScalarNode) else ""
+        doc = parse_json_strict(raw)
+        if not isinstance(doc, dict):
+            raise ValueError("expected mapping")
+        if "providers" not in doc:
+            return
+        lines = _Lines(doc, text, is_json=True)
+        providers_val = doc["providers"]
+        if isinstance(providers_val, list):
+            for i, item in enumerate(providers_val):
+                if isinstance(item, dict) and "id" in item:
+                    entries.append((item["id"], lines.at(item, "id")))
+                else:
+                    entries.append((item, lines.at(providers_val, i)))
+        elif isinstance(providers_val, dict) and "id" in providers_val:
+            entries.append((providers_val["id"], lines.at(providers_val, "id")))
+        else:
+            entries.append((providers_val, lines.at(doc, "providers")))
+    else:
+        _check_tokens(text)
+        doc = parse_yaml_mapping(text, max_nodes=YAML_TOKEN_LIMIT)
+        if "providers" not in doc:
+            return
+        tree = yaml.compose(text, Loader=bounded_flow_loader())
+        if not isinstance(tree, yaml.MappingNode):
+            raise ValueError("expected mapping")
+        providers = next((value for key, value in tree.value if key.value == "providers"), None)
+        if providers is None:
+            raise ValueError("unsupported provider key")
+        for node in providers.value if isinstance(providers, yaml.SequenceNode) else [providers]:
+            if isinstance(node, yaml.MappingNode):
+                node = next((value for key, value in node.value if key.value == "id"), node)
+            value = node.value if isinstance(node, yaml.ScalarNode) else ""
+            entries.append((value, node.start_mark.line + 1))
+
+    for raw_literal, line in entries:
+        literal = raw_literal if isinstance(raw_literal, str) else ""
         provider, _, remainder = literal.partition(":")
         if provider in {"echo", "http", "https", "websocket", "browser", "exec", "file", "python"}:
             continue
-        line = node.start_mark.line + 1
         operation, colon, _ = remainder.partition(":")
         prefix = operation + ":" if operation in _OPERATIONS.get(provider, set()) else ""
+        target = remainder.removeprefix(prefix)
         if (
             provider not in _OPERATIONS
             or not operation
             or operation in {"assistant", "assistants", "moderation"}
             or (colon and not prefix and provider != "ollama")
+            or _invalid_model_path(target, allow_tag=(provider == "ollama"))
             or found.model(
                 literal,
                 path,
@@ -207,7 +242,14 @@ def _bedrock(path: str, text: str, found: Declarations) -> None:
                 depth -= 1
                 if not depth:
                     break
-            elif depth == 1 and key in _VALUE_KEYS and parts[j + 1][0] == "=":
+            elif (
+                depth == 1
+                and key in _VALUE_KEYS
+                and (j == start + 1 or parts[j - 1][1] < line)
+                and j + 2 < len(parts)
+                and parts[j + 1][0] == "="
+                and parts[j + 2][0] != "="
+            ):
                 literal, at = parts[j + 2]
                 if (
                     literal.startswith('"')
@@ -236,11 +278,67 @@ def _check_tokens(text: str) -> None:
             raise ValueError("unsupported graph or token limit")
 
 
+def _index_json(
+    doc: object,
+    tokens: list[tuple[str, int]],
+    pos: int,
+    lines: dict[tuple[int, str | int], int],
+) -> int:
+    if isinstance(doc, dict):
+        if tokens[pos][0] != "{":
+            raise ValueError("expected JSON object")
+        pos += 1
+        if tokens[pos][0] == "}":
+            return pos + 1
+        while True:
+            key = json.loads(tokens[pos][0])
+            if not isinstance(key, str) or tokens[pos + 1][0] != ":":
+                raise ValueError("expected JSON object entry")
+            pos += 2
+            lines[id(doc), key] = tokens[pos][1]
+            pos = _index_json(doc[key], tokens, pos, lines)
+            if tokens[pos][0] == ",":
+                pos += 1
+            elif tokens[pos][0] == "}":
+                return pos + 1
+            else:
+                raise ValueError("expected JSON object delimiter")
+    if isinstance(doc, list):
+        if tokens[pos][0] != "[":
+            raise ValueError("expected JSON array")
+        pos += 1
+        if tokens[pos][0] == "]":
+            return pos + 1
+        idx = 0
+        while True:
+            lines[id(doc), idx] = tokens[pos][1]
+            pos = _index_json(doc[idx], tokens, pos, lines)
+            idx += 1
+            if tokens[pos][0] == ",":
+                pos += 1
+            elif tokens[pos][0] == "]":
+                return pos + 1
+            else:
+                raise ValueError("expected JSON array delimiter")
+    return pos + 1
+
+
 class _Lines:
     """Index each field and list item in the validated document, including equal values."""
 
-    def __init__(self, doc: object, text: str) -> None:
+    def __init__(self, doc: object, text: str, *, is_json: bool = False) -> None:
         self._lines: dict[tuple[int, str | int], int] = {}
+        if is_json:
+            tokens: list[tuple[str, int]] = []
+            line = 1
+            for match in _JSON_TOKEN.finditer(text.lstrip("\ufeff")):
+                tok = match[0]
+                if not tok[0].isspace():
+                    tokens.append((tok, line))
+                line += tok.count("\n")
+            if tokens:
+                _index_json(doc, tokens, 0, self._lines)
+            return
         pending = [(doc, yaml.compose(text, Loader=bounded_flow_loader()))]
         while pending:
             parent, node = pending.pop()
@@ -286,9 +384,8 @@ class OtherSources:
             elif suffix == ".tf":
                 _bedrock(location, text, self.found)
             elif suffix == ".json":
-                _check_tokens(text)
                 document = parse_json_strict(raw)
-                self._exports(location, document, _Lines(document, text))
+                self._exports(location, document, _Lines(document, text, is_json=True))
             elif path.stem.lower() == "mlflow" or "apiVersion" in text:
                 _check_tokens(text)
                 doc = parse_yaml_mapping(text, max_nodes=YAML_TOKEN_LIMIT)
@@ -371,7 +468,9 @@ class OtherSources:
     def _server(self, path: str, container: dict[str, Any], lines: _Lines) -> None:
         args: list[tuple[str, int]] = []
         for key in ("command", "args"):
-            words = container.get(key, [])
+            words = container.get(key)
+            if words is None:
+                continue
             if not isinstance(words, list) or not all(isinstance(s, str) for s in words):
                 raise ValueError("unsupported server arguments")
             args.extend((word, lines.at(words, i)) for i, word in enumerate(words))
@@ -386,7 +485,9 @@ class OtherSources:
             value, line = values[0]
             self._model(path, value, line, "kubernetes-model-argument")
         else:
-            self.found.gap(path, 1, "Kubernetes model argument unresolved")
+            self.found.gap(
+                path, lines.at(container, "image"), "Kubernetes model argument unresolved"
+            )
 
     def close(self) -> None:
         for image, paths in sorted(self.images.items()):

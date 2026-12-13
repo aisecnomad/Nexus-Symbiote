@@ -65,6 +65,7 @@ def fetch(directory: Path) -> None:
                 "-c",
                 "fetch.fsckObjects=true",
                 "fetch",
+                "--quiet",
                 "--no-tags",
                 "--depth=1",
                 "--no-recurse-submodules",
@@ -79,6 +80,8 @@ def fetch(directory: Path) -> None:
                 check=True,
                 timeout=120,
                 stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
 
 
@@ -138,7 +141,7 @@ def verify(result: dict[str, Any]) -> list[str]:
 
 
 def installed() -> bool:
-    if not sys.flags.isolated:
+    if not sys.flags.isolated or not nexus_symbiote.__file__:
         return False
     try:
         package = distribution("nexus-symbiote")
@@ -169,11 +172,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cases()
         with tempfile.TemporaryDirectory() as temp:
-            snapshots = args.snapshots
             if args.fetch:
                 stage = "fetch"
                 snapshots = Path(temp).resolve()
                 fetch(snapshots)
+            else:
+                snapshots = args.snapshots
             stage = "collection"
             result = run(snapshots)
         stage = "verification"

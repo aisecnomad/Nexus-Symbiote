@@ -142,8 +142,14 @@ def test_fetch_is_pinned_bare_and_credential_free(tmp_path, monkeypatch, gate):
     ):
         assert "--bare" in init
         assert fetch[-2:] == [f"https://github.com/{case['repository']}.git", case["revision"]]
-        assert "--no-recurse-submodules" in fetch and "http.followRedirects=false" in fetch
-        assert options["check"] and options["stdin"] == subprocess.DEVNULL
+        assert "--quiet" in fetch and "--no-recurse-submodules" in fetch
+        assert "http.followRedirects=false" in fetch
+        assert (
+            options["check"]
+            and options["stdin"] == subprocess.DEVNULL
+            and options["stdout"] == subprocess.DEVNULL
+            and options["stderr"] == subprocess.DEVNULL
+        )
         assert options["env"]["GIT_ALLOW_PROTOCOL"] == "https"
         assert options["env"]["GIT_TERMINAL_PROMPT"] == "0"
         assert "GITHUB_TOKEN" not in options["env"]
