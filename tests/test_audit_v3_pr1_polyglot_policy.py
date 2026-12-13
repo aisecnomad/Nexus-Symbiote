@@ -319,6 +319,9 @@ def test_policy_export_excludes_poisoned_components_emits_mcp_server_rules_and_n
     rego_out = render_authorization_policy(bom, "rego", verified_only=False)
     assert "default allow_mcp_server := false" in rego_out
     assert "allowed_mcp_servers :=" in rego_out
+    assert rego_out.count("allow_mcp_server if {") == 1
+    assert "server_pin_matches(expected.version_pinned)" in rego_out
+    assert "server_pin_matches(true) if { input.version_pinned == true }" in rego_out
     assert "##vso[" not in rego_out
     assert "\u202e" not in rego_out
 
@@ -383,9 +386,9 @@ def test_safetensors_keras_namespace_variants_and_deep_zip_polyglots_never_rate_
     assert deep_safety is not SerializationSafety.SAFE
 
 
-def test_policy_export_gates_risky_models_enforces_rego_pinning_and_rejects_surrogates_everywhere(
-    tmp_path: Path,
-) -> None:
+def test_policy_export_gates_risky_models_enforces_rego_pinning_and_rejects_surrogates_everywhere() -> (
+    None
+):
     safe_model = ModelComponent(
         bom_ref="model:clean",
         name="clean-weights",
@@ -425,7 +428,7 @@ def test_policy_export_gates_risky_models_enforces_rego_pinning_and_rejects_surr
     rego_out = render_authorization_policy(bom, "rego", verified_only=False)
     assert '"transport": null' in rego_out
     assert "input.version_pinned == true" in rego_out
-    assert "_mcp_pin_ok(expected)" in rego_out
+    assert "server_pin_matches(expected.version_pinned)" in rego_out
 
     # Lone surrogates must fail closed across all three formats (cedar, rego, json).
     surrogate_model = safe_model.model_copy(update={"bom_ref": "model:bad\ud800ref"})
@@ -433,3 +436,31 @@ def test_policy_export_gates_risky_models_enforces_rego_pinning_and_rejects_surr
     for fmt in ("cedar", "rego", "json"):
         with pytest.raises(ValueError, match="surrogate"):
             render_authorization_policy(bad_bom, fmt, verified_only=False)
+
+
+@pytest.mark.parametrize("verified_only", [True, False])
+@pytest.mark.parametrize("policy_format", ["json", "cedar", "rego"])
+def test_export_filters_model_risks_even_with_corroborated_digest(
+    policy_format: str, verified_only: bool
+) -> None:
+    models = [
+        ModelComponent(
+            bom_ref=f"model:{severity.value}",
+            name=severity.value,
+            hashes={"sha256": f"{index:02x}" * 32},
+            serialization_safety=SerializationSafety.SAFE,
+            signing_status="sigstore-signed",
+            risks=[RiskAssessment(severity=severity, category="review", detail="review finding")],
+        )
+        for index, severity in enumerate(
+            (RiskSeverity.MEDIUM, RiskSeverity.HIGH, RiskSeverity.CRITICAL), 1
+        )
+    ]
+    policy = render_authorization_policy(
+        AIBOM(components=models),
+        policy_format,
+        verified_only=verified_only,
+        corroborated_model_refs={model.bom_ref for model in models},
+    )
+    assert models[0].bom_ref in policy
+    assert all(model.bom_ref not in policy for model in models[1:])

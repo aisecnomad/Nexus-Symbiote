@@ -433,25 +433,15 @@ def render_authorization_policy(
             "  expected := allowed_tools[input.tool_ref]\n"
             "  input.definition_hash == expected\n"
             "}\n\n"
-            "_mcp_transport_ok(expected) if {\n"
-            "  expected.transport == null\n"
-            "}\n\n"
-            "_mcp_transport_ok(expected) if {\n"
-            "  expected.transport != null\n"
-            "  input.transport == expected.transport\n"
-            "}\n\n"
-            "_mcp_pin_ok(expected) if {\n"
-            "  expected.version_pinned != true\n"
-            "}\n\n"
-            "_mcp_pin_ok(expected) if {\n"
-            "  expected.version_pinned == true\n"
-            "  input.version_pinned == true\n"
-            "}\n\n"
             "allow_mcp_server if {\n"
             "  expected := allowed_mcp_servers[input.mcp_server_ref]\n"
-            "  _mcp_transport_ok(expected)\n"
-            "  _mcp_pin_ok(expected)\n"
+            "  server_transport_matches(expected.transport)\n"
+            "  server_pin_matches(expected.version_pinned)\n"
             "}\n\n"
+            "server_transport_matches(transport) if { transport == null }\n"
+            "server_transport_matches(transport) if { input.transport == transport }\n"
+            "server_pin_matches(pinned) if { pinned != true }\n"
+            "server_pin_matches(true) if { input.version_pinned == true }\n\n"
             "allow_model if {\n"
             "  expected := allowed_models[input.model_ref]\n"
             "  input.sha256 == expected\n"
@@ -466,7 +456,7 @@ def render_authorization_policy(
         )
     for s in servers:
         conds: list[str] = []
-        if isinstance(s["transport"], str) and s["transport"]:
+        if isinstance(s["transport"], str):
             conds.append(f"context.transport == {_cedar_str(s['transport'])}")
         if s["version_pinned"] is True:
             conds.append("context.version_pinned == true")
