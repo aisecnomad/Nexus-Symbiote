@@ -360,3 +360,76 @@ def test_policy_export_excludes_poisoned_components_emits_mcp_server_rules_and_n
     raw_pol_file = policy_out_path.read_text(encoding="utf-8")
     assert "##vso[" not in raw_pol_file
     assert "\u202e" not in raw_pol_file
+
+
+def test_safetensors_keras_namespace_variants_and_deep_zip_polyglots_never_rate_safe(
+    tmp_path: Path,
+) -> None:
+    # tensorflow.keras / tf_keras / keras_core Lambda polyglot must rate UNSAFE_CODE_EXECUTION.
+    for mod in ("tensorflow.keras.layers", "tf_keras.layers", "keras_core.layers"):
+        cfg = json.dumps(
+            {"module": mod, "class_name": "Lambda", "config": {"function": "os.system"}}
+        ).encode("utf-8")
+        target = tmp_path / f"poly_{mod.replace('.', '_')}.safetensors"
+        target.write_bytes(_safetensors_wrapping(_zip_bytes({"config.json": cfg})))
+        safety, _ = inspect_model_format(target)
+        assert safety == SerializationSafety.UNSAFE_CODE_EXECUTION
+
+    # Deeply nested JSON (>64 levels) wrapping a Keras Lambda in SafeTensors must never rate SAFE.
+    deep_cfg = b'{"a":' * 70 + b'{"class_name":"Lambda"}' + b"}" * 70
+    deep_poly = tmp_path / "poly_deep_keras.safetensors"
+    deep_poly.write_bytes(_safetensors_wrapping(_zip_bytes({"config.json": deep_cfg})))
+    deep_safety, _ = inspect_model_format(deep_poly)
+    assert deep_safety is not SerializationSafety.SAFE
+
+
+def test_policy_export_gates_risky_models_enforces_rego_pinning_and_rejects_surrogates_everywhere(
+    tmp_path: Path,
+) -> None:
+    safe_model = ModelComponent(
+        bom_ref="model:clean",
+        name="clean-weights",
+        hashes={"sha256": "a" * 64},
+        serialization_safety=SerializationSafety.SAFE,
+        trust_remote_code=False,
+    )
+    risky_safe_model = ModelComponent(
+        bom_ref="model:risky-safe",
+        name="risky-weights",
+        hashes={"sha256": "b" * 64},
+        serialization_safety=SerializationSafety.SAFE,
+        trust_remote_code=False,
+        risks=[
+            RiskAssessment(
+                severity=RiskSeverity.HIGH,
+                category="supply_chain",
+                detail="Unverified external weight source",
+            )
+        ],
+    )
+    empty_transport_srv = MCPServerComponent(
+        bom_ref="mcp:empty-transport\u202e##vso[task.setvariable variable=y]1",
+        name="empty-transport",
+        transport="",
+        version_pinned=True,
+    )
+    bom = AIBOM(components=[safe_model, risky_safe_model, empty_transport_srv])
+
+    for fmt in ("json", "rego", "cedar"):
+        rendered = render_authorization_policy(bom, fmt, verified_only=False)
+        assert "model:clean" in rendered
+        assert "model:risky-safe" not in rendered
+        assert "##vso[" not in rendered
+        assert "\u202e" not in rendered
+
+    rego_out = render_authorization_policy(bom, "rego", verified_only=False)
+    assert '"transport": null' in rego_out
+    assert "input.version_pinned == true" in rego_out
+    assert "_mcp_pin_ok(expected)" in rego_out
+
+    # Lone surrogates must fail closed across all three formats (cedar, rego, json).
+    surrogate_model = safe_model.model_copy(update={"bom_ref": "model:bad\ud800ref"})
+    bad_bom = AIBOM(components=[surrogate_model])
+    for fmt in ("cedar", "rego", "json"):
+        with pytest.raises(ValueError, match="surrogate"):
+            render_authorization_policy(bad_bom, fmt, verified_only=False)

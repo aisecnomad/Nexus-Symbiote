@@ -1378,7 +1378,10 @@ def _keras_config_has_code(document: object, *, required: bool) -> bool | None:
         # Other archive formats use both config.json and class_name for their own
         # settings. A serialized Keras namespace provides independent evidence.
         module = document.get("module") if isinstance(document, dict) else None
-        if not isinstance(module, str) or module.split(".", 1)[0] != "keras":
+        if not isinstance(module, str) or not (
+            module in {"keras", "tensorflow.keras", "tf_keras", "keras_core"}
+            or module.startswith(("keras.", "tensorflow.keras.", "tf_keras.", "keras_core."))
+        ):
             return False
     if not isinstance(document, dict) or not isinstance(document.get("class_name"), str):
         return None
@@ -1787,6 +1790,7 @@ def inspect_model_format(
                 if polyglot is not None and (
                     polyglot[0] is SerializationSafety.UNSAFE_CODE_EXECUTION
                     or polyglot[1] in _CONTENT_UNREAD
+                    or polyglot[1] == ZIP_WITHOUT_PICKLE
                 ):
                     return polyglot
                 return (

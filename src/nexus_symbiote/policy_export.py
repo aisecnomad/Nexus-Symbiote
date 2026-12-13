@@ -20,7 +20,7 @@ from nexus_symbiote import attestation
 from nexus_symbiote.attestation import MAX_SUBJECT_BYTES
 from nexus_symbiote.attestation_cli import _load_trusted_public
 from nexus_symbiote.core.aibom import AIBOM, NativeFormatError
-from nexus_symbiote.core.enums import AssuranceLevel, SerializationSafety
+from nexus_symbiote.core.enums import AssuranceLevel, RiskSeverity, SerializationSafety
 from nexus_symbiote.core.hashing import hash_bytes, normalize_digest
 from nexus_symbiote.core.inventory_digests import inventory_digests
 from nexus_symbiote.core.models import MCPServerComponent, ModelComponent, ToolComponent
@@ -262,13 +262,29 @@ def _valid_sha256(value: str | None, *, prefixed: bool) -> str | None:
     return f"{alg}:{dig}" if prefixed else dig
 
 
-def _has_disqualifying_policy_risk(component: MCPServerComponent | ToolComponent) -> bool:
+def _has_disqualifying_policy_risk(
+    component: MCPServerComponent | ToolComponent | ModelComponent,
+) -> bool:
     """Reject components carrying active (unmitigated) CRITICAL or HIGH security findings."""
-    from nexus_symbiote.core.enums import RiskSeverity
     from nexus_symbiote.validators.risk import effective_component_risks
 
     high_or_critical = {RiskSeverity.CRITICAL, RiskSeverity.HIGH}
     return any(risk.severity in high_or_critical for risk in effective_component_risks(component))
+
+
+def _reject_surrogates(value: object) -> None:
+    """Fail closed on lone UTF-16 surrogates across Cedar, Rego, and JSON policy exports."""
+    pending: list[object] = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in item):
+                raise ValueError("lone surrogate in policy export value")
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
 
 
 def _cedar_str(value: str) -> str:
@@ -321,7 +337,7 @@ def render_authorization_policy(
         {
             "bom_ref": c.bom_ref,
             "name": c.name,
-            "transport": c.transport,
+            "transport": c.transport or None,
             "version_pinned": c.version_pinned,
             "mcp_role": c.properties.get("mcp_role", "server"),
         }
@@ -370,6 +386,8 @@ def render_authorization_policy(
             continue
         if c.serialization_safety is not SerializationSafety.SAFE or c.trust_remote_code is True:
             continue
+        if _has_disqualifying_policy_risk(c):
+            continue
         if verified_only:
             if c.signing_status not in VERIFIED_SIGNING_STATUSES or c.bom_ref in unverified_refs:
                 continue
@@ -391,6 +409,7 @@ def render_authorization_policy(
         "allowed_mcp_servers": servers,
         "allowed_models": models,
     }
+    _reject_surrogates(bundle)
     if policy_format == "json":
         return json_text(json.dumps(bundle, indent=2))
     if policy_format == "rego":
@@ -414,14 +433,24 @@ def render_authorization_policy(
             "  expected := allowed_tools[input.tool_ref]\n"
             "  input.definition_hash == expected\n"
             "}\n\n"
-            "allow_mcp_server if {\n"
-            "  expected := allowed_mcp_servers[input.mcp_server_ref]\n"
+            "_mcp_transport_ok(expected) if {\n"
             "  expected.transport == null\n"
+            "}\n\n"
+            "_mcp_transport_ok(expected) if {\n"
+            "  expected.transport != null\n"
+            "  input.transport == expected.transport\n"
+            "}\n\n"
+            "_mcp_pin_ok(expected) if {\n"
+            "  expected.version_pinned != true\n"
+            "}\n\n"
+            "_mcp_pin_ok(expected) if {\n"
+            "  expected.version_pinned == true\n"
+            "  input.version_pinned == true\n"
             "}\n\n"
             "allow_mcp_server if {\n"
             "  expected := allowed_mcp_servers[input.mcp_server_ref]\n"
-            "  expected.transport != null\n"
-            "  input.transport == expected.transport\n"
+            "  _mcp_transport_ok(expected)\n"
+            "  _mcp_pin_ok(expected)\n"
             "}\n\n"
             "allow_model if {\n"
             "  expected := allowed_models[input.model_ref]\n"

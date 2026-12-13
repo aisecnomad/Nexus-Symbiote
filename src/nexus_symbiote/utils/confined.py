@@ -477,7 +477,7 @@ class _BoundedReader(io.RawIOBase):
     def fileno(self) -> int:
         return self._fd
 
-    def _charge_interval(self, start: int, end: int, *, record_tail: bool) -> None:
+    def _charge_interval(self, start: int, end: int) -> None:
         clipped_start = max(start, self._read)
         newly_charged = 0
         if end > clipped_start:
@@ -494,7 +494,7 @@ class _BoundedReader(io.RawIOBase):
         except LimitExceededError as exc:
             self._owner._fail(self._path, exc.bound.exceeded())
             raise
-        if record_tail and end > clipped_start:
+        if end > clipped_start:
             merged: list[tuple[int, int]] = []
             cur_s, cur_e = clipped_start, end
             inserted = False
@@ -558,8 +558,8 @@ class _BoundedReader(io.RawIOBase):
         """Read up to ``size`` bytes ending at ``total_size``, charging unvisited bytes once."""
         if self.closed:
             raise ValueError("read of closed collection stream")
-        if size < 0 or total_size < 0:
-            raise CollectionError("explicit non-negative tail size required")
+        if not 0 <= size <= _MAX_CHUNK_BYTES or total_size < 0:
+            raise CollectionError("explicit bounded non-negative tail size required")
         if total_size > self._limit.value:
             self._owner._fail(self._path, self._limit.exceeded())
             raise LimitExceededError(self._limit)
@@ -579,7 +579,7 @@ class _BoundedReader(io.RawIOBase):
                 raise
             if not part:
                 break
-            self._charge_interval(cursor, cursor + len(part), record_tail=True)
+            self._charge_interval(cursor, cursor + len(part))
             chunks.append(part)
             cursor += len(part)
             remaining -= len(part)
