@@ -11,6 +11,7 @@ import pytest
 from nexus_symbiote import limits
 from nexus_symbiote.core.enums import AssuranceLevel
 from nexus_symbiote.core.models import ModelComponent, RegistryEntryComponent
+from nexus_symbiote.scanners import source_declarations
 from nexus_symbiote.scanners.source import SourceScanner
 
 
@@ -114,6 +115,54 @@ def test_dynamic_or_invalid_sdk_use_records_a_gap(tmp_path, code):
     assert result.surfaces_excluded
 
 
+def test_named_class_expression_shadows_the_sdk_only_in_its_body(tmp_path):
+    code = """import {openai} from "@ai-sdk/openai";
+const Factory = class openai {
+  static chat(name) { return name; }
+  run() { openai.chat("local-method"); }
+};
+openai.chat("real-sdk");
+"""
+    result = _scan(tmp_path, **{"app.ts": code})
+    assert set(_models(result)) == {"real-sdk"}
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "openai.chat = custom;",
+        "openai[key] ||= custom;",
+        "delete openai.chat;",
+        "({chat: openai.chat} = custom);",
+    ],
+)
+def test_writes_to_one_import_leave_other_imports_intact(tmp_path, write):
+    code = f"""import {{openai, openai as alias}} from "@ai-sdk/openai";
+import {{google}} from "@ai-sdk/google";
+{write}
+openai.chat("uncertain");
+alias.chat("also-uncertain");
+google("unmodified");
+"""
+    result = _scan(tmp_path, **{"app.js": code})
+    assert set(_models(result)) == {"unmodified"}
+    assert result.surfaces_excluded == ["app.js:3: SDK binding or member modified"]
+
+
+def test_client_method_replacement_is_scoped_to_one_receiver(tmp_path):
+    code = """import OpenAI from "openai";
+const client = new OpenAI(), other = new OpenAI();
+client.responses.create = custom;
+function override(other) { other.responses = custom; }
+client.responses.create({model: "uncertain"});
+other.responses.create({model: "unmodified"});
+"""
+    result = _scan(tmp_path, **{"index.ts": code})
+    assert set(_models(result)) == {"unmodified"}
+    assert result.surfaces_excluded == ["index.ts:3: SDK binding or member modified"]
+
+
 GO = 'package p\nimport (\n sdk "github.com/sashabaranov/go-openai"\n)\n'
 
 
@@ -183,7 +232,34 @@ locals {
     )
     assert set(_models(result)) == {"example.chat-v2:1", "example.chat-v1:0"}
     assert _models(result)["example.chat-v1:0"].properties["declaration_line"] == 7
+    assert _models(result)["example.chat-v1:0"].properties["method"] == "terraform-local"
+    assert _models(result)["example.chat-v2:1"].properties["method"] == "bedrock-hcl"
     assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize("ending", ["", "}}", "}\nlocals { model_id = ", "/* unfinished", "<<EOF"])
+def test_incomplete_bedrock_blocks_never_publish_partial_evidence(tmp_path, ending):
+    block = 'resource "aws_bedrockagent_agent" "one" {\n  foundation_model = "chat-1"\n'
+    result = _scan(tmp_path, **{"agent.tf": block + ending})
+    assert not result.components
+    assert result.surfaces_excluded == [
+        "agent.tf:1: source declaration syntax or binding unsupported"
+    ]
+
+
+def test_bedrock_token_limit_precedes_recording_any_models(tmp_path):
+    # A valid literal precedes a large array. The whole file must fit the token budget.
+    text = (
+        'data "aws_bedrock_foundation_model" "one" { model_id = "large-chat" }\n'
+        + "locals { values = ["
+        + "0," * 50_000
+        + "] }\n"
+    )
+    result = _scan(tmp_path, **{"agent.tf": text})
+    assert not result.components
+    assert result.surfaces_excluded == [
+        "agent.tf:1: source declaration syntax or binding unsupported"
+    ]
 
 
 POD = """apiVersion: v1
@@ -213,6 +289,117 @@ def test_manifest_model_and_image_are_separate_declarations(tmp_path):
     assert not result.surfaces_excluded
 
 
+def test_cronjob_uses_only_known_server_arguments_and_locates_bad_images(tmp_path):
+    manifest = """apiVersion: batch/v1
+kind: CronJob
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - image: "$(IMAGE)"
+              args: [--model, unknown-image]
+            - image: pytorch/pytorch:latest
+              args: [--model, framework-only]
+            - image: vllm/vllm-openai:latest
+              args: [--model-id, served-chat]
+"""
+    result = _scan(tmp_path, **{"deploy/jobs.yaml": manifest})
+    assert set(_models(result)) == {"served-chat"}
+    claim = _models(result)["served-chat"].claims["source_reference"]
+    assert claim.locator == "deploy/jobs.yaml:14"
+    assert len([c for c in result.components if isinstance(c, RegistryEntryComponent)]) == 2
+    assert result.surfaces_excluded == ["deploy/jobs.yaml:9: Kubernetes image unresolved"]
+
+
+def test_image_limit_keeps_existing_origins_but_refuses_new_images(tmp_path, monkeypatch):
+    monkeypatch.setattr(source_declarations, "MAX_RECORDS", 1)
+    result = _scan(
+        tmp_path,
+        **{
+            "k8s/a.yaml": POD,
+            "k8s/b.yaml": POD.replace("vllm/vllm-openai", "other/vllm-openai").replace(
+                "org/chat-7b", "org/unadmitted"
+            ),
+            "k8s/c.yaml": POD,
+        },
+    )
+    assert set(_models(result)) == {"org/chat-7b"}
+    [image] = [c for c in result.components if isinstance(c, RegistryEntryComponent)]
+    assert image.properties["source_paths"] == ["k8s/a.yaml", "k8s/c.yaml"]
+    assert result.surfaces_excluded == [
+        "k8s/b.yaml:1: source declaration syntax or binding unsupported"
+    ]
+
+
+def test_yaml_token_budget_is_applied_per_document_before_composition(tmp_path, monkeypatch):
+    monkeypatch.setattr(source_declarations, "YAML_TOKEN_LIMIT", 20)
+    result = _scan(
+        tmp_path,
+        **{
+            "a/mlflow.yaml": "registered_model: ignored-chat\nnotes: [" + "foo," * 20 + "]\n",
+            "b/mlflow.yaml": "registered_model: recorded-chat\n",
+        },
+    )
+    assert set(_models(result)) == {"recorded-chat"}
+    assert result.surfaces_excluded == [
+        "a/mlflow.yaml:1: source declaration syntax or binding unsupported"
+    ]
+
+
+def test_repeated_arguments_keep_their_container_positions(tmp_path):
+    manifest = """apiVersion: v1
+kind: Pod
+metadata: {name: chatbot}
+spec:
+  containers:
+    - image: vllm/vllm-openai:latest
+      args: [--model, chatbot]
+  initContainers:
+    - image: vllm/vllm-openai:latest
+      command: [vllm, --model=chatbot]
+"""
+    result = _scan(tmp_path, **{"pod.yaml": manifest})
+    assert _models(result)["chatbot"].claims["source_reference"].evidence_refs == [
+        "pod.yaml:7",
+        "pod.yaml:10",
+    ]
+    assert not result.surfaces_excluded
+
+
+def test_equal_values_in_other_fields_do_not_move_model_evidence(tmp_path):
+    result = _scan(
+        tmp_path,
+        **{
+            "mlflow.yaml": "label: shared-v1\nregistered_model: shared-v1\n",
+            "assistant.json": """{
+"object": "assistant",
+"name": "shared-v1",
+"model": "shared-v1"
+}""",
+            "assistants/list.json": """{"object":"list","data":[
+{"object":"assistant","model":"shared-v1"},
+{"object":"assistant","model":"shared-v1"}
+]}""",
+            "n8n/weekly.json": """{"nodes":[
+{"type":"@n8n/n8n-nodes-langchain.lmChatOpenAi","name":"shared-v1",
+"parameters":{"model":{"value":"shared-v1"}}}
+]}""",
+        },
+    )
+    claim = _models(result)["shared-v1"].claims["source_reference"]
+    assert claim.locator == "assistant.json:4"
+    assert claim.evidence_refs == [
+        "assistant.json:4",
+        "assistants/list.json:2",
+        "assistants/list.json:3",
+        "mlflow.yaml:2",
+        "n8n/weekly.json:3",
+    ]
+    assert not result.surfaces_excluded
+
+
 def test_configuration_is_qualified_by_kind_and_path(tmp_path):
     result = _scan(
         tmp_path,
@@ -239,6 +426,25 @@ def test_configuration_is_qualified_by_kind_and_path(tmp_path):
     assert not result.surfaces_excluded
 
 
+def test_recognized_files_without_the_declaration_context_stay_quiet(tmp_path):
+    result = _scan(
+        tmp_path,
+        **{
+            "main.go": 'package main\nvar request = local.ChatCompletionRequest{Model: "decoy"}',
+            "project.tf": 'locals { model_id = "unrelated" }',
+            "tags.tf": 'resource "aws_s3_bucket" "aws_bedrock" { model_id = "metadata" }',
+            "k8s/map.yaml": POD.replace("kind: Pod", "kind: ConfigMap"),
+            "deploy/settings.yml": "registered_model: example",
+            "assistant.json": '{"object":"user", "model":"placeholder"}',
+            "assistants/all.json": '{"object":"list","data":[{"object":"user","model":"ignore"}]}',
+            "n8n/metadata.json": '{"name":"workflow", "model":"unrelated"}',
+            "promptfooconfig.yml": "tests: [{providers: [openai:decoy]}]",
+        },
+    )
+    assert not result.components
+    assert not result.surfaces_excluded and not result.scan_failures
+
+
 @pytest.mark.parametrize(
     ("name", "text"),
     [
@@ -247,6 +453,10 @@ def test_configuration_is_qualified_by_kind_and_path(tmp_path):
         ("k8s/app.yaml", POD.replace("args: [--model, org/chat-7b]", "args: [--model]")),
         ("k8s/app.yaml", POD + "\n---\n" + POD),
         ("k8s/app.yaml", POD.replace("image: busybox:latest", "image: &img busybox:latest")),
+        ("k8s/app.yaml", POD.replace("containers:", "other:")),
+        ("k8s/app.yaml", POD.replace("args: [--model, org/chat-7b]", "args: --model chat-7b")),
+        ("k8s/app.yaml", POD.replace("org/chat-7b", "{name: dynamic}")),
+        ("k8s/app.yaml", "apiVersion: apps/v1\nkind: Deployment\nspec: {}"),
         ("bedrock.tf", 'data "aws_bedrock_foundation_model" "candidate" {model_id = var.option}'),
         (
             "bedrock.tf",
@@ -289,3 +499,22 @@ def test_syntax_and_source_budgets_apply_across_languages(tmp_path):
     with limits.applied(replace(limits.DEFAULTS, ts_nodes=3)):
         limited = SourceScanner().scan(tmp_path)
     assert not limited.components and limited.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    ("setup", "alias", "call"),
+    [
+        ('import {openai} from "@ai-sdk/openai";', "openai", 'openai.chat("local-chat")'),
+        (
+            'import OpenAI from "openai"; const client = new OpenAI();',
+            "client.responses",
+            'client.responses.create({model: "local-chat"})',
+        ),
+    ],
+)
+def test_member_write_through_constant_alias_withholds_affected_calls(tmp_path, setup, alias, call):
+    method = "chat" if alias == "openai" else "create"
+    code = f"{setup}\nconst original = {alias}; const local = original;\nlocal.{method} = custom;\n{call};"
+    result = _scan(tmp_path, **{"client.ts": code})
+    assert not _models(result)
+    assert "client.ts:3: SDK binding or member modified" in result.surfaces_excluded

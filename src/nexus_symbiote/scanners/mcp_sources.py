@@ -1636,7 +1636,7 @@ def collect_source_references(
     helpers.collect(result, known, surfaces)
     for path, content in go.selected:
         before = _outcome(result)
-        collect_go_source(path, content, result)
+        collect_go_source(path, content, result, known)
         if _outcome(result) != before:
             surfaces.append(path.as_posix())
     for path, content in python.selected:
