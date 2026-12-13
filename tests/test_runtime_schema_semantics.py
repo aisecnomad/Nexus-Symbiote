@@ -226,27 +226,34 @@ def test_backreference_to_a_group_that_always_takes_part_keeps_its_meaning(
     assert outcome(string_schema(pattern), {"value": value}) == expected
 
 
-# Each pattern nested a quarter as deep as this test always used, times ``scale``.
 _DEEP_PATTERNS = {
-    "groups": lambda scale: "(" * (5_000 * scale) + "a" + ")" * (5_000 * scale),
-    "lookarounds": lambda scale: (
-        "(a)"
-        + "(?<=" * (2_500 * scale)
-        + "b"
-        + ")" * (2_500 * scale)
-        + "(?=" * (2_500 * scale)
-        + r"\1" * (2_500 * scale)
-        + ")" * (2_500 * scale)
+    "groups": lambda depth: "(" * depth + "a" + ")" * depth,
+    "lookarounds": lambda depth: (
+        "(a)" + "(?<=" * depth + "b" + ")" * depth + "(?=" * depth + r"\1" * depth + ")" * depth
     ),
 }
 
 
 @pytest.mark.parametrize("shape", sorted(_DEEP_PATTERNS))
 def test_backreference_bookkeeping_stays_linear_on_deep_nesting(shape):
-    # Bookkeeping that grew with the nesting depth squared spent the worker's budget
-    # before Python, which cannot compile such nesting, was reached.
-    patterns = {scale: _DEEP_PATTERNS[shape](scale) for scale in (1, 4)}
+    # Exercise all the bookkeeping, including group closure, up to the depth limit.
+    patterns = {scale: _DEEP_PATTERNS[shape](32 * scale) for scale in (1, 4)}
     assert scaling_ratio(lambda scale: validation.ecma_pattern(patterns[scale])) < 10
+    with pytest.raises(re.error, match="nests too deeply"):
+        validation.ecma_pattern(_DEEP_PATTERNS[shape](129))
+
+
+@pytest.mark.parametrize("shape", sorted(_DEEP_PATTERNS))
+def test_rejecting_excessive_nesting_stays_linear(shape):
+    # Retain the original large inputs to exercise the rejection path and the worker.
+    depth = 5_000 if shape == "groups" else 2_500
+    patterns = {scale: _DEEP_PATTERNS[shape](depth * scale) for scale in (1, 4)}
+
+    def reject(scale):
+        with pytest.raises(re.error, match="nests too deeply"):
+            validation.ecma_pattern(patterns[scale])
+
+    assert scaling_ratio(reject) < 10
     assert outcome(string_schema(patterns[4]), {"value": "a"}) == "schema-invalid"
 
 
