@@ -518,3 +518,31 @@ def test_member_write_through_constant_alias_withholds_affected_calls(tmp_path, 
     result = _scan(tmp_path, **{"client.ts": code})
     assert not _models(result)
     assert "client.ts:3: SDK binding or member modified" in result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "alias",
+    ["const {responses: alt} = client;", "const {responses} = client; const alt = responses;"],
+)
+def test_destructured_sdk_write_does_not_invalidate_an_unrelated_receiver(tmp_path, alias):
+    source = f"""import OpenAI from "openai";
+const client = new OpenAI();
+const clean = new OpenAI();
+{alias}
+alt.create = local;
+client.responses.create({{model: "local-only"}});
+clean.responses.create({{model: "unchanged"}});
+"""
+    result = _scan(tmp_path, **{"app.ts": source})
+    assert set(_models(result)) == {"unchanged"}
+    assert result.surfaces_excluded == ["app.ts:5: SDK binding or member modified"]
+
+
+def test_go_package_clause_does_not_shadow_an_sdk_import(tmp_path):
+    code = (
+        GO.replace("package p", "package sdk")
+        + 'var req = sdk.ChatCompletionRequest{Model:"chat-4"}'
+    )
+    result = _scan(tmp_path, **{"models.go": code})
+    assert set(_models(result)) == {"chat-4"}
+    assert not result.surfaces_excluded

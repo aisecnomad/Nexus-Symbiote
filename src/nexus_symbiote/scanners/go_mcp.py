@@ -32,6 +32,9 @@ def _bindings(items: list[Token]) -> dict[str, str]:
             raise ValueError("ambiguous import")
         used.add(local)
     for i, tok in enumerate(items):
+        # The package clause names the package, not a file-local declaration.
+        if i == 1 and items[0].value == "package":
+            continue
         if tok.value not in modules or i in locations:
             continue
         if i + 1 == len(items) or items[i + 1].value != "." or (i and items[i - 1].value == "."):

@@ -288,3 +288,34 @@ def test_computed_imported_tool_lists_keep_a_model_edge_and_report_a_gap(tmp_pat
     )
     assert [edge.relationship for edge in result.workflow_edges] == ["uses-model"]
     assert any("tool binding unresolved" in gap for gap in result.surfaces_excluded)
+
+
+@pytest.mark.parametrize("extra", ["", "from suite import support", "from .. import support"])
+def test_a_second_package_binding_makes_the_imported_group_uncertain(tmp_path, extra):
+    graph = GRAPH.replace("support.operations", "suite.support.operations")
+    if extra:
+        graph = graph.replace(
+            "builder = ", f"{extra}\nsupport.operations.AVAILABLE.clear()\nbuilder = "
+        )
+    _write(tmp_path, "src/suite/__init__.py", "")
+    _write(tmp_path, "src/suite/support/__init__.py", "")
+    _write(tmp_path, "src/suite/support/operations.py", TOOLS)
+    _write(tmp_path, "src/suite/support/graph.py", graph)
+    result = SourceScanner().scan(tmp_path)
+    if extra:
+        assert not result.workflow_edges
+        assert any("tool registration unresolved" in gap for gap in result.surfaces_excluded)
+    else:
+        assert [edge.relationship for edge in result.workflow_edges] == ["configured-with"]
+
+
+def test_a_duplicate_import_reports_a_tool_binding_gap(tmp_path):
+    graph = BIND.replace(
+        "from support.factory import create", "from langchain_openai import ChatOpenAI"
+    ).replace('create(state["model"])', 'ChatOpenAI(model="test-model-2025")')
+    graph = "from support import operations as actions\n" + graph.replace(
+        "[actions.retrieve]", "actions.AVAILABLE"
+    )
+    result = SourceScanner().scan(_project(tmp_path, graph))
+    assert [edge.relationship for edge in result.workflow_edges] == ["uses-model"]
+    assert any("tool binding unresolved" in gap for gap in result.surfaces_excluded)

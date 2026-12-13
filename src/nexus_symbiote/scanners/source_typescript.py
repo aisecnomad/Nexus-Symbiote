@@ -146,7 +146,8 @@ def _modified(
     for node in index.nodes:
         if node.id in index.erased:
             continue
-        if node.type == "variable_declarator" and ts._identifier(node.child_by_field_name("name")):
+        # Destructured bindings share their declarator ID in the lexical index.
+        if node.type == "variable_declarator":
             value = ts._operand(node.child_by_field_name("value"))
             while value is not None and value.type in {"member_expression", "subscript_expression"}:
                 value = ts._operand(value.child_by_field_name("object"))

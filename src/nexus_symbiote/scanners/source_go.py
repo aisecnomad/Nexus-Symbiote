@@ -55,6 +55,9 @@ def read_go(path: str, text: str, found: Declarations) -> None:
     ends = matching_ends(items)
     # If an SDK name also appears unqualified, it may be a shadowing declaration.
     for i, item in enumerate(items):
+        # The package clause names the package, not a file-local declaration.
+        if i == 1 and items[0].value == "package":
+            continue
         value = item.value
         if (
             value in aliases
