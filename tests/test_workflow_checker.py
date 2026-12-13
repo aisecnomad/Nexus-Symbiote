@@ -1047,17 +1047,29 @@ def test_the_image_push_holds_no_oidc_token(tmp_path):
     assert any("image may hold write permissions only for packages" in e for e in errors)
 
 
-def test_codeql_producer_allows_uniform_sha_pinned_updates(tmp_path):
-    bumped_sha = "9" * 40
-
+@pytest.mark.parametrize(
+    ("workflow", "job", "producer"),
+    [
+        ("ci.yml", "codeql", "actions/checkout"),
+        ("ci.yml", "codeql", "actions/setup-python"),
+        ("ci.yml", "codeql", "github/codeql-action"),
+        ("codeql.yml", "analyze", "actions/checkout"),
+        ("codeql.yml", "analyze", "github/codeql-action"),
+    ],
+)
+def test_codeql_producers_require_reviewed_revisions(tmp_path, workflow, job, producer):
+    # A consistent full-length pin still needs explicit review.
     def change(jobs):
-        for step in jobs["codeql"]["steps"]:
-            uses = step.get("uses", "")
-            if uses.startswith("github/codeql-action/"):
-                action = uses.split("@", 1)[0]
-                step["uses"] = f"{action}@{bumped_sha}"
+        changed = 0
+        for step in jobs[job]["steps"]:
+            action = step.get("uses", "").partition("@")[0]
+            if action == producer or action.startswith(producer + "/"):
+                step["uses"] = f"{action}@{'9' * 40}"
+                changed += 1
+        assert changed
 
-    assert workflow_errors(tmp_path, "ci.yml", change) == []
+    errors = workflow_errors(tmp_path, workflow, change)
+    assert any("must run the reviewed CodeQL producers and inputs" in e for e in errors), errors
 
 
 @pytest.mark.parametrize(
