@@ -118,15 +118,6 @@ _HOST_DIRECTORIES = {
     ".gemini": "gemini-cli",
     ".codex": "codex",
 }
-# A file with one of these names names its client; any other names it from a host
-# directory above it.
-_CLIENTS_BY_NAME = {
-    ".mcp.json": "claude-code",
-    "claude_desktop_config.json": "claude-desktop",
-    "cline_mcp_settings.json": "cline",
-    "opencode.json": "opencode",
-    "opencode.jsonc": "opencode",
-}
 
 
 def _is_dialect_file(dialect: McpDialect, path: str) -> bool:

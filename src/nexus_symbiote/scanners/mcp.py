@@ -61,6 +61,7 @@ from nexus_symbiote.core.models import (
     ToolComponent,
 )
 from nexus_symbiote.credential_allowlist import credential_suppressed, staged_credential_usage
+from nexus_symbiote.scanners import mcp_dialects
 from nexus_symbiote.scanners.base import (
     KnownValues,
     Scanner,
@@ -92,13 +93,11 @@ from nexus_symbiote.scanners.mcp_credentials import (
     CredentialScrubber as SecretScrubber,
 )
 from nexus_symbiote.scanners.mcp_dialects import (
-    _CLIENTS_BY_NAME,
     _HOST_DIRECTORIES,
     _dialect,
     _launch_directory,
     _template,
 )
-from nexus_symbiote.scanners.mcp_dialects import MCP_CONFIG_DIRECTORIES as MCP_CONFIG_DIRECTORIES
 from nexus_symbiote.scanners.mcp_dialects import MCP_CONFIG_FILES as MCP_CONFIG_FILES
 from nexus_symbiote.scanners.mcp_dialects import MCP_CONFIG_NAMES as MCP_CONFIG_NAMES
 from nexus_symbiote.scanners.mcp_dialects import MCP_DIALECTS as MCP_DIALECTS
@@ -137,6 +136,16 @@ from nexus_symbiote.utils.secrets import (
 from nexus_symbiote.utils.terminal import neutralize
 from nexus_symbiote.utils.toml import loads as load_toml
 
+MCP_CONFIG_DIRECTORIES = mcp_dialects.MCP_CONFIG_DIRECTORIES
+# A file with one of these names names its client; any other names it from a host
+# directory above it.
+_CLIENTS_BY_NAME = {
+    ".mcp.json": "claude-code",
+    "claude_desktop_config.json": "claude-desktop",
+    "cline_mcp_settings.json": "cline",
+    "opencode.json": "opencode",
+    "opencode.jsonc": "opencode",
+}
 _ROOT_CLIENT_FILES = frozenset(MCP_CONFIG_FILES)
 _FOLDED_CONFIG_NAMES = {fold_name(name): name for name in MCP_CONFIG_NAMES}
 _FOLDED_HOST_DIRECTORIES = {fold_name(name): name for name in _HOST_DIRECTORIES}
