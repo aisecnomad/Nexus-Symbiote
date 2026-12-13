@@ -23,7 +23,7 @@ Every privilege currently has a single holder; [GOVERNANCE.md](GOVERNANCE.md#con
 | Receive private vulnerability reports | Repository administrators | None yet |
 | Sign release tags | @aisecnomad | None yet |
 
-Add second holders with dates here as soon as they are onboarded.
+Add second holders with dates here as soon as they are onboarded. Follow the [independent rehearsal checklist](docs/maintainer-rehearsal.md) and retain the reviewed evidence before closing the continuity risk.
 
 ## Becoming a maintainer
 

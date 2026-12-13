@@ -1,0 +1,234 @@
+{
+  "metadata": {
+    "spec_version": "1.2.0",
+    "serial_number": "urn:uuid:23d7d2bd-02c7-56de-88b1-4183c790852f",
+    "version": 1,
+    "tool_name": "nexus-symbiote",
+    "tool_version": "0.3.0",
+    "tool_vendor": "aisecnomad",
+    "authors": [],
+    "completeness": {
+      "scope": "repository",
+      "surfaces_scanned": [
+        "a2a (no A2A configurations found)",
+        "a2a: Python SDK references (heuristic)",
+        "ide-agents (no IDE agent configs found)",
+        "mcp-config (no config files found)",
+        "model-weights (no model files found)",
+        "prompts (no instruction files found)",
+        "rag (no RAG configuration found)",
+        "rag: Python vector-store imports (heuristic)",
+        "registry (no AI-related dependencies found)",
+        "shadowscan-report (no report found)",
+        "skills (no skill or command files found)",
+        "source: declarations in application source (static)",
+        "source: tests, documentation, examples, benchmarks and build output are not read",
+        "src/memory_agent/graph.py",
+        "src/memory_agent/tools.py"
+      ],
+      "surfaces_excluded": [
+        "src/memory_agent/graph.py:105: workflow node model use unresolved",
+        "src/memory_agent/utils.py:14: a model argument is bound to a value the collector cannot read as a model; not inventoried"
+      ],
+      "scan_failures": [],
+      "assurance_level": "observed",
+      "collectors_requested": [
+        "mcp",
+        "model",
+        "prompt",
+        "rag",
+        "registry",
+        "shadowscan",
+        "a2a",
+        "ide_agents",
+        "source"
+      ],
+      "collectors_completed": [
+        "mcp",
+        "model",
+        "prompt",
+        "rag",
+        "registry",
+        "shadowscan",
+        "a2a",
+        "ide_agents",
+        "source"
+      ],
+      "unobserved_surfaces": [
+        "runtime",
+        "effective-identity",
+        "effective-authorization",
+        "live-tools",
+        "network"
+      ],
+      "exclusions": [
+        "**/.git",
+        "**/.venv",
+        "**/__pycache__",
+        "**/node_modules",
+        "**/venv",
+        ".git",
+        ".venv",
+        "__pycache__",
+        "node_modules"
+      ],
+      "source_unmapped_count": 0,
+      "source_unmapped_indexes": [],
+      "discovery_verification": {
+        "status": "not-applicable",
+        "method": "none",
+        "repository": "unknown",
+        "commit": "unknown",
+        "report_time": "unknown"
+      },
+      "scanner_status": {
+        "shadowscan": "complete",
+        "mcp": "complete",
+        "model": "complete",
+        "prompt": "complete",
+        "rag": "complete",
+        "registry": "complete",
+        "a2a": "complete",
+        "ide_agents": "complete",
+        "source": "partial"
+      }
+    },
+    "policy_source": "built-in",
+    "policy_weakened": []
+  },
+  "components": [
+    {
+      "bom_ref": "agent:langgraph:2c4ba611bd4dc7b36a93a50e52252fe17f09b9d64fe2958855efd28c7f00678c",
+      "component_type": "agent",
+      "name": "MemoryAgent",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "source_path": "src/memory_agent/graph.py",
+      "properties": {
+        "declaration_line": 113,
+        "method": "python-ast"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/memory_agent/graph.py",
+          "evidence_refs": []
+        }
+      },
+      "deployment_status": "unknown",
+      "data_refs": [],
+      "skill_refs": [],
+      "framework": "LangGraph",
+      "model_refs": [],
+      "tool_refs": [
+        "tool:langgraph:bc145d62e291b148eedb6c1f50368630ad94fbdc7afc07c095ddb42f8ed55cf4"
+      ],
+      "memory_refs": [],
+      "prompt_refs": [],
+      "guardrail_refs": [],
+      "sub_agent_refs": [],
+      "authorizations": [],
+      "risks": [],
+      "autonomy_level": null
+    },
+    {
+      "bom_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "component_type": "agent",
+      "name": "repository",
+      "description": "Repository agent definition inferred from configuration",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "observed",
+      "properties": {
+        "identity_source": "repository-path",
+        "runtime_use": "unknown"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "repository-assembler",
+          "locator": ".",
+          "evidence_refs": []
+        },
+        "deployment": {
+          "assurance": "declared",
+          "method": "not-collected",
+          "scope": "runtime",
+          "evidence_refs": [],
+          "unknown_reason": "Repository scan cannot identify a running workload"
+        }
+      },
+      "deployment_status": "unknown",
+      "data_refs": [],
+      "skill_refs": [],
+      "model_refs": [],
+      "tool_refs": [
+        "tool:langgraph:bc145d62e291b148eedb6c1f50368630ad94fbdc7afc07c095ddb42f8ed55cf4"
+      ],
+      "memory_refs": [],
+      "prompt_refs": [],
+      "guardrail_refs": [],
+      "sub_agent_refs": [],
+      "authorizations": [],
+      "risks": [],
+      "autonomy_level": null
+    },
+    {
+      "bom_ref": "tool:langgraph:bc145d62e291b148eedb6c1f50368630ad94fbdc7afc07c095ddb42f8ed55cf4",
+      "component_type": "tool",
+      "name": "upsert_memory",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "source_path": "src/memory_agent/tools.py",
+      "properties": {
+        "method": "python-ast",
+        "collection_mode": "static-source-declaration",
+        "framework": "LangGraph",
+        "declaration_line": 10,
+        "decoded_source_sha256": "sha256:9aa2757f3c11387ae69d50e9e3dcba4a26cfaab9566760a995483ea663378d8d"
+      },
+      "claims": {
+        "tool_definition": {
+          "assurance": "declared",
+          "method": "not-collected",
+          "scope": "source-declaration",
+          "evidence_refs": [],
+          "unknown_reason": "Effective descriptor requires runtime evidence"
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/memory_agent/tools.py",
+          "evidence_refs": []
+        }
+      },
+      "annotations": {},
+      "risks": []
+    }
+  ],
+  "dependencies": [
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "tool:langgraph:bc145d62e291b148eedb6c1f50368630ad94fbdc7afc07c095ddb42f8ed55cf4",
+      "relationship": "configured-with",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:langgraph:2c4ba611bd4dc7b36a93a50e52252fe17f09b9d64fe2958855efd28c7f00678c",
+      "target_ref": "tool:langgraph:bc145d62e291b148eedb6c1f50368630ad94fbdc7afc07c095ddb42f8ed55cf4",
+      "relationship": "configured-with",
+      "assurance_level": "declared",
+      "conditions": "the registered LangGraph node uses its declared tool binding"
+    }
+  ]
+}

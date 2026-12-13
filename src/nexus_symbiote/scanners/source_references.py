@@ -201,6 +201,7 @@ class Declarations:
         method: str,
         embedding: bool = False,
         routes: str = "",
+        route_prefix: str = "",
         remote_code: bool = False,
         environment: Iterable[str] = (),
     ) -> str | None:
@@ -225,6 +226,11 @@ class Declarations:
                 self._routed.clear()
             self._routed[(written, routes)] = split_route(written, routes)
         name, routed = self._routed[(written, routes)]
+        if route_prefix:
+            # A provider may include an operation before the model. Keep the full alias.
+            if not routed or not name.startswith(route_prefix):
+                return None
+            name = model_identifier(name[len(route_prefix) :]) or ""
         if not name:
             # A route this call reads, before what can be no model's name.
             return None
