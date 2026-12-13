@@ -599,6 +599,7 @@ def _write_raw_nofollow(dir_fd: int, name: str, payload: bytes) -> None:
         written = 0
         while written < len(view):
             written += os.write(fd, view[written:])
+        os.fsync(fd)
     except BaseException:
         os.close(fd)
         with contextlib.suppress(OSError):
@@ -899,6 +900,8 @@ def _extract_rekor_checkpoint_details(bundle: Any) -> tuple[dict[str, Any], str 
         inner = getattr(entry, "_inner", None)
         proof = getattr(inner, "inclusion_proof", None)
         if proof is None:
+            if type(bundle).__module__.startswith("sigstore"):
+                return {}, "Rekor inclusion proof is missing from Sigstore bundle"
             return {}, None
         log_index = getattr(proof, "log_index", None)
         tree_size = getattr(proof, "tree_size", None)
@@ -1093,10 +1096,12 @@ def _verify_oms_statement(
             matched_hex = exact[0]
         else:
             target_base = PurePosixPath(target).name
+            target_has_dir = "/" in target
             by_base = [
                 res_hex
                 for res_name, res_hex in parsed_resources
                 if PurePosixPath(res_name).name == target_base
+                and (not target_has_dir or "/" not in res_name)
             ]
             if not by_base:
                 return "OpenSSF Model Signing manifest does not list the inspected artifact"

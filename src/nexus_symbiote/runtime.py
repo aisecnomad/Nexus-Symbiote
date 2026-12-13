@@ -590,7 +590,77 @@ class Decision:
     approval_signers: tuple[str, ...] = ()
 
 
+_ED25519_PRIME = (1 << 255) - 19
+_ED25519_D = (-121665 * pow(121666, -1, _ED25519_PRIME)) % _ED25519_PRIME
+_ED25519_SMALL_ORDER_POINTS = frozenset(
+    bytes.fromhex(point)
+    for point in (
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    )
+)
+
+
+def validate_ed25519_public_key(key: Ed25519PublicKey) -> bytes:
+    """Validate RFC 8032 canonical encoding, curve membership, and prime-cofactor non-torsion."""
+    if not isinstance(key, Ed25519PublicKey):
+        raise AuthorizationError(
+            "only Ed25519 public keys are supported",
+            reason="configuration-invalid",
+        )
+    raw = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    if len(raw) != 32 or raw in _ED25519_SMALL_ORDER_POINTS:
+        raise AuthorizationError(
+            "invalid, non-canonical, or small-order Ed25519 public key",
+            reason="configuration-invalid",
+        )
+    encoded = int.from_bytes(raw, "little")
+    y = encoded & ((1 << 255) - 1)
+    if y >= _ED25519_PRIME:
+        raise AuthorizationError(
+            "invalid, non-canonical, or small-order Ed25519 public key",
+            reason="configuration-invalid",
+        )
+    u = (y * y - 1) % _ED25519_PRIME
+    if u == 0:
+        # Both canonical x=0 points (0, 1) and (0, -1) are already in _ED25519_SMALL_ORDER_POINTS;
+        # the remaining u == 0 encodings have sign bit x_0 == 1 (RFC 8032 invalid negative zero).
+        raise AuthorizationError(
+            "invalid, non-canonical, or small-order Ed25519 public key",
+            reason="configuration-invalid",
+        )
+    v = (_ED25519_D * y * y + 1) % _ED25519_PRIME
+    uv3 = (u * pow(v, 3, _ED25519_PRIME)) % _ED25519_PRIME
+    uv7 = (uv3 * pow(v, 4, _ED25519_PRIME)) % _ED25519_PRIME
+    cand = (uv3 * pow(uv7, (_ED25519_PRIME - 5) // 8, _ED25519_PRIME)) % _ED25519_PRIME
+    check = (v * cand * cand) % _ED25519_PRIME
+    if check != u and check != (-u) % _ED25519_PRIME:
+        raise AuthorizationError(
+            "invalid, non-canonical, or small-order Ed25519 public key",
+            reason="configuration-invalid",
+        )
+    return raw
+
+
+def is_valid_ed25519_public_key(key: object) -> bool:
+    """Return True iff ``key`` is a valid canonical non-torsion ``Ed25519PublicKey``."""
+    if not isinstance(key, Ed25519PublicKey):
+        return False
+    try:
+        validate_ed25519_public_key(key)
+    except AuthorizationError:
+        return False
+    return True
+
+
 def key_id(key: Ed25519PublicKey) -> str:
+    validate_ed25519_public_key(key)
     raw = key.public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )

@@ -212,6 +212,12 @@ def _load_trusted_public(path: Path) -> Ed25519PublicKey:
         raise _KeyFileError("public key could not be loaded") from exc
     if not isinstance(public, Ed25519PublicKey):
         raise _KeyFileError("only Ed25519 public keys are supported")
+    from nexus_symbiote.runtime import AuthorizationError, validate_ed25519_public_key
+
+    try:
+        validate_ed25519_public_key(public)
+    except AuthorizationError as exc:
+        raise _KeyFileError("public key is not a valid canonical Ed25519 key") from exc
     return public
 
 

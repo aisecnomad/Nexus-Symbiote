@@ -7,6 +7,8 @@ Notable changes to Nexus SymBiote, newest release first. Follows [Keep a Changel
 ### Security
 
 - **Container image takes Debian security updates at build time:** the runtime stage of the `Dockerfile` runs `apt-get upgrade` on the pinned base and keeps no apt lists. The base published for 0.3.0 (`python:3.12.16-slim-trixie@sha256:5b5fe805…6ec15016`) still ships `libzstd1 1.5.7+dfsg-1` (DSA-6657-1, fixed in `1.5.7+dfsg-1+deb13u1`) and `passwd`/`login.defs 1:4.17.4-2` (DSA-6661-1, fixed in `1:4.17.4-2+deb13u1`); the image now carries the fixed versions. Its Debian packages now depend on the archive at build time, so two builds of one commit can differ there.
+- **RFC 8032 Ed25519 canonical public-key & torsion-point validation (`runtime`, `attestation`, `runtime_receipts`):** `validate_ed25519_public_key`, `key_id`, `verify_attestation`, `sign_statement`, `ReceiptChainSink`, and CLI public-key loaders now reject non-canonical (`y >= 2^255 - 19`), negative-zero (`x = 0, x_0 = 1`), off-curve, and all 8 small-order Edwards25519 torsion encodings so OpenSSL-accepted aliases cannot produce distinct SPKI `key_id` digests or satisfy multi-signer quorums.
+- **Authenticated runtime receipts, Sigstore/OMS proof guards & descriptor traversal (`runtime verify-receipts`, `utils/crypto`, `core/hashing`):** Added `runtime verify-receipts --require-authenticated` and private parent-directory ownership/mode checks on receipt logs, `os.fsync` durability before atomic `os.replace`, fail-closed handling when a `sigstore` bundle omits a Rekor inclusion proof, subdirectory-aware OpenSSF Model Signing manifest matching, and `O_SEARCH`/`O_EXEC` + `dir_fd`-pinned fallback checks in `open_directory_nofollow`.
 
 ### Changed
 
