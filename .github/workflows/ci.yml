@@ -254,10 +254,14 @@ jobs:
         env:
           REGRESSION_REPORT: ${{ runner.temp }}/security-regressions.json
         run: python scripts/check_security_regressions.py --out "$REGRESSION_REPORT"
-      - name: Enforce drift-regression and benchmark class recall floors
+      - name: Enforce fresh native inventory floors on both corpora
         env:
           PRECISION_REPORT: ${{ runner.temp }}/precision-gate.json
-        run: python scripts/check_precision_gate.py --fresh --out "$PRECISION_REPORT"
+        run: python -I scripts/check_precision_gate.py --fresh --installed --out "$PRECISION_REPORT"
+      - name: Verify the four pinned upstream tool inventories
+        env:
+          UPSTREAM_REPORT: ${{ runner.temp }}/upstream-inventory.json
+        run: python -I benchmarks/inventory/check_upstream.py --installed --fetch --out "$UPSTREAM_REPORT"
       - name: Run bounded parser fuzz smoke gate
         run: python scripts/fuzz_parsers.py --iterations 64
       - name: Retain per-case security evidence
@@ -268,6 +272,7 @@ jobs:
           path: |
             ${{ runner.temp }}/security-regressions.json
             ${{ runner.temp }}/precision-gate.json
+            ${{ runner.temp }}/upstream-inventory.json
           if-no-files-found: error
           retention-days: 14
   dependency-audit:

@@ -1045,3 +1045,18 @@ def test_the_image_push_holds_no_oidc_token(tmp_path):
 
     errors = workflow_errors(tmp_path, "release.yml", change)
     assert any("image may hold write permissions only for packages" in e for e in errors)
+
+
+@pytest.mark.parametrize("name,job", [("ci.yml", "security-regressions"), ("release.yml", "build")])
+@pytest.mark.parametrize(
+    "command,flag",
+    [
+        ("scripts/check_precision_gate.py", "--fresh"),
+        ("scripts/check_precision_gate.py", "--installed"),
+        ("benchmarks/inventory/check_upstream.py", "--fetch"),
+        ("benchmarks/inventory/check_upstream.py", "--installed"),
+    ],
+)
+def test_inventory_checks_cannot_silently_lose_required_flags(tmp_path, name, job, command, flag):
+    errors = workflow_errors(tmp_path, name, edit_run(job, command, flag, ""))
+    assert any(command in message and "reviewed step" in message for message in errors)

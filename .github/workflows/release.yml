@@ -113,8 +113,17 @@ jobs:
       - run: python scripts/check_workflows.py
       - name: Run security acceptance against the exact built wheel
         run: |
+          sha256sum --strict -c "$RUNNER_TEMP/distributions.sha256"
           python -m pip install --only-binary=:all: --no-index --no-deps --force-reinstall dist/*.whl
           python -I scripts/check_wheel_security.py dist/*.whl
+      - name: Enforce fresh native inventory floors on both corpora
+        env:
+          PRECISION_REPORT: evidence/precision-gate.json
+        run: python -I scripts/check_precision_gate.py --fresh --installed --out "$PRECISION_REPORT"
+      - name: Verify the four pinned upstream tool inventories
+        env:
+          UPSTREAM_REPORT: evidence/upstream-inventory.json
+        run: python -I benchmarks/inventory/check_upstream.py --installed --fetch --out "$UPSTREAM_REPORT"
       - name: Collect release evidence with the locked wheel runtime
         run: |
           python -m venv "$RUNNER_TEMP/release-smoke"
