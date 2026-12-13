@@ -340,9 +340,12 @@ def test_crypto_rekor_missing_proof_oms_cross_subdir_and_execute_only_ancestor_t
             assert os.fstat(fd).st_ino == os.stat(leaf).st_ino
         finally:
             os.close(fd)
-        with pytest.raises(OSError):
-            open_directory_nofollow(linked_leaf)
-        with pytest.raises(OSError):
-            open_directory_nofollow(linked_ancestor / "leaf")
+        for linked_path in (linked_leaf, linked_ancestor / "leaf"):
+            try:
+                unexpected = open_directory_nofollow(linked_path)
+            except OSError:
+                continue
+            os.close(unexpected)
+            pytest.fail(f"Unexpectedly opened a directory through {linked_path}")
     finally:
         os.chmod(exec_only, 0o700)
