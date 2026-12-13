@@ -469,12 +469,61 @@ class _BoundedReader(io.RawIOBase):
         self._limit = limit
         self._budget = budget
         self._read = 0
+        self._tail_intervals: list[tuple[int, int]] = []
 
     def readable(self) -> bool:
         return True
 
     def fileno(self) -> int:
         return self._fd
+
+    def _charge_interval(self, start: int, end: int, *, record_tail: bool) -> None:
+        clipped_start = max(start, self._read)
+        newly_charged = 0
+        if end > clipped_start:
+            overlap = sum(
+                max(0, min(end, iv_end) - max(clipped_start, iv_start))
+                for iv_start, iv_end in self._tail_intervals
+            )
+            newly_charged = (end - clipped_start) - overlap
+        try:
+            if end > self._limit.value:
+                raise LimitExceededError(self._limit)
+            if newly_charged > 0:
+                self._budget.charge(newly_charged)
+        except LimitExceededError as exc:
+            self._owner._fail(self._path, exc.bound.exceeded())
+            raise
+        if record_tail and end > clipped_start:
+            merged: list[tuple[int, int]] = []
+            cur_s, cur_e = clipped_start, end
+            inserted = False
+            for iv_s, iv_e in self._tail_intervals:
+                if iv_e <= self._read:
+                    continue
+                iv_s = max(iv_s, self._read)
+                if iv_e < cur_s:
+                    merged.append((iv_s, iv_e))
+                elif cur_e < iv_s:
+                    if not inserted:
+                        merged.append((cur_s, cur_e))
+                        inserted = True
+                    merged.append((iv_s, iv_e))
+                else:
+                    cur_s = min(cur_s, iv_s)
+                    cur_e = max(cur_e, iv_e)
+            if not inserted:
+                merged.append((cur_s, cur_e))
+            self._tail_intervals = merged
+
+    def _prune_tail_intervals(self) -> None:
+        if not self._tail_intervals:
+            return
+        self._tail_intervals = [
+            (max(iv_s, self._read), iv_e)
+            for iv_s, iv_e in self._tail_intervals
+            if iv_e > self._read
+        ]
 
     def read(self, size: int = -1) -> bytes:
         if self.closed:
@@ -486,15 +535,55 @@ class _BoundedReader(io.RawIOBase):
         except OSError:
             self._owner._fail(self._path, "stream read failed (I/O error)")
             raise
-        self._read += len(raw)
+        prev = self._read
+        new_end = prev + len(raw)
+        overlap = sum(
+            max(0, min(new_end, iv_end) - max(prev, iv_start))
+            for iv_start, iv_end in self._tail_intervals
+        )
+        to_charge = len(raw) - overlap
+        self._read = new_end
         try:
             if self._read > self._limit.value:
                 raise LimitExceededError(self._limit)
-            self._budget.charge(len(raw))
+            if to_charge > 0:
+                self._budget.charge(to_charge)
         except LimitExceededError as exc:
             self._owner._fail(self._path, exc.bound.exceeded())
             raise
+        self._prune_tail_intervals()
         return raw
+
+    def peek_tail(self, size: int, total_size: int) -> bytes:
+        """Read up to ``size`` bytes ending at ``total_size``, charging unvisited bytes once."""
+        if self.closed:
+            raise ValueError("read of closed collection stream")
+        if size < 0 or total_size < 0:
+            raise CollectionError("explicit non-negative tail size required")
+        if total_size > self._limit.value:
+            self._owner._fail(self._path, self._limit.exceeded())
+            raise LimitExceededError(self._limit)
+        want = min(size, total_size)
+        if want == 0:
+            return b""
+        offset = total_size - want
+        chunks: list[bytes] = []
+        cursor = offset
+        remaining = want
+        while remaining > 0:
+            step = min(remaining, _MAX_CHUNK_BYTES)
+            try:
+                part = os.pread(self._fd, step, cursor)
+            except OSError:
+                self._owner._fail(self._path, "stream read failed (I/O error)")
+                raise
+            if not part:
+                break
+            self._charge_interval(cursor, cursor + len(part), record_tail=True)
+            chunks.append(part)
+            cursor += len(part)
+            remaining -= len(part)
+        return b"".join(chunks)
 
     def reread(self, offset: int, size: int) -> bytes:
         """Read again ``size`` bytes at ``offset`` from the bytes this stream has read.
