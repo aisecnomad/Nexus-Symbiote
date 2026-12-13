@@ -11,6 +11,7 @@ import pytest
 from nexus_symbiote import limits
 from nexus_symbiote.core.enums import AssuranceLevel
 from nexus_symbiote.core.models import ModelComponent, RegistryEntryComponent
+from nexus_symbiote.scanners import source_declarations
 from nexus_symbiote.scanners.source import SourceScanner
 
 
@@ -236,6 +237,31 @@ locals {
     assert not result.surfaces_excluded
 
 
+@pytest.mark.parametrize("ending", ["", "}}", "}\nlocals { model_id = ", "/* unfinished", "<<EOF"])
+def test_incomplete_bedrock_blocks_never_publish_partial_evidence(tmp_path, ending):
+    block = 'resource "aws_bedrockagent_agent" "one" {\n  foundation_model = "chat-1"\n'
+    result = _scan(tmp_path, **{"agent.tf": block + ending})
+    assert not result.components
+    assert result.surfaces_excluded == [
+        "agent.tf:1: source declaration syntax or binding unsupported"
+    ]
+
+
+def test_bedrock_token_limit_precedes_recording_any_models(tmp_path):
+    # A valid literal precedes a large array. The whole file must fit the token budget.
+    text = (
+        'data "aws_bedrock_foundation_model" "one" { model_id = "large-chat" }\n'
+        + "locals { values = ["
+        + "0," * 50_000
+        + "] }\n"
+    )
+    result = _scan(tmp_path, **{"agent.tf": text})
+    assert not result.components
+    assert result.surfaces_excluded == [
+        "agent.tf:1: source declaration syntax or binding unsupported"
+    ]
+
+
 POD = """apiVersion: v1
 kind: Pod
 spec:
@@ -261,6 +287,65 @@ def test_manifest_model_and_image_are_separate_declarations(tmp_path):
     assert len(images) == 1 and images[0].package_url.startswith("pkg:oci/vllm-openai@sha256")
     assert images[0].properties["source_paths"] == ["deploy/pod.yaml", "k8s/manifest.yml"]
     assert not result.surfaces_excluded
+
+
+def test_cronjob_uses_only_known_server_arguments_and_locates_bad_images(tmp_path):
+    manifest = """apiVersion: batch/v1
+kind: CronJob
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - image: "$(IMAGE)"
+              args: [--model, unknown-image]
+            - image: pytorch/pytorch:latest
+              args: [--model, framework-only]
+            - image: vllm/vllm-openai:latest
+              args: [--model-id, served-chat]
+"""
+    result = _scan(tmp_path, **{"deploy/jobs.yaml": manifest})
+    assert set(_models(result)) == {"served-chat"}
+    claim = _models(result)["served-chat"].claims["source_reference"]
+    assert claim.locator == "deploy/jobs.yaml:14"
+    assert len([c for c in result.components if isinstance(c, RegistryEntryComponent)]) == 2
+    assert result.surfaces_excluded == ["deploy/jobs.yaml:9: Kubernetes image unresolved"]
+
+
+def test_image_limit_keeps_existing_origins_but_refuses_new_images(tmp_path, monkeypatch):
+    monkeypatch.setattr(source_declarations, "MAX_RECORDS", 1)
+    result = _scan(
+        tmp_path,
+        **{
+            "k8s/a.yaml": POD,
+            "k8s/b.yaml": POD.replace("vllm/vllm-openai", "other/vllm-openai").replace(
+                "org/chat-7b", "org/unadmitted"
+            ),
+            "k8s/c.yaml": POD,
+        },
+    )
+    assert set(_models(result)) == {"org/chat-7b"}
+    [image] = [c for c in result.components if isinstance(c, RegistryEntryComponent)]
+    assert image.properties["source_paths"] == ["k8s/a.yaml", "k8s/c.yaml"]
+    assert result.surfaces_excluded == [
+        "k8s/b.yaml:1: source declaration syntax or binding unsupported"
+    ]
+
+
+def test_yaml_token_budget_is_applied_per_document_before_composition(tmp_path, monkeypatch):
+    monkeypatch.setattr(source_declarations, "YAML_TOKEN_LIMIT", 20)
+    result = _scan(
+        tmp_path,
+        **{
+            "a/mlflow.yaml": "registered_model: ignored-chat\nnotes: [" + "foo," * 20 + "]\n",
+            "b/mlflow.yaml": "registered_model: recorded-chat\n",
+        },
+    )
+    assert set(_models(result)) == {"recorded-chat"}
+    assert result.surfaces_excluded == [
+        "a/mlflow.yaml:1: source declaration syntax or binding unsupported"
+    ]
 
 
 def test_repeated_arguments_keep_their_container_positions(tmp_path):
@@ -341,6 +426,25 @@ def test_configuration_is_qualified_by_kind_and_path(tmp_path):
     assert not result.surfaces_excluded
 
 
+def test_recognized_files_without_the_declaration_context_stay_quiet(tmp_path):
+    result = _scan(
+        tmp_path,
+        **{
+            "main.go": 'package main\nvar request = local.ChatCompletionRequest{Model: "decoy"}',
+            "project.tf": 'locals { model_id = "unrelated" }',
+            "tags.tf": 'resource "aws_s3_bucket" "aws_bedrock" { model_id = "metadata" }',
+            "k8s/map.yaml": POD.replace("kind: Pod", "kind: ConfigMap"),
+            "deploy/settings.yml": "registered_model: example",
+            "assistant.json": '{"object":"user", "model":"placeholder"}',
+            "assistants/all.json": '{"object":"list","data":[{"object":"user","model":"ignore"}]}',
+            "n8n/metadata.json": '{"name":"workflow", "model":"unrelated"}',
+            "promptfooconfig.yml": "tests: [{providers: [openai:decoy]}]",
+        },
+    )
+    assert not result.components
+    assert not result.surfaces_excluded and not result.scan_failures
+
+
 @pytest.mark.parametrize(
     ("name", "text"),
     [
@@ -349,6 +453,10 @@ def test_configuration_is_qualified_by_kind_and_path(tmp_path):
         ("k8s/app.yaml", POD.replace("args: [--model, org/chat-7b]", "args: [--model]")),
         ("k8s/app.yaml", POD + "\n---\n" + POD),
         ("k8s/app.yaml", POD.replace("image: busybox:latest", "image: &img busybox:latest")),
+        ("k8s/app.yaml", POD.replace("containers:", "other:")),
+        ("k8s/app.yaml", POD.replace("args: [--model, org/chat-7b]", "args: --model chat-7b")),
+        ("k8s/app.yaml", POD.replace("org/chat-7b", "{name: dynamic}")),
+        ("k8s/app.yaml", "apiVersion: apps/v1\nkind: Deployment\nspec: {}"),
         ("bedrock.tf", 'data "aws_bedrock_foundation_model" "candidate" {model_id = var.option}'),
         (
             "bedrock.tf",
@@ -397,6 +505,7 @@ def test_only_the_first_modelfile_instruction_can_declare_a_base(tmp_path):
     source = (
         '# FROM commented\n\nfrom "llama3.2:3b" # local inference\n'
         'SYSTEM """Follow these instructions\nFROM ignored\n"""\n'
+        'TEMPLATE "FROM not-a-model" # template\n'
         "PARAMETER temperature 0.2\n"
     )
     result = _scan(
@@ -419,6 +528,10 @@ def test_only_the_first_modelfile_instruction_can_declare_a_base(tmp_path):
         "FROM $MODEL",
         "FROM one\nFROM two",
         "FROM one two",
+        "FROM chat-1#ambiguous",
+        'FROM chat-1\nSYSTEM "text" FROM other',
+        'FROM chat-1\nTEMPLATE """content""" unexpected',
+        'FROM chat-1\nTEMPLATE """text\n""" FROM other',
         'FROM llama\nSYSTEM """unterminated\n',
         'SYSTEM """first\nFROM ignored\n"""',
     ],

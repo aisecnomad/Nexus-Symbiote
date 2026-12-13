@@ -56,6 +56,13 @@ def additional_source(path: PurePosixPath) -> bool:
     )
 
 
+def _continues(text: str, delimiter: str) -> bool:
+    _, end, rest = text.partition(delimiter)
+    if end and rest.strip() and not rest.lstrip().startswith("#"):
+        raise ValueError("trailing text")
+    return not end
+
+
 def _modelfile(path: str, text: str, found: Declarations) -> None:
     """Require FROM as the first instruction. Text inside SYSTEM is never a source."""
     base: tuple[int, str] | None = None
@@ -63,10 +70,7 @@ def _modelfile(path: str, text: str, found: Declarations) -> None:
     for line, raw in enumerate(text.split("\n"), 1):
         content = raw.strip(" \t\r")
         if quote:
-            _, end, rest = content.partition(quote)
-            if end:
-                if rest.strip() and not rest.lstrip().startswith("#"):
-                    raise ValueError("trailing text")
+            if not _continues(content, quote):
                 quote = ""
             continue
         if not content or content.startswith("#"):
@@ -93,7 +97,7 @@ def _modelfile(path: str, text: str, found: Declarations) -> None:
             raise ValueError("unsupported Modelfile instruction")
         elif argument.startswith('"'):
             delimiter = '"""' if argument.startswith('"""') else '"'
-            if delimiter not in argument[len(delimiter) :]:
+            if _continues(argument[len(delimiter) :], delimiter):
                 quote = delimiter
     if not base or quote:
         raise ValueError("incomplete Modelfile")
