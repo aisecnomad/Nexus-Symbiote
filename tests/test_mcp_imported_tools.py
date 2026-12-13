@@ -175,3 +175,40 @@ def test_helper_forwarding_ends_after_two_imports(tmp_path):
     result = _scan(tmp_path, leaf=leaf)
     assert not _tools(result)
     assert any("helper unresolved" in s for s in result.surfaces_excluded)
+
+
+def test_direct_registration_uses_the_same_name_policy(tmp_path):
+    (tmp_path / ".mcp.json").write_text(
+        '{"mcpServers":{"sample":{"command":"run","env":{"TOKEN":"internalValue"}}}}'
+    )
+    result = _scan(tmp_path, 'server.tool("internalValue", handler);')
+    assert not _tools(result)
+    assert "internalValue" not in str(result)
+    assert any("unresolved MCP tool name" in gap for gap in result.surfaces_excluded)
+
+
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_only_the_exact_resolved_helper_call_clears_its_receiver_gap(tmp_path, unrelated):
+    (tmp_path / "main.ts").write_text(ENTRY.replace("helpers.js", "helpers.ts") + "setup(server);")
+    typed = (
+        ENTRY.splitlines()[0]
+        + '\nexport function bind(s: McpServer) { s.tool("listed", handler); }'
+    )
+    if unrelated:
+        typed += ' export function other(s: McpServer) { s.tool("other", handler); }'
+    (tmp_path / "helpers.ts").write_text(typed)
+    result = MCPScanner().scan(tmp_path)
+    assert [tool.name for tool in _tools(result)] == ["listed"]
+    assert sum(
+        "unresolved MCP registration receiver" in s for s in result.surfaces_excluded
+    ) == int(unrelated)
+
+
+def test_named_class_expression_hides_the_outer_server_only_in_its_body(tmp_path):
+    result = _scan(
+        tmp_path,
+        "const service = class server { static tool(name) {} static { setup(server); } };"
+        'server.tool("owned", handler);',
+        helper='export const bind = s => s.tool("unrelated", handler);',
+    )
+    assert [tool.name for tool in _tools(result)] == ["owned"]

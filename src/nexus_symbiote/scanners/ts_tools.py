@@ -37,13 +37,11 @@ import warnings
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote, unquote
 
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser, Tree
-
-    from nexus_symbiote.scanners.ts_helpers import ImportedHelpers
 
 from nexus_symbiote import limits
 from nexus_symbiote.core.hashing import hash_bytes
@@ -696,6 +694,9 @@ def _bindings(index: _Index, root: Node) -> _Declarations:
             )
             for parameter in _pattern_names(parameters):
                 bind(node, parameter, "parameter", node)
+        elif node.type == "class" and (name := node.child_by_field_name("name")):
+            # The class expression name shadows an outer binding only inside the class.
+            bind(node, _name(name), "other", node)
         elif node.type in {"class_declaration", "enum_declaration"}:
             bind(index.scope(parent), _name(node.child_by_field_name("name")), "other", node)
         elif node.type == "catch_clause":
@@ -1220,13 +1221,23 @@ def _sdk_constructor(callee: Node | None, resolver: _Resolver) -> bool:
     return resolver.lookup(callee) == "sdk"
 
 
+class _HelperDiscovery(Protocol):
+    """The parser only reports calls. Cross-file resolution belongs to the caller."""
+
+    def discover(
+        self, path: Path, index: _Index, resolver: _Resolver, result: ScanResult
+    ) -> None: ...
+
+    def defer_receiver(self, path: Path, offset: int, gap: str) -> bool: ...
+
+
 def collect_typescript_source(
     path: Path,
     content: bytes,
     result: ScanResult,
     known: KnownValues | None = None,
     *,
-    helpers: ImportedHelpers | None = None,
+    helpers: _HelperDiscovery | None = None,
 ) -> None:
     """Collect one candidate server file; every refusal is a scan failure naming why.
 
@@ -1393,7 +1404,7 @@ def _collect_source(
     path: Path,
     result: ScanResult,
     known: KnownValues | None,
-    helpers: ImportedHelpers | None,
+    helpers: _HelperDiscovery | None,
 ) -> None:
     index = _parse_index(content, path, result)
     if index is None:
@@ -1564,9 +1575,13 @@ def _collect_source(
             continue
         binding = resolver.lookup(receiver_node)
         if not isinstance(binding, tuple):
-            result.surfaces_excluded.append(
-                f"{location}:{node.start_point.row + 1} (unresolved MCP registration receiver)"
-            )
+            gap = f"{location}:{node.start_point.row + 1} (unresolved MCP registration receiver)"
+            if (
+                binding != "parameter"
+                or helpers is None
+                or not helpers.defer_receiver(path, node.start_byte, gap)
+            ):
+                result.surfaces_excluded.append(gap)
             continue
         registrations += 1
         if registrations > MAX_REGISTRATIONS:
@@ -1585,7 +1600,7 @@ def _collect_source(
                 f"{location}:{node.start_point.row + 1} (unsupported MCP registration scope or ordering)"
             )
             continue
-        tool = _register_tool(node, server, location, file_digest, result, handlers)
+        tool = _register_tool(node, server, location, file_digest, result, handlers, known=known)
         if tool is not None:
             components.append(tool)
     _classify_handlers(index, handlers, location, result)
@@ -1611,7 +1626,7 @@ def _register_tool(
     arg = values[0] if values else None
     name = _value(arg)[1:-1] if arg is not None and arg.type == "string" else ""
     if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name) or (
-        via_helper and declared_server_name(name, known) is None
+        declared_server_name(name, known) is None
     ):
         result.surfaces_excluded.append(
             f"{location}:{node.start_point.row + 1} (unresolved MCP tool name)"
