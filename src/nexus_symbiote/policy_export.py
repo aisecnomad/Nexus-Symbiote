@@ -20,7 +20,7 @@ from nexus_symbiote import attestation
 from nexus_symbiote.attestation import MAX_SUBJECT_BYTES
 from nexus_symbiote.attestation_cli import _load_trusted_public
 from nexus_symbiote.core.aibom import AIBOM, NativeFormatError
-from nexus_symbiote.core.enums import AssuranceLevel, SerializationSafety
+from nexus_symbiote.core.enums import AssuranceLevel, RiskSeverity, SerializationSafety
 from nexus_symbiote.core.hashing import hash_bytes, normalize_digest
 from nexus_symbiote.core.inventory_digests import inventory_digests
 from nexus_symbiote.core.models import MCPServerComponent, ModelComponent, ToolComponent
@@ -265,12 +265,39 @@ def _valid_sha256(value: str | None, *, prefixed: bool) -> str | None:
     return f"{alg}:{dig}" if prefixed else dig
 
 
+def _has_disqualifying_policy_risk(
+    component: MCPServerComponent | ToolComponent | ModelComponent,
+) -> bool:
+    """Reject components carrying active (unmitigated) CRITICAL or HIGH security findings."""
+    from nexus_symbiote.validators.risk import effective_component_risks
+
+    high_or_critical = {RiskSeverity.CRITICAL, RiskSeverity.HIGH}
+    return any(risk.severity in high_or_critical for risk in effective_component_risks(component))
+
+
+def _reject_surrogates(value: object) -> None:
+    """Fail closed on lone UTF-16 surrogates across Cedar, Rego, and JSON policy exports."""
+    pending: list[object] = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in item):
+                raise ValueError("lone surrogate in policy export value")
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+
+
 def _cedar_str(value: str) -> str:
     """Format ``value`` as a valid Cedar string literal with control/CI characters escaped."""
     ado_brackets = {m.end() - 1 for m in re.finditer(r"##[A-Za-z0-9_.-]*\[", value)}
     parts = ['"']
     for idx, ch in enumerate(value):
         code = ord(ch)
+        if 0xD800 <= code <= 0xDFFF:
+            raise ValueError("lone surrogate in Cedar string literal")
         if idx in ado_brackets:
             parts.append("\\u{5b}")
         elif ch == "\\":
@@ -313,12 +340,13 @@ def render_authorization_policy(
         {
             "bom_ref": c.bom_ref,
             "name": c.name,
-            "transport": c.transport,
+            "transport": c.transport or None,
             "version_pinned": c.version_pinned,
             "mcp_role": c.properties.get("mcp_role", "server"),
         }
         for c in sorted(bom.components, key=lambda x: x.bom_ref)
         if isinstance(c, MCPServerComponent)
+        and not _has_disqualifying_policy_risk(c)
         and (
             not verified_only
             or (
@@ -336,10 +364,12 @@ def render_authorization_policy(
         defn_hash = _valid_sha256(c.definition_hash, prefixed=True)
         if defn_hash is None:
             continue
+        if _has_disqualifying_policy_risk(c):
+            continue
+        if c.mcp_server_ref is not None and c.mcp_server_ref not in admitted_server_refs:
+            continue
         if verified_only and (
-            c.assurance_level not in allowed_assurance
-            or c.bom_ref in unverified_refs
-            or (c.mcp_server_ref is not None and c.mcp_server_ref not in admitted_server_refs)
+            c.assurance_level not in allowed_assurance or c.bom_ref in unverified_refs
         ):
             continue
         tools.append(
@@ -358,6 +388,8 @@ def render_authorization_policy(
         if model_sha is None:
             continue
         if c.serialization_safety is not SerializationSafety.SAFE or c.trust_remote_code is True:
+            continue
+        if _has_disqualifying_policy_risk(c):
             continue
         if verified_only:
             if c.signing_status not in VERIFIED_SIGNING_STATUSES or c.bom_ref in unverified_refs:
@@ -380,18 +412,39 @@ def render_authorization_policy(
         "allowed_mcp_servers": servers,
         "allowed_models": models,
     }
+    _reject_surrogates(bundle)
     if policy_format == "json":
-        return json.dumps(bundle, indent=2)
+        return json_text(json.dumps(bundle, indent=2))
     if policy_format == "rego":
-        return (
+        rego_servers = {
+            s["bom_ref"]: {
+                "mcp_role": s["mcp_role"],
+                "transport": s["transport"],
+                "version_pinned": s["version_pinned"],
+            }
+            for s in servers
+        }
+        return json_text(
             "package nexus_symbiote.authz\n\nimport rego.v1\n\n"
-            "default allow_tool := false\ndefault allow_model := false\n\n"
+            "default allow_tool := false\n"
+            "default allow_mcp_server := false\n"
+            "default allow_model := false\n\n"
             f"allowed_tools := {json.dumps({t['bom_ref']: t['definition_hash'] for t in tools}, sort_keys=True)}\n"
+            f"allowed_mcp_servers := {json.dumps(rego_servers, sort_keys=True)}\n"
             f"allowed_models := {json.dumps({m['bom_ref']: m['sha256'] for m in models}, sort_keys=True)}\n\n"
             "allow_tool if {\n"
             "  expected := allowed_tools[input.tool_ref]\n"
             "  input.definition_hash == expected\n"
             "}\n\n"
+            "allow_mcp_server if {\n"
+            "  expected := allowed_mcp_servers[input.mcp_server_ref]\n"
+            "  server_transport_matches(expected.transport)\n"
+            "  server_pin_matches(expected.version_pinned)\n"
+            "}\n\n"
+            "server_transport_matches(transport) if { transport == null }\n"
+            "server_transport_matches(transport) if { input.transport == transport }\n"
+            "server_pin_matches(pinned) if { pinned != true }\n"
+            "server_pin_matches(true) if { input.version_pinned == true }\n\n"
             "allow_model if {\n"
             "  expected := allowed_models[input.model_ref]\n"
             "  input.sha256 == expected\n"
@@ -404,6 +457,20 @@ def render_authorization_policy(
             f"resource == NexusSymbiote::Tool::{_cedar_str(str(t['bom_ref']))}) when {{\n"
             f"  context.definition_hash == {_cedar_str(str(t['definition_hash']))}\n}};"
         )
+    for s in servers:
+        conds: list[str] = []
+        if isinstance(s["transport"], str):
+            conds.append(f"context.transport == {_cedar_str(s['transport'])}")
+        if s["version_pinned"] is True:
+            conds.append("context.version_pinned == true")
+        header = (
+            f'permit (principal, action == NexusSymbiote::Action::"UseMCPServer", '
+            f"resource == NexusSymbiote::MCPServer::{_cedar_str(str(s['bom_ref']))})"
+        )
+        if conds:
+            lines.append(f"{header} when {{\n  {' && '.join(conds)}\n}};")
+        else:
+            lines.append(f"{header};")
     for m in models:
         lines.append(
             f'permit (principal, action == NexusSymbiote::Action::"UseModel", '
@@ -474,20 +541,20 @@ def run_export_policy(
             signature_policy,
             accept_default_excludes=accept_default_excludes or accept_default_exclude,
         )
-    text = render_authorization_policy(
-        bom,
-        policy_format,
-        verified_only=verified_only,
-        corroborated_model_refs=corroborated_models,
-        unverified_refs=unverified_refs,
-    )
+    try:
+        text = render_authorization_policy(
+            bom,
+            policy_format,
+            verified_only=verified_only,
+            corroborated_model_refs=corroborated_models,
+            unverified_refs=unverified_refs,
+        )
+    except ValueError as exc:
+        raise click.ClickException(neutralize(exc)) from exc
     if output is not None:
         write_cli_output(output, text)
         return
-    if policy_format in {"json", "rego"}:
-        click.echo(json_text(text), nl=policy_format == "json")
-    else:
-        click.echo(text, nl=False)
+    click.echo(text, nl=policy_format == "json")
 
 
 def build_evidence_pack(

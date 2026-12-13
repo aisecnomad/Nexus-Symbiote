@@ -92,9 +92,9 @@ def register_graph_commands(main: click.Group) -> None:
         if output_format == "html":
             text = render_html(view)
         else:
-            text = json.dumps(view_document(view), indent=2)
+            text = json_text(json.dumps(view_document(view), indent=2))
         if output is None:
-            click.echo(json_text(text))
+            click.echo(text)
             return
         write_cli_output(output, text)
         echo_line(
