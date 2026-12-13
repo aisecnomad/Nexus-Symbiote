@@ -1133,21 +1133,28 @@ class WorkflowReader:
                 helper_incomplete = True
             if _method(node) in _METHODS and isinstance(node.func, ast.Attribute):
                 bound = self._held(node.func.value)
-                if (
-                    isinstance(bound, ast.Call)
-                    and self._chat_binding(bound)
-                    and not _unusual(bound, 1)
-                    and not (bound.args and _keyword(bound, "tools"))
-                ):
-                    members = bound.args[0] if bound.args else _keyword(bound, "tools")
-                    linked = self._imported_tools(members)
-                    if not linked and members is not None:
-                        for item in ast.walk(members):
-                            self._step()
-                            if isinstance(item, ast.Name) and item.id in self.import_names:
-                                self._gap(bound.lineno, "workflow tool binding unresolved")
+                if isinstance(bound, ast.Call) and self._chat_binding(bound):
+                    if _unusual(bound, 1) or (bound.args and _keyword(bound, "tools")):
+                        flagged = False
+                        for expr in (*bound.args, *(kw.value for kw in bound.keywords)):
+                            for item in ast.walk(expr):
+                                self._step()
+                                if isinstance(item, ast.Name) and item.id in self.import_names:
+                                    self._gap(bound.lineno, "workflow tool binding unresolved")
+                                    flagged = True
+                                    break
+                            if flagged:
                                 break
-                    found.update(linked)
+                    else:
+                        members = bound.args[0] if bound.args else _keyword(bound, "tools")
+                        linked = self._imported_tools(members)
+                        if not linked and members is not None:
+                            for item in ast.walk(members):
+                                self._step()
+                                if isinstance(item, ast.Name) and item.id in self.import_names:
+                                    self._gap(bound.lineno, "workflow tool binding unresolved")
+                                    break
+                        found.update(linked)
             target = self._model_use(node)
             if target is None:
                 continue
@@ -1234,6 +1241,12 @@ class WorkflowReader:
                     aliases[node.name] += 1
                 elif isinstance(node, ast.arg):
                     aliases[node.arg] += 1
+                elif (
+                    isinstance(node, (ast.ExceptHandler, ast.MatchStar, ast.MatchAs)) and node.name
+                ):
+                    aliases[node.name] += 1
+                elif isinstance(node, ast.MatchMapping) and node.rest:
+                    aliases[node.rest] += 1
             self.imports = {k: v for k, v in self.imports.items() if aliases[k] == 1}
         try:
             extra_gaps = self._check_file_rewrites(nodes)

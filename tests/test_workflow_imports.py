@@ -319,3 +319,42 @@ def test_a_duplicate_import_reports_a_tool_binding_gap(tmp_path):
     result = SourceScanner().scan(_project(tmp_path, graph))
     assert [edge.relationship for edge in result.workflow_edges] == ["uses-model"]
     assert any("tool binding unresolved" in gap for gap in result.surfaces_excluded)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "_ = helper.rewrite()\n",
+        "a = b = helper.rewrite()\n",
+        "annotated: helper.rewrite() = []\n",
+        "def side_effect(x=helper.rewrite()):\n    return x\n",
+        "other.attr = 1\n",
+    ],
+)
+def test_module_level_executable_expressions_withhold_exports(tmp_path, extra):
+    tools = "from support import helper\n" + TOOLS + extra
+    result = SourceScanner().scan(_project(tmp_path, tools=tools))
+    assert not result.workflow_edges
+    assert not any(isinstance(item, ToolComponent) for item in result.components)
+    assert any("tool registration unresolved" in gap for gap in result.surfaces_excluded)
+
+
+def test_match_binding_in_package_init_withholds_submodule_resolution(tmp_path):
+    root = _project(tmp_path, BIND)
+    _write(root, "src/support/factory.py", FACTORY)
+    _write(root, "src/support/__init__.py", "match 1:\n    case operations:\n        pass\n")
+    result = SourceScanner().scan(root)
+    assert not result.workflow_edges
+    assert not any(isinstance(item, ToolComponent) for item in result.components)
+    assert result.surfaces_excluded
+
+
+@pytest.mark.parametrize("binding", ["*actions.AVAILABLE", "actions.AVAILABLE, **opts"])
+def test_unusual_bind_tools_with_imported_symbol_reports_gap(tmp_path, binding):
+    graph = BIND.replace(
+        "from support.factory import create", "from langchain_openai import ChatOpenAI"
+    ).replace('create(state["model"])', 'ChatOpenAI(model="test-model-2025")')
+    graph = graph.replace("[actions.retrieve]", binding)
+    result = SourceScanner().scan(_project(tmp_path, graph))
+    assert not any(edge.relationship == "configured-with" for edge in result.workflow_edges)
+    assert any("tool binding unresolved" in gap for gap in result.surfaces_excluded)
