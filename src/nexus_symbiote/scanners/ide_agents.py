@@ -43,6 +43,7 @@ from nexus_symbiote.core.models import (
     VerifiedExtensionComponent,
 )
 from nexus_symbiote.policy import PolicyError, parse_yaml_mapping
+from nexus_symbiote.scanners import ide_markers
 from nexus_symbiote.scanners.base import Scanner, ScanResult
 from nexus_symbiote.scanners.credential_files import credential_gap
 from nexus_symbiote.scanners.mcp import (
@@ -60,7 +61,7 @@ from nexus_symbiote.settings_precedence import (
     extract_bounded_sandbox_domains,
     scan_subagent_and_rule_frontmatter,
 )
-from nexus_symbiote.utils.confined import ConfinedCollection, fold_name
+from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.utils.github_actions import action_reference, workflow_steps
 from nexus_symbiote.utils.jsonc import strip_jsonc
 from nexus_symbiote.utils.markdown import front_matter_candidates
@@ -84,114 +85,21 @@ _CI_AGENT_REPOSITORIES = frozenset("/".join(name.split("/")[:2]) for name in _CI
 _LITERAL_ACTION_REF = re.compile(r"[A-Za-z0-9._/+-]{1,255}")
 _COMMIT_PIN = re.compile(r"[0-9a-fA-F]{40}")
 
-IDE_AGENT_CONFIGS: dict[str, dict[str, Any]] = {
-    "claude-code": {
-        "markers": [
-            ".claude/settings.json",
-            ".claude/settings.local.json",
-            "CLAUDE.md",
-            ".claude/CLAUDE.md",
-            "CLAUDE.local.md",
-            ".claude/commands",
-            ".claude/skills",
-            ".claude/agents",
-            ".claude/rules",
-            ".claude-plugin/plugin.json",
-            ".claude-plugin/marketplace.json",
-        ],
-        "mcp_config": [".claude/mcp.json", ".mcp.json"],
-    },
-    "codex": {
-        "markers": [
-            ".codex/config.toml",
-            ".codex/config.json",
-            "codex.md",
-            "CODEX.md",
-            ".codex/instructions.md",
-        ],
-        "mcp_config": [],
-    },
-    "cursor": {
-        "markers": [
-            ".cursorrules",
-            ".cursor/rules",
-            ".cursor/settings.json",
-            ".cursor/cli.json",
-            ".cursor/hooks.json",
-        ],
-        "mcp_config": [".cursor/mcp.json"],
-    },
-    "gemini": {
-        "markers": ["GEMINI.md", ".gemini/settings.json"],
-        "mcp_config": [],
-    },
-    "antigravity": {
-        "markers": [
-            ".antigravity/config.json",
-            ".antigravity/settings.json",
-        ],
-        "mcp_config": [],
-    },
-    "xai": {
-        "markers": [
-            ".xai/config.json",
-            ".xai/settings.json",
-        ],
-        "mcp_config": [],
-    },
-    "windsurf": {
-        "markers": [
-            ".windsurfrules",
-            ".windsurf/settings.json",
-            ".windsurf/rules",
-        ],
-        "mcp_config": [".windsurf/mcp.json"],
-    },
-    "cline": {
-        "markers": [
-            ".clinerules",
-            ".cline/settings.json",
-        ],
-        "mcp_config": [".cline/mcp.json"],
-    },
-    "copilot": {
-        "markers": [
-            ".github/copilot-instructions.md",
-            ".github/copilot-extensions.json",
-            ".github/instructions",
-        ],
-        "mcp_config": [],
-    },
-}
-_CODEX_SPELLINGS = frozenset({"codex.md", "CODEX.md"})
-CLAUDE_SETTINGS = [".claude/settings.json", ".claude/settings.local.json"]
-_FOLDED_SETTINGS_NAMES = {
-    fold_name(name): name for name in ("settings.json", "settings.local.json")
-}
-# A Claude Code plugin repository's own manifests; its root hooks/hooks.json is the
-# plugin's hook configuration only when one of them is present.
-CLAUDE_PLUGIN_MANIFESTS = [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]
-CLAUDE_PLUGIN_HOOKS = "hooks/hooks.json"
-CLAUDE_PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
-# Claude Code registers the hooks in a project subagent's or skill's front matter while
-# that component runs; a skill's even under `claude -p` in an untrusted folder.
-_FRONT_MATTER_HOOK_DIRECTORIES = ((".claude/agents", None), (".claude/skills", "SKILL.md"))
-# The `agent.permissionMode` key read for these hosts is a project convention that
-# vendor documentation does not describe; the files are read for it, and digested.
-_AGENT_MODE_SETTINGS = {
-    "cursor": [".cursor/settings.json"],
-    "windsurf": [".windsurf/settings.json"],
-    "cline": [".cline/settings.json"],
-    "codex": [".codex/config.json"],
-}
-# Settings files whose values no record interprets. Each is read as editors read JSON,
-# with comments and trailing commas, only to be digested.
-_DIGESTED_SETTINGS = {
-    "cursor": [".cursor/cli.json"],
-    "antigravity": [".antigravity/config.json", ".antigravity/settings.json"],
-    "xai": [".xai/config.json", ".xai/settings.json"],
-    "copilot": [".github/copilot-extensions.json"],
-}
+# Keep the existing collector constants available to callers.
+IDE_AGENT_CONFIGS = ide_markers.IDE_AGENT_CONFIGS
+_CODEX_SPELLINGS = ide_markers._CODEX_SPELLINGS
+CLAUDE_SETTINGS = ide_markers.CLAUDE_SETTINGS
+_FOLDED_SETTINGS_NAMES = ide_markers._FOLDED_SETTINGS_NAMES
+CLAUDE_PLUGIN_MANIFESTS = ide_markers.CLAUDE_PLUGIN_MANIFESTS
+CLAUDE_PLUGIN_HOOKS = ide_markers.CLAUDE_PLUGIN_HOOKS
+CLAUDE_PLUGIN_MANIFEST = ide_markers.CLAUDE_PLUGIN_MANIFEST
+_FRONT_MATTER_HOOK_DIRECTORIES = ide_markers._FRONT_MATTER_HOOK_DIRECTORIES
+_AGENT_MODE_SETTINGS = ide_markers._AGENT_MODE_SETTINGS
+_DIGESTED_SETTINGS = ide_markers._DIGESTED_SETTINGS
+CODEX_CONFIG = ide_markers.CODEX_CONFIG
+CURSOR_HOOKS = ide_markers.CURSOR_HOOKS
+GEMINI_SETTINGS = ide_markers.GEMINI_SETTINGS
+
 # The keyed binding of every settings file an IDE record digests in `settings_hashes`.
 SETTINGS_VALUE_BINDING_PROFILE = "nexus-symbiote/ide-settings-values/v1"
 # What every `settings_hashes` digest covers, with or without the key: the file as
@@ -241,9 +149,6 @@ _SETTINGS_CODE_ENVIRONMENT = re.compile(
     r"PATH|GIT_(?:SSH|SSH_COMMAND|EXEC_PATH|ASKPASS|TEMPLATE_DIR|CONFIG_[A-Z0-9_]+)|SSH_ASKPASS"
     r"|CLAUDE_CODE_(?:SHELL|SHELL_PREFIX|GIT_BASH_PATH|PLUGIN_DIRS)|CLAUDE_ENV_FILE"
 )
-CODEX_CONFIG = ".codex/config.toml"
-CURSOR_HOOKS = ".cursor/hooks.json"
-GEMINI_SETTINGS = ".gemini/settings.json"
 _PERMISSION_MODES = frozenset(
     {
         "default",
@@ -3687,15 +3592,7 @@ class IDEAgentScanner(Scanner):
             for path in files.iter_files(directory_links=links):
                 if path.parent == _WORKFLOW_DIRECTORY and path.suffix in {".yml", ".yaml"}:
                     self._workflow_agents(files, path, result)
-                if len(path.parts) <= 2 or fold_name(path.parts[-2]) != ".claude":
-                    continue
-                name = _FOLDED_SETTINGS_NAMES.get(fold_name(path.name))
-                if name is None:
-                    continue
-                if path.parts[-2] != ".claude" or path.name != name:
-                    files.report_case_variant(path, Path(*path.parts[:-2], ".claude", name))
-                    continue
-                nested.setdefault(Path(*path.parts[:-2]).as_posix(), []).append(path.as_posix())
+                ide_markers.collect_nested_settings(files, path, nested)
             for link in links:
                 self._linked_settings(files, link, nested)
             for base, paths in sorted(nested.items()):
@@ -3930,41 +3827,8 @@ class IDEAgentScanner(Scanner):
             },
         )
 
-    @staticmethod
-    def _linked_settings(
-        files: ConfinedCollection, link: Path, nested: dict[str, list[str]]
-    ) -> None:
-        """Nested settings below a ``.claude`` directory symlink, which the walk skips.
-
-        The walk covers the target under its own name, where the settings files are not
-        recognised, so they are looked up through the link as a host started there would.
-        """
-        if len(link.parts) < 2 or fold_name(link.name) != ".claude":
-            return
-        for name in _FOLDED_SETTINGS_NAMES.values():
-            path = link / name
-            if files.regular_file(path) is None:
-                # Records a refused link, or another spelling below the link.
-                files.read_bytes(path, missing_ok=True)
-            elif link.name != ".claude":
-                files.report_case_variant(path, link.with_name(".claude") / name)
-            else:
-                nested.setdefault(link.parent.as_posix(), []).append(path.as_posix())
-
-    @staticmethod
-    def _marker(files: ConfinedCollection, marker: str) -> str | None:
-        """The path that shows a marker exists: the file, or a file in the directory."""
-        if files.is_directory(marker):
-            for path in files.iter_files(marker):
-                return path.as_posix()
-            return None
-        variants = _CODEX_SPELLINGS if marker in _CODEX_SPELLINGS else ()
-        if files.regular_file(marker) is None:
-            # Existence is a stat, charged to no budget; the read records a refused link
-            # or another spelling of the name, and reads nothing when the file is absent.
-            files.read_bytes(marker, missing_ok=True, variants_read=variants)
-            return None
-        return marker
+    _linked_settings = staticmethod(ide_markers.collect_linked_settings)
+    _marker = staticmethod(ide_markers.marker_evidence)
 
     def _claude_settings(
         self,
