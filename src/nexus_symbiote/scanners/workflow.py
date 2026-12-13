@@ -152,7 +152,8 @@ class WorkflowReader:
         self.imports: dict[str, ast.alias] = {}
         self.providers: defaultdict[str, set[ast.AST]] = defaultdict(set)
         self.duplicate_imports: set[ast.AST] = set()
-        self.imported_packages: set[str] = set()
+        self.imported_packages: defaultdict[str, set[ast.AST]] = defaultdict(set)
+        self.import_names: set[str] = set()
         self.import_uses: defaultdict[str, list[ast.Name]] = defaultdict(list)
         self.steps = 0
         self.direct: set[ast.AST] = set()
@@ -726,8 +727,11 @@ class WorkflowReader:
         if statement in self.duplicate_imports or self.providers[provider] != {statement}:
             return None
         # A parent package can reach this module without a second import of its stem.
-        if self.imported_packages.intersection(PurePosixPath(symbol[0]).parts[:-1]):
-            return None
+        for directory in PurePosixPath(symbol[0]).parts[:-1]:
+            self._step()
+            bindings = self.imported_packages.get(directory)
+            if bindings and bindings != {statement}:
+                return None
         if isinstance(statement, ast.ImportFrom) and isinstance(value, ast.Name):
             for sibling in statement.names:
                 self._step()
@@ -1140,7 +1144,7 @@ class WorkflowReader:
                     if not linked and members is not None:
                         for item in ast.walk(members):
                             self._step()
-                            if isinstance(item, ast.Name) and item.id in self.imports:
+                            if isinstance(item, ast.Name) and item.id in self.import_names:
                                 self._gap(bound.lineno, "workflow tool binding unresolved")
                                 break
                     found.update(linked)
@@ -1211,10 +1215,11 @@ class WorkflowReader:
                     if (statement, node.name) in seen_aliases:
                         self.duplicate_imports.add(statement)
                     seen_aliases.add((statement, node.name))
-                    if isinstance(statement, ast.Import):
-                        self.imported_packages.add(
-                            node.name.rsplit(".", 1)[-1] if node.asname else local
-                        )
+                    self.import_names.add(local)
+                    package = node.name.rpartition(".")[2]
+                    if isinstance(statement, ast.Import) and not node.asname:
+                        package = local
+                    self.imported_packages[package].add(statement)
                     if isinstance(statement, ast.ImportFrom) and statement.module:
                         self.providers[statement.module.rpartition(".")[2]].add(statement)
                     self.providers[node.name.rpartition(".")[2]].add(statement)
