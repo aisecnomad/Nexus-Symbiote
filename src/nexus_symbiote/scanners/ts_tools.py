@@ -1225,11 +1225,11 @@ def _sdk_constructor(callee: Node | None, resolver: _Resolver) -> bool:
 class _HelperDiscovery(Protocol):
     """The parser only reports calls. Cross-file resolution belongs to the caller."""
 
-    def discover(
-        self, path: Path, index: _Index, resolver: _Resolver, result: ScanResult
-    ) -> None: ...
+    def discover(self, path: Path, index: _Index, resolver: _Resolver, result: ScanResult) -> None:
+        """Queue local imports called with a server bound in this parsed module."""
 
-    def defer_receiver(self, path: Path, offset: int, gap: str) -> bool: ...
+    def defer_receiver(self, path: Path, offset: int, gap: str) -> bool:
+        """Return true if the caller will reconcile this exact call or report its gap."""
 
 
 def collect_typescript_source(
