@@ -48,6 +48,7 @@ from nexus_symbiote.core.hashing import hash_bytes
 from nexus_symbiote.core.models import ClaimEvidence, MCPServerComponent, ToolComponent
 from nexus_symbiote.limits import Bound
 from nexus_symbiote.scanners.base import KnownValues, ScanResult, declared_server_name
+from nexus_symbiote.scanners.source_references import unchanged_by_redaction
 from nexus_symbiote.scanners.tool_capabilities import (
     EVIDENCE,
     UNCLASSIFIED,
@@ -1625,8 +1626,10 @@ def _register_tool(
     values = _parts(arguments) if arguments is not None else []
     arg = values[0] if values else None
     name = _value(arg)[1:-1] if arg is not None and arg.type == "string" else ""
-    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name) or (
-        declared_server_name(name, known) is None
+    if (
+        not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name)
+        or (known is not None and known.held_by(name))
+        or not unchanged_by_redaction(name)
     ):
         result.surfaces_excluded.append(
             f"{location}:{node.start_point.row + 1} (unresolved MCP tool name)"

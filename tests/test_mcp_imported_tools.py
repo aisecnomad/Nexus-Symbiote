@@ -212,3 +212,10 @@ def test_named_class_expression_hides_the_outer_server_only_in_its_body(tmp_path
         helper='export const bind = s => s.tool("unrelated", handler);',
     )
     assert [tool.name for tool in _tools(result)] == ["owned"]
+
+
+@pytest.mark.parametrize("name", ["_", "-", "."])
+def test_punctuation_only_tool_names_are_not_server_names(tmp_path, name):
+    result = _scan(tmp_path, f'server.tool("{name}", handler);')
+    assert [tool.name for tool in _tools(result)] == [name]
+    assert not result.surfaces_excluded
