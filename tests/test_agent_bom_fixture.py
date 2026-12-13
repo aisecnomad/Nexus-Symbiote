@@ -25,13 +25,22 @@ ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "benchmarks" / "agent-bom-fixture"
 SENTINELS = tuple(f"SYMBIOTE_PUBLIC_SYNTHETIC_SECRET_SENTINEL_0{n}" for n in (1, 2, 3))
 # Categories main collects completely or nearly so; a regression in any of them fails.
-FLOORS = {"mcp_server": 17, "model": 14, "prompt": 12, "skill": 3, "framework": 10, "tool": 9}
+FLOORS = {
+    "mcp_server": 17,
+    "model": 14,
+    "prompt": 12,
+    "skill": 3,
+    "framework": 10,
+    "tool": 9,
+    "data": 3,
+}
 # Each accepted gap corresponds to a specific source limitation documented beside the fixture.
 KNOWN_GAPS = {
     "acme_agents/billing.py: MCP server launched from application code; launcher not inventoried",
     "acme_agents/triage.py:65: workflow tool registration unresolved",
     "acme_agents/triage.py:70: compiled workflow name unresolved",
     "acme_support/intent.py:13: 2 model arguments are bound to a value the collector cannot read as a model; not inventoried",
+    "training/train_intent.py:8: load_dataset has no unambiguous literal dataset ID",
 }
 
 
@@ -95,7 +104,7 @@ def exports(fixture_root: Path) -> str:
             ],
         )
         # --report-only keeps the exit at 0 so every export is written; the hard-failure
-        # check is test_collection_has_no_hard_failure_and_only_the_known_gap.
+        # check is test_collection_has_no_hard_failure_and_only_the_known_gaps.
         assert result.exit_code == 0, result.output
         texts.extend(_strings(json.loads(target.read_text(encoding="utf-8"))))
     return "\n".join(texts).lower()
@@ -219,7 +228,21 @@ def test_discovery_holds_its_floor(
     assert len(items) - len(missing) >= floor, missing
 
 
-def test_collection_has_no_hard_failure_and_only_the_known_gap(native: dict[str, Any]) -> None:
+def test_training_declares_only_the_public_dataset(native: dict[str, Any], exports: str) -> None:
+    [dataset] = [
+        component
+        for component in native["components"]
+        if component.get("source_path") == "training/train_intent.py"
+        and component.get("properties", {}).get("declaration") == "datasets.load_dataset"
+    ]
+    assert dataset["component_type"] == "data-source"
+    assert dataset["name"] == "banking77"
+    assert dataset["assurance_level"] == "declared"
+    assert dataset["claims"]["source_reference"]["locator"] == "training/train_intent.py:7"
+    assert "intents.jsonl" not in exports
+
+
+def test_collection_has_no_hard_failure_and_only_the_known_gaps(native: dict[str, Any]) -> None:
     claim = native["metadata"]["completeness"]
     assert claim["scan_failures"] == []
     assert set(claim["surfaces_excluded"]) == KNOWN_GAPS
