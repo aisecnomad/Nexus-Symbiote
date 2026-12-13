@@ -1,4 +1,4 @@
-"""Read the model identifiers Python source gives an SDK, without importing or running it.
+"""Read the model and dataset identifiers Python gives an SDK without importing or running it.
 
 Files can import an SDK or a project class that extends its loader; ``docs/collectors.md`` says what is read
 and what is a gap. A model argument is followed within its file to each text it may hold.
@@ -17,6 +17,7 @@ from typing import TypeGuard, TypeVar
 
 from nexus_symbiote import limits
 from nexus_symbiote.scanners.base import parse_python
+from nexus_symbiote.scanners.source_datasets import DATASET_LOADERS, DatasetDeclarations
 from nexus_symbiote.scanners.source_python_tables import (
     AI_ROOTS,
     AI_SUBMODULES,
@@ -174,6 +175,7 @@ class Module:
     nodes: list[ast.AST] = field(default_factory=list)
     imports: dict[str, str] = field(default_factory=dict)
     imported: dict[ast.alias, str] = field(default_factory=dict)
+    relative_names: set[str] = field(default_factory=set)
     # The modules its import statements name, and the names they import from them.
     modules: set[str] = field(default_factory=set)
     imports_weights: bool = False
@@ -565,6 +567,7 @@ class PythonReader:
     def __init__(self, declarations: Declarations, files: frozenset[str]) -> None:
         """``files`` names every Python file of the project, read or not: each may shadow."""
         self._found = declarations
+        self._datasets = DatasetDeclarations(declarations)
         self._files = files
         self.export_names: set[str] = set()
         self._star_names: dict[str, frozenset[str] | None] = {}
@@ -977,6 +980,7 @@ class PythonReader:
             if node.level:
                 kept = package[: len(package) - (node.level - 1)]
                 base = ".".join([*kept, base] if base else kept)
+                module.relative_names.update(alias.asname or alias.name for alias in node.names)
             for alias in node.names:
                 if alias.name == "*":
                     module.modules.add(base if len(base) <= MAX_ORIGIN else base.split(".")[0])
@@ -2632,9 +2636,25 @@ class PythonReader:
         return found, plain and readable
 
     def _models(self, module: Module, call: ast.Call) -> None:
-        """Record the literal model identifiers a call into an SDK, or an unknown callee, gives."""
+        """Record model arguments and direct calls to an imported dataset loader."""
         function, arguments = call.func, list(call.args)
         origin = self.origin(module, function)
+        if origin in DATASET_LOADERS:
+            # Only a direct import can identify the loader. A partial may have
+            # supplied the path already, and a relative import is project code.
+            root = function
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            direct = (
+                isinstance(root, ast.Name)
+                and root.id not in module.relative_names
+                and not module.starred
+                and not module.loud
+                and not module.stored.intersection({"load", "load_dataset"})
+                and self._plain(module, function)
+            )
+            self._datasets.add(module.path, call, direct=direct)
+            return
         deferred = False
         if origin in FORWARDERS and arguments:
             # ``partial(create, model=...)`` gives ``create`` what it is given.

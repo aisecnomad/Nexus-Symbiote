@@ -19,6 +19,7 @@ from nexus_symbiote.scanners.base import (
     SourceBudget,
     source_collection_bytes,
 )
+from nexus_symbiote.scanners.credential_files import credential_gap, link_gap
 from nexus_symbiote.scanners.mcp_sources import (
     _INVALID_DECLARED,
     _INVALID_UTF8,
@@ -134,9 +135,16 @@ class SourceScanner(Scanner):
                         )
                     continue
                 target = PurePosixPath(found[0].as_posix())
+                additional = path.suffix.lower() != ".py"
+                if additional and credential_gap(location, target.as_posix()):
+                    result.surfaces_excluded.append(f"{location}: credential-named source not read")
+                    continue
                 large = found[1] > heuristic.max_file_bytes
                 raw = None if large or _skipped(target) else heuristic.read_bytes(path)
                 followed = heuristic.link_target(path)
+                if additional and link_gap(followed):
+                    result.surfaces_excluded.append(f"{location}: credential-named target omitted")
+                    continue
                 if _skipped(target) or (followed is not None and _skipped(PurePosixPath(followed))):
                     # What the application runs may hide in a test or build output.
                     result.surfaces_excluded.append(
@@ -151,7 +159,7 @@ class SourceScanner(Scanner):
                     continue
                 if not budget.admit(len(raw), path):
                     continue
-                if path.suffix.lower() != ".py":
+                if additional:
                     extra.add(path, raw)
                     continue
                 try:
