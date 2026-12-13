@@ -1045,3 +1045,53 @@ def test_the_image_push_holds_no_oidc_token(tmp_path):
 
     errors = workflow_errors(tmp_path, "release.yml", change)
     assert any("image may hold write permissions only for packages" in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "producer"),
+    [
+        ("ci.yml", "codeql", "actions/checkout"),
+        ("ci.yml", "codeql", "actions/setup-python"),
+        ("ci.yml", "codeql", "github/codeql-action"),
+        ("codeql.yml", "analyze", "actions/checkout"),
+        ("codeql.yml", "analyze", "github/codeql-action"),
+    ],
+)
+def test_codeql_producers_require_reviewed_revisions(tmp_path, workflow, job, producer):
+    # A consistent full-length pin still needs explicit review.
+    def change(jobs):
+        changed = 0
+        for step in jobs[job]["steps"]:
+            action = step.get("uses", "").partition("@")[0]
+            if action == producer or action.startswith(producer + "/"):
+                step["uses"] = f"{action}@{'9' * 40}"
+                changed += 1
+        assert changed
+
+    errors = workflow_errors(tmp_path, workflow, change)
+    assert any("must run the reviewed CodeQL producers and inputs" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    ("mutator",),
+    [
+        pytest.param(
+            lambda step: step.update({"uses": f"github/codeql-action/analyze@{'8' * 40}"}),
+            id="mismatched-codeql-sha",
+        ),
+        pytest.param(
+            lambda step: step.update({"uses": "github/codeql-action/analyze@v4.39.5"}),
+            id="unpinned-tag",
+        ),
+        pytest.param(
+            lambda step: step.update({"uses": f"attacker/codeql-action/analyze@{'9' * 40}"}),
+            id="forked-action",
+        ),
+    ],
+)
+def test_codeql_producer_rejects_mismatched_unpinned_or_forked_actions(tmp_path, mutator):
+    def change(jobs):
+        mutator(step_running(jobs["codeql"], "github/codeql-action/analyze@"))
+
+    errors = workflow_errors(tmp_path, "ci.yml", change)
+    assert any("must run the reviewed CodeQL producers and inputs" in e for e in errors), errors
