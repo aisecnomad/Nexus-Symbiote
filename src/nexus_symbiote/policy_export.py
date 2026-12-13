@@ -262,7 +262,9 @@ def _valid_sha256(value: str | None, *, prefixed: bool) -> str | None:
     return f"{alg}:{dig}" if prefixed else dig
 
 
-def _has_disqualifying_policy_risk(component: MCPServerComponent | ToolComponent) -> bool:
+def _has_disqualifying_policy_risk(
+    component: MCPServerComponent | ToolComponent | ModelComponent,
+) -> bool:
     """Reject components carrying active (unmitigated) CRITICAL or HIGH security findings."""
     from nexus_symbiote.core.enums import RiskSeverity
     from nexus_symbiote.validators.risk import effective_component_risks
@@ -370,6 +372,8 @@ def render_authorization_policy(
             continue
         if c.serialization_safety is not SerializationSafety.SAFE or c.trust_remote_code is True:
             continue
+        if _has_disqualifying_policy_risk(c):
+            continue
         if verified_only:
             if c.signing_status not in VERIFIED_SIGNING_STATUSES or c.bom_ref in unverified_refs:
                 continue
@@ -416,13 +420,13 @@ def render_authorization_policy(
             "}\n\n"
             "allow_mcp_server if {\n"
             "  expected := allowed_mcp_servers[input.mcp_server_ref]\n"
-            "  expected.transport == null\n"
+            "  server_transport_matches(expected.transport)\n"
+            "  server_pin_matches(expected.version_pinned)\n"
             "}\n\n"
-            "allow_mcp_server if {\n"
-            "  expected := allowed_mcp_servers[input.mcp_server_ref]\n"
-            "  expected.transport != null\n"
-            "  input.transport == expected.transport\n"
-            "}\n\n"
+            "server_transport_matches(transport) if { transport == null }\n"
+            "server_transport_matches(transport) if { input.transport == transport }\n"
+            "server_pin_matches(pinned) if { pinned != true }\n"
+            "server_pin_matches(true) if { input.version_pinned == true }\n\n"
             "allow_model if {\n"
             "  expected := allowed_models[input.model_ref]\n"
             "  input.sha256 == expected\n"
@@ -437,7 +441,7 @@ def render_authorization_policy(
         )
     for s in servers:
         conds: list[str] = []
-        if isinstance(s["transport"], str) and s["transport"]:
+        if isinstance(s["transport"], str):
             conds.append(f"context.transport == {_cedar_str(s['transport'])}")
         if s["version_pinned"] is True:
             conds.append("context.version_pinned == true")

@@ -319,6 +319,9 @@ def test_policy_export_excludes_poisoned_components_emits_mcp_server_rules_and_n
     rego_out = render_authorization_policy(bom, "rego", verified_only=False)
     assert "default allow_mcp_server := false" in rego_out
     assert "allowed_mcp_servers :=" in rego_out
+    assert rego_out.count("allow_mcp_server if {") == 1
+    assert "server_pin_matches(expected.version_pinned)" in rego_out
+    assert "server_pin_matches(true) if { input.version_pinned == true }" in rego_out
     assert "##vso[" not in rego_out
     assert "\u202e" not in rego_out
 
@@ -360,3 +363,31 @@ def test_policy_export_excludes_poisoned_components_emits_mcp_server_rules_and_n
     raw_pol_file = policy_out_path.read_text(encoding="utf-8")
     assert "##vso[" not in raw_pol_file
     assert "\u202e" not in raw_pol_file
+
+
+@pytest.mark.parametrize("verified_only", [True, False])
+@pytest.mark.parametrize("policy_format", ["json", "cedar", "rego"])
+def test_export_filters_model_risks_even_with_corroborated_digest(
+    policy_format: str, verified_only: bool
+) -> None:
+    models = [
+        ModelComponent(
+            bom_ref=f"model:{severity.value}",
+            name=severity.value,
+            hashes={"sha256": f"{index:02x}" * 32},
+            serialization_safety=SerializationSafety.SAFE,
+            signing_status="sigstore-signed",
+            risks=[RiskAssessment(severity=severity, category="review", detail="review finding")],
+        )
+        for index, severity in enumerate(
+            (RiskSeverity.MEDIUM, RiskSeverity.HIGH, RiskSeverity.CRITICAL), 1
+        )
+    ]
+    policy = render_authorization_policy(
+        AIBOM(components=models),
+        policy_format,
+        verified_only=verified_only,
+        corroborated_model_refs={model.bom_ref for model in models},
+    )
+    assert models[0].bom_ref in policy
+    assert all(model.bom_ref not in policy for model in models[1:])
