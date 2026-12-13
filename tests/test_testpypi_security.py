@@ -78,8 +78,22 @@ def test_evidence_is_derived_only_from_the_uploaded_distribution_bytes():
     runs = [step.get("run", "") for step in steps]
     staged = next(i for i, run in enumerate(runs) if "distributions.sha256" in run)
     upload = next(i for i, step in enumerate(steps) if step.get("name") == "Upload distributions")
-    recheck = next(
-        i for i, run in enumerate(runs) if '-c "$RUNNER_TEMP/distributions.sha256"' in run
+    checksum = 'sha256sum --strict -c "$RUNNER_TEMP/distributions.sha256"'
+    acceptance, recheck = [i for i, run in enumerate(runs) if checksum in run]
+    precision = next(i for i, run in enumerate(runs) if "scripts/check_precision_gate.py" in run)
+    upstream = next(i for i, run in enumerate(runs) if "inventory/check_upstream.py" in run)
+    retain = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("with", {}).get("name") == "release-security-regression-evidence"
     )
-    assert staged < upload < recheck
-    assert runs[recheck].index("distributions.sha256") < runs[recheck].index("evidence.py prepare")
+    assert staged < upload < acceptance < precision < upstream < retain < recheck
+    assert steps[retain]["if"] == "always()"
+    paths = steps[retain]["with"]["path"].splitlines()
+    assert {"evidence/precision-gate.json", "evidence/upstream-inventory.json"} <= set(paths)
+    assert runs[acceptance].index(checksum) < runs[acceptance].index("--force-reinstall")
+    assert runs[acceptance].index("--force-reinstall") < runs[acceptance].index(
+        "check_wheel_security.py"
+    )
+    assert runs[recheck].index(checksum) < runs[recheck].index("evidence.py prepare")
+    assert runs[recheck].index("evidence.py prepare") < runs[recheck].index("release_checksums.py")

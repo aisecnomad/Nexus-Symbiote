@@ -196,7 +196,7 @@ CISA's updated minimum elements add a component hash, a license, the generating 
 
 ## Loading exports into other tools
 
-Neither integration below is tested by this project; check the version you run.
+Live compatibility remains unverified. The [consumer qualification procedure](../benchmarks/interop/README.md) creates a unique CycloneDX probe and checks an operator-captured readback for both package identities and their directed dependency. Retain the receipt alongside the exact consumer version and input digest.
 
 - **Dependency-Track** ingests CycloneDX BOMs through its BOM upload API and user interface. Use the CycloneDX export rather than VEX: VEX statements apply only to vulnerabilities Dependency-Track already tracks, and `NEXUS-` findings are not among them. Check that your release accepts specification version 1.7, and whether it keeps component properties: the `nexus-symbiote:document` property holds the whole native inventory and can be megabytes long. Keep the original export, because only it recovers.
 - **GUAC** ingests SPDX and CycloneDX documents. Check its support for SPDX 3.0.1 JSON-LD before relying on the SPDX export; the CycloneDX export carries the same package identities.

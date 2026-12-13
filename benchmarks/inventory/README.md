@@ -89,8 +89,8 @@ each path to the SHA-256 of its bytes. The runner reads the blobs with `git cat-
 `.gitattributes` (`export-ignore`, `export-subst`) therefore cannot change the bytes scanned.
 The receipt also records the SHA-256 of the runner and of `run_inventory.py`, which scores it.
 
-This is a convenience sample of labelled static MCP tool names. It includes Go to show
-what the collector returns outside its supported languages. It contains neither independently
+This is a convenience sample of labelled static MCP tool names. The historical run
+predates Go support. It contains neither independently
 adjudicated undocumented labels nor a representative agent population. Use the results to
 compare scanner revisions on these fixed inputs. The report keeps exclusions, failures,
 and unlabeled predictions visible and does not impose a passing score.
@@ -133,6 +133,26 @@ The recorded run used this runner with the scanner of `3a73328b`, which predates
 git worktree add "$snapshot_dir/scanner" 3a73328b16830e9f68ea9a6e059812c5a75ba314
 PYTHONPATH="$snapshot_dir/scanner/src" python benchmarks/inventory/run_upstream_inventory.py "$snapshot_dir"
 ```
+
+### Check the installed candidate
+
+Run the gate from the repository root with a wheel installed into a clean
+environment. Use the bare repositories prepared above for an offline replay.
+
+```bash
+python -I benchmarks/inventory/check_upstream.py --installed --snapshots "$snapshot_dir" --out upstream-inventory.json
+```
+
+With network access, replace `--snapshots "$snapshot_dir"` with `--fetch`. This
+stages four public commits before offline collection. No upstream code is executed.
+The gate pins the manifest digest, revisions and per-case content hashes. Review
+changes to labels and input bytes together. Fetch or identity errors stop the run.
+A passing result requires all 19 labelled names, both explicit negatives and zero
+unexpected names, missed or unknown labels, or collection failures. Inspect the
+remaining coverage notes for unverified dispatch and runtime behaviour.
+
+These are public regression cases used to develop the collectors. Use the
+[blinded evaluation protocol](../holdout/README.md) for independent estimates.
 
 ### Sign and check a result outside a release
 

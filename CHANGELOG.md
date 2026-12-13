@@ -12,6 +12,8 @@ Notable changes to Nexus SymBiote, newest release first. Follows [Keep a Changel
 
 ### Changed
 
+- Gate fresh native inventories on both synthetic corpora and verify all labelled tools and decoys across four pinned upstream snapshots.
+- Read literal Hugging Face Datasets identifiers, Ollama base models and selected Promptfoo providers without loading their contents. Unsupported inputs can add coverage gaps.
 - Collect model declarations from supported JS, TypeScript, Go and deployment files. Link compiled LangGraph workflows to statically resolved imported tool lists. Broader file selection consumes the existing source budget and may surface new gaps.
 - Inventory Python MCP tool lists, imported TypeScript and JavaScript registration helpers, and named Go SDK tools. Review added declarations and coverage gaps before replacing a drift baseline. Runtime dispatch still requires separate evidence.
 - Pin the verified installation example to the published 0.2.0 tag and commit. Keep the nine-collector source build and its baseline migration separate.
