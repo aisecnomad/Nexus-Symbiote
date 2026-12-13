@@ -96,25 +96,6 @@ _FOLDED_SETTINGS_NAMES = {
 CLAUDE_PLUGIN_MANIFESTS = [".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]
 CLAUDE_PLUGIN_HOOKS = "hooks/hooks.json"
 CLAUDE_PLUGIN_MANIFEST = ".claude-plugin/plugin.json"
-# Claude Code registers the hooks in a project subagent's or skill's front matter while
-# that component runs; a skill's even under `claude -p` in an untrusted folder.
-_FRONT_MATTER_HOOK_DIRECTORIES = ((".claude/agents", None), (".claude/skills", "SKILL.md"))
-# The `agent.permissionMode` key read for these hosts is a project convention that
-# vendor documentation does not describe; the files are read for it, and digested.
-_AGENT_MODE_SETTINGS = {
-    "cursor": [".cursor/settings.json"],
-    "windsurf": [".windsurf/settings.json"],
-    "cline": [".cline/settings.json"],
-    "codex": [".codex/config.json"],
-}
-# Settings files whose values no record interprets. Each is read as editors read JSON,
-# with comments and trailing commas, only to be digested.
-_DIGESTED_SETTINGS = {
-    "cursor": [".cursor/cli.json"],
-    "antigravity": [".antigravity/config.json", ".antigravity/settings.json"],
-    "xai": [".xai/config.json", ".xai/settings.json"],
-    "copilot": [".github/copilot-extensions.json"],
-}
 CODEX_CONFIG = ".codex/config.toml"
 CURSOR_HOOKS = ".cursor/hooks.json"
 GEMINI_SETTINGS = ".gemini/settings.json"

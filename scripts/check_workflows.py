@@ -61,7 +61,7 @@ ACTION_FLOORS = {
     "actions/upload-artifact": (7, 0, 2),
     "actions/download-artifact": (8, 0, 2),
     "actions/attest-build-provenance": (4, 2, 2),
-    "github/codeql-action": (4, 39, 4),
+    "github/codeql-action": (4, 39, 5),
     "ossf/scorecard-action": (2, 6, 0),
     "pypa/gh-action-pypi-publish": (1, 14, 3),
 }
@@ -1504,7 +1504,7 @@ def _unsafe_env_scope(workflow_env: Any, job_env: Any, step_env: Any) -> str | N
 
 
 # Reviewed together with the CodeQL jobs in ci.yml and codeql.yml.
-_CODEQL_ACTION_SHA = "1bd86f2fdb4b86187fa4059f16f31a3202acc9ea"
+_CODEQL_ACTION_SHA = "915412ff23e8b7659517e607487dbeae018f2934"
 _CODEQL_PRODUCER_SHAS = {
     "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
     "actions/setup-python": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",

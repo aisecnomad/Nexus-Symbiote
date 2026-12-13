@@ -334,11 +334,16 @@ class _Lines:
         if is_json:
             tokens: list[tuple[str, int]] = []
             line = 1
-            for match in _JSON_TOKEN.finditer(text.lstrip("\ufeff")):
+            for match in _JSON_TOKEN.finditer(text):
                 tok = match[0]
-                if not tok[0].isspace():
-                    tokens.append((tok, line))
-                line += tok.count("\n")
+                if tok[0].isspace():
+                    # Only whitespace can contain physical newlines in validated JSON.
+                    line += tok.count("\n") + tok.count("\r") - tok.count("\r\n")
+                    continue
+                # Retain the per-document bound used by the YAML position index.
+                if len(tokens) >= YAML_TOKEN_LIMIT:
+                    raise ValueError("JSON position index exceeds token limit")
+                tokens.append((tok, line))
             if tokens:
                 _index_json(doc, tokens, 0, self._lines)
             return

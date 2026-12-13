@@ -87,15 +87,29 @@ _COMMIT_PIN = re.compile(r"[0-9a-fA-F]{40}")
 
 # Keep the existing collector constants available to callers.
 IDE_AGENT_CONFIGS = ide_markers.IDE_AGENT_CONFIGS
-_CODEX_SPELLINGS = ide_markers._CODEX_SPELLINGS
 CLAUDE_SETTINGS = ide_markers.CLAUDE_SETTINGS
-_FOLDED_SETTINGS_NAMES = ide_markers._FOLDED_SETTINGS_NAMES
 CLAUDE_PLUGIN_MANIFESTS = ide_markers.CLAUDE_PLUGIN_MANIFESTS
 CLAUDE_PLUGIN_HOOKS = ide_markers.CLAUDE_PLUGIN_HOOKS
 CLAUDE_PLUGIN_MANIFEST = ide_markers.CLAUDE_PLUGIN_MANIFEST
-_FRONT_MATTER_HOOK_DIRECTORIES = ide_markers._FRONT_MATTER_HOOK_DIRECTORIES
-_AGENT_MODE_SETTINGS = ide_markers._AGENT_MODE_SETTINGS
-_DIGESTED_SETTINGS = ide_markers._DIGESTED_SETTINGS
+# Claude Code registers the hooks in a project subagent's or skill's front matter while
+# that component runs; a skill's even under `claude -p` in an untrusted folder.
+_FRONT_MATTER_HOOK_DIRECTORIES = ((".claude/agents", None), (".claude/skills", "SKILL.md"))
+# The `agent.permissionMode` key read for these hosts is a project convention that
+# vendor documentation does not describe; the files are read for it, and digested.
+_AGENT_MODE_SETTINGS = {
+    "cursor": [".cursor/settings.json"],
+    "windsurf": [".windsurf/settings.json"],
+    "cline": [".cline/settings.json"],
+    "codex": [".codex/config.json"],
+}
+# Settings files whose values no record interprets. Each is read as editors read JSON,
+# with comments and trailing commas, only to be digested.
+_DIGESTED_SETTINGS = {
+    "cursor": [".cursor/cli.json"],
+    "antigravity": [".antigravity/config.json", ".antigravity/settings.json"],
+    "xai": [".xai/config.json", ".xai/settings.json"],
+    "copilot": [".github/copilot-extensions.json"],
+}
 CODEX_CONFIG = ide_markers.CODEX_CONFIG
 CURSOR_HOOKS = ide_markers.CURSOR_HOOKS
 GEMINI_SETTINGS = ide_markers.GEMINI_SETTINGS

@@ -729,13 +729,31 @@ client.responses.create({model: "gpt-4o"});
     assert "legacy.ts:1: dynamic SDK import not followed" in result.surfaces_excluded
 
 
-def test_tab_indented_json_assistant_parses_with_exact_line(tmp_path):
-    tabbed = '{\n\t"object": "assistant",\n\t"model": "gpt-4o-mini"\n}\n'
+@pytest.mark.parametrize(("newline", "line"), [("\n", 3), ("\r\n", 3), ("\r", 3), ("\r\n\r\n", 5)])
+def test_tab_indented_json_assistant_parses_with_exact_line(tmp_path, newline, line):
+    tabbed = newline.join(["{", '\t"object": "assistant",', '\t"model": "gpt-4o-mini"', "}"])
     result = _scan(tmp_path, **{"assistant.json": tabbed})
     models = _models(result)
     assert set(models) == {"gpt-4o-mini"}
-    assert models["gpt-4o-mini"].properties["declaration_line"] == 3
+    assert models["gpt-4o-mini"].properties["declaration_line"] == line
+    assert models["gpt-4o-mini"].claims["source_reference"].locator == f"assistant.json:{line}"
     assert not result.surfaces_excluded
+
+
+def test_json_index_budget_is_per_document_and_ignores_whitespace(tmp_path, monkeypatch):
+    # A two-field object takes nine tokens. Check the entire file before making any claim.
+    monkeypatch.setattr(source_declarations, "YAML_TOKEN_LIMIT", 9)
+    result = _scan(
+        tmp_path,
+        **{
+            "a/assistant.json": '{"object":"assistant","model":"ignored-chat","notes":[]}',
+            "b/assistant.json": '{\n "object": "assistant",\n "model": "recorded-chat"\n}',
+        },
+    )
+    assert set(_models(result)) == {"recorded-chat"}
+    assert result.surfaces_excluded == [
+        "a/assistant.json:1: source declaration syntax or binding unsupported"
+    ]
 
 
 def test_bedrock_equality_expression_does_not_emit_false_gap(tmp_path):
