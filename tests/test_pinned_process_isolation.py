@@ -2302,6 +2302,34 @@ def test_the_session_sweep_does_not_count_an_ended_leader(
 
 
 @_LINUX_ONLY
+def test_proc_fallback_includes_children_born_during_the_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshots = iter([["17", "self"], ["17", "18", "self"]])
+    monkeypatch.setattr(os, "listdir", lambda path: next(snapshots))
+    monkeypatch.setattr(pinned_process, "_parent", {17: 10, 18: 17}.__getitem__)
+    assert pinned_process._children_by_parent() == {10: [17], 17: [18]}
+
+
+@_LINUX_ONLY
+def test_newly_ended_children_restart_the_quiet_period(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A newly adopted process can exit before the caller reads its state.
+    reads: list[int] = []
+
+    def children(pid: int) -> list[int]:
+        reads.append(pid)
+        return [17] if len(reads) < 3 else [17, 18]
+
+    monkeypatch.setattr(pinned_process, "_children_of", children)
+    monkeypatch.setattr(pinned_process, "_ended", lambda child: True)
+    monkeypatch.setattr(os.path, "exists", lambda path: False)
+    assert pinned_process._drain_children(10)
+    assert len(reads) == 6
+    monkeypatch.setattr(pinned_process, "_TEARDOWN_SECONDS", 0)
+    assert not pinned_process._drain_children(10)
+
+
+@_LINUX_ONLY
 def test_the_drain_reads_the_proc_scan_fallback_only_a_few_times(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

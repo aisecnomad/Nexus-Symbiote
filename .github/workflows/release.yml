@@ -98,6 +98,22 @@ jobs:
       - run: python -m pytest -n auto --dist worksteal --strict-skips
       - name: Enforce committed security regression contracts
         run: python scripts/check_security_regressions.py --out evidence/security-regressions.json
+      - run: ruff check src tests scripts && ruff format --check src tests scripts
+      - run: mypy src/nexus_symbiote scripts
+      - run: python scripts/check_workflows.py
+      - name: Run security acceptance against the exact built wheel
+        run: |
+          sha256sum --strict -c "$RUNNER_TEMP/distributions.sha256"
+          python -m pip install --only-binary=:all: --no-index --no-deps --force-reinstall dist/*.whl
+          python -I scripts/check_wheel_security.py dist/*.whl
+      - name: Enforce fresh native inventory floors on both corpora
+        env:
+          PRECISION_REPORT: evidence/precision-gate.json
+        run: python -I scripts/check_precision_gate.py --fresh --installed --out "$PRECISION_REPORT"
+      - name: Verify the four pinned upstream tool inventories
+        env:
+          UPSTREAM_REPORT: evidence/upstream-inventory.json
+        run: python -I benchmarks/inventory/check_upstream.py --installed --fetch --out "$UPSTREAM_REPORT"
       - name: Retain candidate security reports, including on failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -106,15 +122,10 @@ jobs:
           path: |
             evidence/security-regressions.json
             evidence/dependency-advisories.json
+            evidence/precision-gate.json
+            evidence/upstream-inventory.json
           if-no-files-found: warn
           retention-days: 90
-      - run: ruff check src tests scripts && ruff format --check src tests scripts
-      - run: mypy src/nexus_symbiote scripts
-      - run: python scripts/check_workflows.py
-      - name: Run security acceptance against the exact built wheel
-        run: |
-          python -m pip install --only-binary=:all: --no-index --no-deps --force-reinstall dist/*.whl
-          python -I scripts/check_wheel_security.py dist/*.whl
       - name: Collect release evidence with the locked wheel runtime
         run: |
           python -m venv "$RUNNER_TEMP/release-smoke"

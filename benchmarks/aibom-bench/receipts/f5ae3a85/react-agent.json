@@ -1,0 +1,234 @@
+{
+  "metadata": {
+    "spec_version": "1.2.0",
+    "serial_number": "urn:uuid:502d83fc-2c6a-548a-9ad5-86cec018482c",
+    "version": 1,
+    "tool_name": "nexus-symbiote",
+    "tool_version": "0.3.0",
+    "tool_vendor": "aisecnomad",
+    "authors": [],
+    "completeness": {
+      "scope": "repository",
+      "surfaces_scanned": [
+        "a2a (no A2A configurations found)",
+        "a2a: Python SDK references (heuristic)",
+        "ide-agents (no IDE agent configs found)",
+        "mcp-config (no config files found)",
+        "model-weights (no model files found)",
+        "prompts (no instruction files found)",
+        "rag (no RAG configuration found)",
+        "rag: Python vector-store imports (heuristic)",
+        "registry (no AI-related dependencies found)",
+        "shadowscan-report (no report found)",
+        "skills (no skill or command files found)",
+        "source: declarations in application source (static)",
+        "source: tests, documentation, examples, benchmarks and build output are not read",
+        "src/react_agent/graph.py",
+        "src/react_agent/tools.py"
+      ],
+      "surfaces_excluded": [
+        "src/react_agent/graph.py:72: workflow node model use unresolved",
+        "src/react_agent/utils.py:27: a model argument is bound to a value the collector cannot read as a model; not inventoried"
+      ],
+      "scan_failures": [],
+      "assurance_level": "observed",
+      "collectors_requested": [
+        "mcp",
+        "model",
+        "prompt",
+        "rag",
+        "registry",
+        "shadowscan",
+        "a2a",
+        "ide_agents",
+        "source"
+      ],
+      "collectors_completed": [
+        "mcp",
+        "model",
+        "prompt",
+        "rag",
+        "registry",
+        "shadowscan",
+        "a2a",
+        "ide_agents",
+        "source"
+      ],
+      "unobserved_surfaces": [
+        "runtime",
+        "effective-identity",
+        "effective-authorization",
+        "live-tools",
+        "network"
+      ],
+      "exclusions": [
+        "**/.git",
+        "**/.venv",
+        "**/__pycache__",
+        "**/node_modules",
+        "**/venv",
+        ".git",
+        ".venv",
+        "__pycache__",
+        "node_modules"
+      ],
+      "source_unmapped_count": 0,
+      "source_unmapped_indexes": [],
+      "discovery_verification": {
+        "status": "not-applicable",
+        "method": "none",
+        "repository": "unknown",
+        "commit": "unknown",
+        "report_time": "unknown"
+      },
+      "scanner_status": {
+        "shadowscan": "complete",
+        "mcp": "complete",
+        "model": "complete",
+        "prompt": "complete",
+        "rag": "complete",
+        "registry": "complete",
+        "a2a": "complete",
+        "ide_agents": "complete",
+        "source": "partial"
+      }
+    },
+    "policy_source": "built-in",
+    "policy_weakened": []
+  },
+  "components": [
+    {
+      "bom_ref": "agent:langgraph:f3b9d7990d49aa207bd1f9fc7749a0e35eabf6903889fadd54b26675e6d5e98f",
+      "component_type": "agent",
+      "name": "ReAct Agent",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "source_path": "src/react_agent/graph.py",
+      "properties": {
+        "declaration_line": 116,
+        "method": "python-ast"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/react_agent/graph.py",
+          "evidence_refs": []
+        }
+      },
+      "deployment_status": "unknown",
+      "data_refs": [],
+      "skill_refs": [],
+      "framework": "LangGraph",
+      "model_refs": [],
+      "tool_refs": [
+        "tool:langgraph:a277f9036e6b8dd6a91efba97010f190d147901c3b558945da67452cb09c5e19"
+      ],
+      "memory_refs": [],
+      "prompt_refs": [],
+      "guardrail_refs": [],
+      "sub_agent_refs": [],
+      "authorizations": [],
+      "risks": [],
+      "autonomy_level": null
+    },
+    {
+      "bom_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "component_type": "agent",
+      "name": "repository",
+      "description": "Repository agent definition inferred from configuration",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "observed",
+      "properties": {
+        "identity_source": "repository-path",
+        "runtime_use": "unknown"
+      },
+      "claims": {
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "repository-assembler",
+          "locator": ".",
+          "evidence_refs": []
+        },
+        "deployment": {
+          "assurance": "declared",
+          "method": "not-collected",
+          "scope": "runtime",
+          "evidence_refs": [],
+          "unknown_reason": "Repository scan cannot identify a running workload"
+        }
+      },
+      "deployment_status": "unknown",
+      "data_refs": [],
+      "skill_refs": [],
+      "model_refs": [],
+      "tool_refs": [
+        "tool:langgraph:a277f9036e6b8dd6a91efba97010f190d147901c3b558945da67452cb09c5e19"
+      ],
+      "memory_refs": [],
+      "prompt_refs": [],
+      "guardrail_refs": [],
+      "sub_agent_refs": [],
+      "authorizations": [],
+      "risks": [],
+      "autonomy_level": null
+    },
+    {
+      "bom_ref": "tool:langgraph:a277f9036e6b8dd6a91efba97010f190d147901c3b558945da67452cb09c5e19",
+      "component_type": "tool",
+      "name": "search",
+      "hashes": {},
+      "trust_tier": "unknown",
+      "assurance_level": "declared",
+      "source_path": "src/react_agent/tools.py",
+      "properties": {
+        "method": "python-ast",
+        "collection_mode": "static-source-declaration",
+        "framework": "LangGraph",
+        "declaration_line": 17,
+        "decoded_source_sha256": "sha256:f3466d95c2548a9a3a0b1e0233a79a7d14b87da72e8691ee90570bb9f1000192"
+      },
+      "claims": {
+        "tool_definition": {
+          "assurance": "declared",
+          "method": "not-collected",
+          "scope": "source-declaration",
+          "evidence_refs": [],
+          "unknown_reason": "Effective descriptor requires runtime evidence"
+        },
+        "repository_presence": {
+          "assurance": "observed",
+          "method": "filesystem-inventory",
+          "scope": "repository",
+          "collector": "source",
+          "locator": "src/react_agent/tools.py",
+          "evidence_refs": []
+        }
+      },
+      "annotations": {},
+      "risks": []
+    }
+  ],
+  "dependencies": [
+    {
+      "source_ref": "agent:repository:cdb4ee2aea69cc6a83331bbe",
+      "target_ref": "tool:langgraph:a277f9036e6b8dd6a91efba97010f190d147901c3b558945da67452cb09c5e19",
+      "relationship": "configured-with",
+      "assurance_level": "declared",
+      "conditions": "repository association; runtime use and authority unobserved"
+    },
+    {
+      "source_ref": "agent:langgraph:f3b9d7990d49aa207bd1f9fc7749a0e35eabf6903889fadd54b26675e6d5e98f",
+      "target_ref": "tool:langgraph:a277f9036e6b8dd6a91efba97010f190d147901c3b558945da67452cb09c5e19",
+      "relationship": "configured-with",
+      "assurance_level": "declared",
+      "conditions": "the registered LangGraph node uses its declared tool binding"
+    }
+  ]
+}

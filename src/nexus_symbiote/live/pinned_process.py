@@ -401,14 +401,22 @@ def _parent(pid: int) -> int | None:
 
 
 def _children_by_parent() -> dict[int, list[int]]:
-    """Each parent pid's children, from one scan of ``/proc``; OSError if it is unreadable."""
+    """List children by parent, including new pids seen at the end of a slow scan."""
     children: dict[int, list[int]] = {}
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        parent = _parent(int(entry))
-        if parent is not None:
-            children.setdefault(parent, []).append(int(entry))
+
+    def collect(entries: set[str]) -> None:
+        for entry in entries:
+            if entry.isdigit():
+                child = int(entry)
+                parent = _parent(child)
+                if parent is not None:
+                    children.setdefault(parent, []).append(child)
+
+    # Reading every stat file can outlast a short-lived child. Check new entries
+    # once without paying for another full pass over unrelated processes.
+    initial = set(os.listdir("/proc"))
+    collect(initial)
+    collect(set(os.listdir("/proc")) - initial)
     return children
 
 
@@ -554,6 +562,7 @@ def _drain_children(pid: int) -> bool:
     needed = _QUIET_READS if os.path.exists(f"/proc/{pid}/task/{pid}/children") else 3
     while quiet < needed:
         running: set[int] = set()
+        previous_ended = len(ended)
         try:
             listed = _children_of(pid)
         except OSError:
@@ -565,7 +574,9 @@ def _drain_children(pid: int) -> bool:
                 ended.add(child)
             else:
                 running.add(child)
-        if not running:
+        # Each new exit may bring another adopted child. Restart the quiet
+        # period within the original teardown deadline.
+        if not running and len(ended) == previous_ended:
             quiet += 1
             continue
         quiet = 0
@@ -576,7 +587,7 @@ def _drain_children(pid: int) -> bool:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(child, signal.SIGKILL)
         signalled |= fresh
-        if fresh:
+        if fresh or not running:
             delay = 0.0005
         else:
             time.sleep(delay)

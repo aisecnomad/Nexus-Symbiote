@@ -29,6 +29,12 @@ _SERVERS = {
     "sglang",
 }
 _VALUE_KEYS = {"model_id", "foundation_model", "model_identifier", "base_model_identifier"}
+_PROMPTFOO = {"promptfooconfig.yml", "promptfooconfig.yaml", "promptfooconfig.json"}
+_OPERATIONS = {
+    "openai": {"chat", "completion", "responses", "embedding", "embeddings"},
+    "anthropic": {"messages", "completion"},
+    "ollama": {"chat", "completion", "embedding", "embeddings"},
+}
 _HCL_TOKEN = re.compile(
     r'\s+|//[^\n]*|\#[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\[^\n])*"|[\w-]+|<<|/\*|.', re.S
 )
@@ -36,6 +42,8 @@ _JSON_TOKEN = re.compile(r'[ \t\r\n]+|"(?:[^"\\]|\\.)*"|[{}\[\]:,]|[^\s{}\[\]:,"
 
 
 def additional_source(path: PurePosixPath) -> bool:
+    if path.name == "Modelfile" or path.name in _PROMPTFOO:
+        return True
     suffix = path.suffix.lower()
     if suffix in SCRIPT_SUFFIXES or suffix in {".go", ".tf"}:
         return True
@@ -48,6 +56,143 @@ def additional_source(path: PurePosixPath) -> bool:
         stem in {"assistant", "assistants"}
         or bool({"assistants", "n8n"}.intersection(path.parts[:-1]))
     )
+
+
+def _continues(text: str, delimiter: str) -> bool:
+    _, end, rest = text.partition(delimiter)
+    if end and rest.strip() and not rest.lstrip().startswith("#"):
+        raise ValueError("trailing text")
+    return not end
+
+
+def _modelfile(path: str, text: str, found: Declarations) -> None:
+    """Require FROM as the first instruction. Text inside SYSTEM is never a source."""
+    base: tuple[int, str] | None = None
+    quote = ""
+    for line, raw in enumerate(text.split("\n"), 1):
+        content = raw.strip(" \t\r")
+        if quote:
+            if not _continues(content, quote):
+                quote = ""
+            continue
+        if not content or content.startswith("#"):
+            continue
+        command, argument = content.split(maxsplit=1)
+        command = command.upper()
+        if base is None and command == "FROM":
+            name, marker, _ = argument.partition("#")
+            if marker and not name.endswith((" ", "\t")):
+                raise ValueError("unsupported base")
+            name = name.rstrip()
+            if name.startswith('"') and name.endswith('"'):
+                name = name[1:-1]
+            base = line, name
+        elif base is None or command not in {
+            "SYSTEM",
+            "TEMPLATE",
+            "ADAPTER",
+            "LICENSE",
+            "PARAMETER",
+            "MESSAGE",
+            "REQUIRES",
+        }:
+            raise ValueError("unsupported Modelfile instruction")
+        elif command == "MESSAGE":
+            parts = argument.split(maxsplit=1)
+            message_arg = parts[1] if len(parts) == 2 else ""
+            if message_arg.startswith('"'):
+                delimiter = '"""' if message_arg.startswith('"""') else '"'
+                if _continues(message_arg[len(delimiter) :], delimiter):
+                    quote = delimiter
+        elif argument.startswith('"'):
+            delimiter = '"""' if argument.startswith('"""') else '"'
+            if _continues(argument[len(delimiter) :], delimiter):
+                quote = delimiter
+    if not base or quote:
+        raise ValueError("incomplete Modelfile")
+    line, name = base
+    # A filesystem path or an empty tag is not a registry model identifier.
+    if (
+        _invalid_model_path(name, allow_tag=True)
+        or found.model(name, path, line, method="ollama-modelfile") is None
+    ):
+        found.gap(path, line, "Ollama base model unresolved")
+
+
+def _invalid_model_path(name: str, *, allow_tag: bool) -> bool:
+    # The shared identifier parser strips whitespace. Validate the literal as supplied.
+    if name != name.strip():
+        return True
+    last = name.rsplit("/", 1)[-1]
+    if any(part in {"", ".", ".."} for part in name.split("/")):
+        return True
+    return allow_tag and (last.startswith(":") or last.endswith(":") or last.count(":") > 1)
+
+
+def _promptfoo(path: str, raw: bytes, text: str, found: Declarations) -> None:
+    """Only root provider IDs, preserving the position of each repeated declaration."""
+    entries: list[tuple[object, int]] = []
+    if path.endswith(".json"):
+        doc = parse_json_strict(raw)
+        if not isinstance(doc, dict):
+            raise ValueError("expected mapping")
+        if "providers" not in doc:
+            return
+        lines = _Lines(doc, text, is_json=True)
+        providers_val = doc["providers"]
+        if isinstance(providers_val, list):
+            for i, item in enumerate(providers_val):
+                if isinstance(item, dict) and "id" in item:
+                    entries.append((item["id"], lines.at(item, "id")))
+                else:
+                    entries.append((item, lines.at(providers_val, i)))
+        elif isinstance(providers_val, dict) and "id" in providers_val:
+            entries.append((providers_val["id"], lines.at(providers_val, "id")))
+        else:
+            entries.append((providers_val, lines.at(doc, "providers")))
+    else:
+        _check_tokens(text)
+        doc = parse_yaml_mapping(text, max_nodes=YAML_TOKEN_LIMIT)
+        if "providers" not in doc:
+            return
+        tree = yaml.compose(text, Loader=bounded_flow_loader())
+        if not isinstance(tree, yaml.MappingNode):
+            raise ValueError("expected mapping")
+        providers = next((value for key, value in tree.value if key.value == "providers"), None)
+        if providers is None:
+            raise ValueError("unsupported provider key")
+        for node in providers.value if isinstance(providers, yaml.SequenceNode) else [providers]:
+            if isinstance(node, yaml.MappingNode):
+                node = next((value for key, value in node.value if key.value == "id"), node)
+            value = node.value if isinstance(node, yaml.ScalarNode) else ""
+            entries.append((value, node.start_mark.line + 1))
+
+    for raw_literal, line in entries:
+        literal = raw_literal if isinstance(raw_literal, str) else ""
+        provider, _, remainder = literal.partition(":")
+        if provider in {"echo", "http", "https", "websocket", "browser", "exec", "file", "python"}:
+            continue
+        operation, colon, _ = remainder.partition(":")
+        prefix = operation + ":" if operation in _OPERATIONS.get(provider, set()) else ""
+        target = remainder.removeprefix(prefix)
+        if (
+            provider not in _OPERATIONS
+            or not operation
+            or operation in {"assistant", "assistants", "moderation"}
+            or (colon and not prefix and provider != "ollama")
+            or _invalid_model_path(target, allow_tag=(provider == "ollama"))
+            or found.model(
+                literal,
+                path,
+                line,
+                method="promptfoo-provider",
+                routes=":",
+                route_prefix=prefix,
+                embedding=operation in {"embedding", "embeddings"},
+            )
+            is None
+        ):
+            found.gap(path, line, "Promptfoo model provider unresolved")
 
 
 def _bedrock(path: str, text: str, found: Declarations) -> None:
@@ -237,7 +382,11 @@ class OtherSources:
                 read_typescript(location, suffix, raw, self.found)
                 return
             text = raw.decode("utf-8")
-            if suffix == ".go":
+            if path.name == "Modelfile":
+                _modelfile(location, text, self.found)
+            elif path.name in _PROMPTFOO:
+                _promptfoo(location, raw, text, self.found)
+            elif suffix == ".go":
                 if any(item in text for item in ("go-openai", "openai-go", "anthropic-sdk-go")):
                     read_go(location, text, self.found)
             elif suffix == ".tf":

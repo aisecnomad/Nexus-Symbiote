@@ -112,6 +112,8 @@ REQUIRED_COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
         "security-regressions": (
             "requirements-action.lock",
             "scripts/check_security_regressions.py",
+            "scripts/check_precision_gate.py",
+            "benchmarks/inventory/check_upstream.py",
         ),
         "dependency-audit": (
             "scripts/check_dependency_advisories.py",
@@ -154,6 +156,8 @@ REQUIRED_COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
             "python -m pytest",
             "--strict-skips",
             "scripts/check_security_regressions.py",
+            "scripts/check_precision_gate.py",
+            "benchmarks/inventory/check_upstream.py",
             "scripts/check_wheel_security.py",
         ),
         "compatibility": ("scripts/check_installed_wheel.py",),
@@ -311,11 +315,29 @@ ENVIRONMENT_FILE_WRITES = re.compile(r"GITHUB_(?:ENV|PATH)\b")
 REVIEWED_ENVIRONMENT_FILE_WRITES = frozenset(
     {'printf \'SOURCE_DATE_EPOCH=%s\\n\' "$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"'}
 )
+
+
 # Gate steps whose arguments decide what the gate checks, pinned to their reviewed run
 # script and environment: --limit, --base HEAD or --numstat-file /dev/null would let the
 # size cap pass anything, and the CodeQL policy must read each analyzed language's SARIF.
+def _inventory_steps(directory: str) -> dict[str, tuple[str, dict[str, str]]]:
+    """Require isolated installed-package checks and the reviewed output locations."""
+    return {
+        "scripts/check_precision_gate.py": (
+            'python -I scripts/check_precision_gate.py --fresh --installed --out "$PRECISION_REPORT"',
+            {"PRECISION_REPORT": f"{directory}/precision-gate.json"},
+        ),
+        "benchmarks/inventory/check_upstream.py": (
+            'python -I benchmarks/inventory/check_upstream.py --installed --fetch --out "$UPSTREAM_REPORT"',
+            {"UPSTREAM_REPORT": f"{directory}/upstream-inventory.json"},
+        ),
+    }
+
+
 REVIEWED_GATE_STEPS: dict[str, dict[str, dict[str, tuple[str, dict[str, str]]]]] = {
+    "release.yml": {"build": _inventory_steps("evidence")},
     "ci.yml": {
+        "security-regressions": _inventory_steps("${{ runner.temp }}"),
         "quality": {
             "scripts/check_pull_request_size.py": (
                 'git fetch --no-tags --depth=2 origin "$MERGE_SHA"\n'

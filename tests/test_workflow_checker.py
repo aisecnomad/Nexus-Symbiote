@@ -336,6 +336,21 @@ def test_a_gate_command_left_only_in_a_comment_is_rejected(tmp_path, old, new):
     assert any("quality no longer runs mypy src/nexus_symbiote scripts" in e for e in errors)
 
 
+@pytest.mark.parametrize("name,job", [("ci.yml", "security-regressions"), ("release.yml", "build")])
+@pytest.mark.parametrize(
+    "command,flag",
+    [
+        ("scripts/check_precision_gate.py", "--fresh"),
+        ("scripts/check_precision_gate.py", "--installed"),
+        ("benchmarks/inventory/check_upstream.py", "--fetch"),
+        ("benchmarks/inventory/check_upstream.py", "--installed"),
+    ],
+)
+def test_inventory_checks_cannot_silently_lose_required_flags(tmp_path, name, job, command, flag):
+    errors = workflow_errors(tmp_path, name, edit_run(job, command, flag, ""))
+    assert any(command in message and "reviewed step" in message for message in errors)
+
+
 def test_the_annotation_check_fails_on_the_runners_legacy_command_warning(tmp_path):
     # The Action pre-seeds its outputs in GITHUB_OUTPUT, so a set-output that the runner
     # executed changes nothing; the deprecation warning it annotates is the only trace.

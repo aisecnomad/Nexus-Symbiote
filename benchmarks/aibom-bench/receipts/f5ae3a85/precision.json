@@ -1,0 +1,110 @@
+{
+  "passed": true,
+  "security_cases": 25,
+  "drift_kinds_checked": [
+    "model_drift",
+    "a2a_scope_drift"
+  ],
+  "aibom_bench_status": "passed",
+  "aibom_bench_source": "fresh-run",
+  "aibom_bench_installed": true,
+  "aibom_bench_corpora": {
+    "A": {
+      "passed": true,
+      "class_recall": {
+        "a2a": 1.0,
+        "agent-config": 0.4,
+        "ci-agent": 1.0,
+        "container": 0.5,
+        "dataset": 0.545,
+        "guardrail": 1.0,
+        "mcp-server": 0.944,
+        "model": 0.88,
+        "model-file": 0.9,
+        "package": 0.833,
+        "prompt": 0.917,
+        "skill": 1.0,
+        "tool": 1.0,
+        "training": 0.5,
+        "vector-store": 1.0
+      },
+      "class_floors": {
+        "a2a": 1.0,
+        "guardrail": 1.0,
+        "mcp-server": 0.944,
+        "model": 0.88,
+        "model-file": 0.9,
+        "package": 0.833,
+        "prompt": 0.875,
+        "skill": 1.0,
+        "tool": 1.0,
+        "vector-store": 1.0,
+        "agent-config": 0.4,
+        "ci-agent": 1.0,
+        "container": 0.5,
+        "dataset": 0.545,
+        "training": 0.5
+      },
+      "weighted_recall": 0.83,
+      "label_count": 76,
+      "matched_labels": 61,
+      "decoy_count": 6,
+      "reported_decoys": []
+    },
+    "B": {
+      "passed": true,
+      "class_recall": {
+        "a2a": null,
+        "agent-config": 0.5,
+        "ci-agent": 1.0,
+        "container": 0.4,
+        "dataset": 0.857,
+        "guardrail": 0.0,
+        "mcp-server": 1.0,
+        "model": 1.0,
+        "model-file": 0.889,
+        "package": 0.6,
+        "prompt": 0.818,
+        "skill": null,
+        "tool": 0.8,
+        "training": 0.5,
+        "vector-store": 0.667
+      },
+      "class_floors": {
+        "agent-config": 0.0,
+        "ci-agent": 1.0,
+        "container": 0.4,
+        "dataset": 0.857,
+        "guardrail": 0.0,
+        "mcp-server": 1.0,
+        "model": 1.0,
+        "model-file": 0.889,
+        "package": 0.6,
+        "prompt": 0.727,
+        "tool": 0.8,
+        "training": 0.0,
+        "vector-store": 0.667
+      },
+      "weighted_recall": 0.786,
+      "label_count": 53,
+      "matched_labels": 40,
+      "decoy_count": 4,
+      "reported_decoys": [
+        "decoy.vendored-mcp"
+      ]
+    }
+  },
+  "aibom_bench_fresh_class_recall": {
+    "a2a": 1.0,
+    "guardrail": 1.0,
+    "mcp-server": 0.944,
+    "model": 0.88,
+    "model-file": 0.9,
+    "package": 0.833,
+    "prompt": 0.917,
+    "skill": 1.0,
+    "tool": 1.0,
+    "vector-store": 1.0
+  },
+  "failures": []
+}

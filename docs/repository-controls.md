@@ -2,6 +2,11 @@
 
 `Verified CI` aggregates every required verification job on pull requests and `main`: Python 3.11–3.14 test matrix, full macOS 15 suite, dependency-floor suite (`requirements-floor.lock`), branch coverage floors, quality (`ruff`, `mypy`, workflow/hygiene/lock/PR-size checks), built-wheel distribution & security checks, security regression contracts, AIBOM-Bench precision gate, parser fuzz smoke, OSV dependency advisories, CodeQL security policy, end-to-end composite Action tests (including injection-annotation checks), and kernel network-denied offline invariant tests (`unshare --net`). Missing, failed, cancelled, or skipped prerequisites fail `Verified CI`.
 
+The security regression job runs both fresh synthetic corpora and verifies
+[pinned upstream declarations](../benchmarks/inventory/README.md#check-the-installed-candidate)
+with the installed package in isolated Python. The job retains both JSON reports.
+A separate fetch stages the upstream commits before the offline scan.
+
 ## Branch protection profiles
 
 - **Target profile ([`config/github-main-protection.json`](../config/github-main-protection.json)):** Requires `Verified CI` (bound to GitHub Actions app ID `15368`), up-to-date branches, independent & code-owner review (`.github/CODEOWNERS`), resolved conversations, administrator enforcement, and blocks force-pushes and branch deletion. Apply once a second authorized reviewer exists.

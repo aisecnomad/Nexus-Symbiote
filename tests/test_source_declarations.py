@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from nexus_symbiote import limits
+from nexus_symbiote.cli import main
 from nexus_symbiote.core.enums import AssuranceLevel
 from nexus_symbiote.core.models import ModelComponent, RegistryEntryComponent
 from nexus_symbiote.scanners import source_declarations
@@ -546,6 +547,153 @@ def test_go_package_clause_does_not_shadow_an_sdk_import(tmp_path):
     result = _scan(tmp_path, **{"models.go": code})
     assert set(_models(result)) == {"chat-4"}
     assert not result.surfaces_excluded
+
+
+def test_only_the_first_modelfile_instruction_can_declare_a_base(tmp_path):
+    source = (
+        '# FROM commented\n\nfrom "llama3.2:3b" # local inference\n'
+        'SYSTEM """Follow these instructions\nFROM ignored\n"""\n'
+        'MESSAGE user """Hello\nFROM ignored\n"""\n'
+        'TEMPLATE "FROM not-a-model" # template\n'
+        "PARAMETER temperature 0.2\n"
+    )
+    result = _scan(
+        tmp_path,
+        **{"models/Modelfile": source, "Dockerfile": "FROM ignored", "docs/Modelfile": source},
+    )
+    (base,) = result.components
+    assert base.name == "llama3.2:3b"
+    assert base.claims["source_reference"].locator == "models/Modelfile:3"
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "FROM",
+        "FROM ./weights.gguf",
+        "FROM models/../local-weights",
+        "FROM models/./local-weights",
+        "FROM llama3.2:",
+        'FROM "llama3.2: "',
+        'FROM " ../local"',
+        "FROM name::tag",
+        "FROM /home/user/model",
+        "FROM user/file.safetensors",
+        "FROM $MODEL",
+        "FROM one\nFROM two",
+        "FROM one two",
+        "FROM chat-1#ambiguous",
+        'FROM chat-1\nSYSTEM "text" FROM other',
+        'FROM chat-1\nTEMPLATE """content""" unexpected',
+        'FROM chat-1\nTEMPLATE """text\n""" FROM other',
+        'FROM llama\nSYSTEM """unterminated\n',
+        'SYSTEM """first\nFROM ignored\n"""',
+    ],
+)
+def test_unresolved_modelfile_is_a_gap(tmp_path, text):
+    result = _scan(tmp_path, Modelfile=text)
+    assert not result.components and result.surfaces_excluded
+
+
+def test_promptfoo_only_declares_typed_root_providers(tmp_path):
+    source = """# providers: [openai:decoy]
+providers:
+  - anthropic:messages:shared-1
+  - openai:chat:shared-1
+  - id: openai:chat:shared-1
+    label: anthropic:ignored
+  - ollama:chat:llama3.2:3b
+  - openai:embedding:vector-1
+  - echo
+  - http://example.com
+  - exec:script.py
+prompts: [openai:chat:shared-1]
+tests:
+  - providers: [openai:ignored]
+"""
+    result = _scan(tmp_path, **{"evals/promptfooconfig.yaml": source})
+    models = {(m.provider, m.name): m for m in result.components}
+    assert set(models) == {
+        ("anthropic", "shared-1"),
+        ("openai", "shared-1"),
+        ("ollama", "llama3.2:3b"),
+        ("openai", "vector-1"),
+    }
+    assert models["openai", "vector-1"].model_type == "embedding"
+    assert models["anthropic", "shared-1"].requested_alias == "anthropic:messages:shared-1"
+    assert models["openai", "shared-1"].claims["source_reference"].evidence_refs == [
+        "evals/promptfooconfig.yaml:4",
+        "evals/promptfooconfig.yaml:5",
+    ]
+    assert not result.surfaces_excluded
+
+
+def test_promptfoo_short_ids_in_json_and_yaml(tmp_path):
+    result = _scan(
+        tmp_path,
+        **{
+            "promptfooconfig.json": '{\n\t"providers": [\n\t\t"openai:gpt-4o-mini"\n\t]\n}\n',
+            "tmp/promptfooconfig.yml": "providers: anthropic:claude-3",
+            "other.yaml": "providers: anthropic:ignored",
+        },
+    )
+    models = _models(result)
+    assert set(models) == {"gpt-4o-mini", "claude-3"}
+    assert models["gpt-4o-mini"].properties["declaration_line"] == 3
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "providers: [openai]",
+        "providers: [openai:chat]",
+        "providers: [openai:assistant:asst_id]",
+        "providers: ['openai:chat:{{ model }}']",
+        "providers: [ollama:./local]",
+        "providers: [ollama:models/../local]",
+        "providers: [openai:chat:models/../local]",
+        "providers: [ollama:llama3.2:]",
+        "providers: [ollama:name::tag]",
+        "providers: [ollama:chat:llama3.2:]",
+        'providers: ["ollama:chat:llama3.2: "]',
+        "providers: [anthropic:messages:good]\nproviders: [openai:other]",
+        "providers: [openai:bad",
+        "providers: [openai:chat:good, &alias openai:bad]",
+    ],
+)
+def test_promptfoo_declares_uncertainty(tmp_path, source):
+    result = _scan(tmp_path, **{"promptfooconfig.yaml": source})
+    assert not result.components and result.surfaces_excluded
+
+
+def test_promptfoo_json_omits_empty_tags_but_keeps_valid_neighbors(tmp_path, runner):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "promptfooconfig.json").write_text(
+        '{"providers": [\n"ollama:chat:llama3.2: ",\n"ollama:chat:llama3.2:3b"\n]}',
+        encoding="utf-8",
+    )
+    output = tmp_path / "inventory.json"
+    result = runner.invoke(
+        main, ["scan", str(root), "--no-project-policy", "--report-only", "-o", str(output)]
+    )
+    assert result.exit_code == 0, result.output
+    bom = json.loads(output.read_text(encoding="utf-8"))
+    gaps = bom["metadata"]["completeness"]["surfaces_excluded"]
+    assert "promptfooconfig.json:2: Promptfoo model provider unresolved" in gaps
+    [model] = [item for item in bom["components"] if item["component_type"] == "model"]
+    assert model["name"] == "llama3.2:3b"
+    assert model["claims"]["source_reference"]["locator"] == "promptfooconfig.json:3"
+
+
+def test_promptfoo_respects_excluded_paths_and_link_targets(tmp_path):
+    (tmp_path / "promptfooconfig.yml").symlink_to(".env")
+    result = _scan(
+        tmp_path, **{".env": "providers: openai:ignore", ".aws/promptfooconfig.json": "{}"}
+    )
+    assert not result.components and len(result.surfaces_excluded) == 2
 
 
 def test_reassigned_alias_member_mutation_withholds_sdk_call_without_false_positive(tmp_path):

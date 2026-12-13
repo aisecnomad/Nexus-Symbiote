@@ -44,12 +44,15 @@ encoding or an oversized file stops the build before anything is written.
 format (native, CycloneDX, SARIF) and applies the benchmark's rule: an item or decoy is
 found when one of its identifiers appears in any string of the exports. It asserts that no
 decoy is reported and that MCP servers (17 of 17), models (14 of 17), prompts (12 of 13),
-skills (3 of 3), frameworks (10 of 10) and tools (9 of 15) stay at their recorded floors. A hard collection failure or a
-sentinel reaching an export fails the test. The coverage check expects four specific gaps.
+skills (3 of 3), frameworks (10 of 10), tools (9 of 15) and data (3 of 7) stay at their recorded floors.
+The test also verifies that the native BOM records `banking77` as declared at
+`training/train_intent.py:7`. A hard collection failure or a sentinel reaching an export
+fails the test. The coverage check expects five specific gaps.
 
 - `acme_agents/billing.py` launches an MCP server from application code. Its launcher remains unresolved.
 - `acme_support/intent.py:13` supplies two model arguments whose identifiers the source collector cannot resolve.
 - `acme_agents/triage.py:65` registers `ToolNode(tools)` using a mutable list that also goes to `bind_tools`. One of its callables is imported from another module. The collector records the unresolved registration.
 - `acme_agents/triage.py:70` calls `graph.compile()` without supplying a literal workflow name. `triage_agent` is the Python variable receiving the result.
+- `training/train_intent.py:8` passes a private file to the JSON loader. The collector records the gap and withholds the file name from every export. The format alone cannot identify the dataset.
 
 Review every change to this set against the fixture source. Raise a discovery floor when its collector improves. Explain the regression whenever a floor is lowered.
