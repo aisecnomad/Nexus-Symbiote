@@ -4,6 +4,10 @@ Notable changes to Nexus SymBiote, newest release first. Follows [Keep a Changel
 
 ## [Unreleased]
 
+### Security
+
+- **Container image takes Debian security updates at build time:** the runtime stage of the `Dockerfile` runs `apt-get upgrade` on the pinned base and keeps no apt lists. The base published for 0.3.0 (`python:3.12.16-slim-trixie@sha256:5b5fe805…6ec15016`) still ships `libzstd1 1.5.7+dfsg-1` (DSA-6657-1, fixed in `1.5.7+dfsg-1+deb13u1`) and `passwd`/`login.defs 1:4.17.4-2` (DSA-6661-1, fixed in `1:4.17.4-2+deb13u1`); the image now carries the fixed versions. Its Debian packages now depend on the archive at build time, so two builds of one commit can differ there.
+
 ## [0.3.0] - 2026-12-06
 
 Precision and credential-hygiene milestone. A ninth collector, `source`, reads the model identifiers that Python code gives an SDK, without importing or running it. Native format `1.2.0` adds the `credential` component type, which records a secret by name, never by value. Committed credentials (`.env*` assignments and vendor token shapes) become high findings, with an operator allowlist for reviewed samples. CI coding agents and compiled LangGraph workflows appear as agents, and declared datasets appear in RAG inventories. New offline commands are `mcp-server`, `k8s-drift` and `security-graph`, and `scan` gains `--all-packages` and `--advisory-db`. Most inventories change: re-collect baselines after upgrading (see [Upgrading from 0.2.0](#upgrading-from-020)).
