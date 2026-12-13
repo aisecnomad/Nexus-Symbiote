@@ -83,10 +83,7 @@ def register_mcp_server_commands(main: click.Group) -> None:
 
         inv_sha256 = hash_bytes(inv_bytes)
         try:
-            raw_doc = parse_native_bytes(inv_bytes)
-            content_digest = (
-                inventory_content_digest(raw_doc) if isinstance(raw_doc, dict) else None
-            )
+            content_digest = inventory_content_digest(parse_native_bytes(inv_bytes))
         except (ValueError, RecursionError):
             content_digest = None
 

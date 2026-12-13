@@ -41,6 +41,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -51,6 +52,8 @@ _ISOLATION: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "nexus_symbiote_pinned_isolation", default=True
 )
 _LAUNCHER_BUDGET = 128 * 1024 * 1024
+_STATE_LOCK = threading.Lock()
+_NAMESPACE_PROBE_LOCK = threading.Lock()
 _NAMESPACE_OK: bool | None = None
 _NAMESPACED: set[int] = set()
 _INITS: dict[int, int] = {}
@@ -144,6 +147,10 @@ if handle is not None:
     # Join before exec, so a clone(CLONE_PARENT) in the pinned bytes is born here.
     with handle:
         raw = handle.read(4096).split(b"\\n", 1)[0]
+    try:
+        os.unlink("cgroup")
+    except OSError:
+        pass
     if raw.startswith(b"/") and b".." not in raw.split(b"/"):
         try:
             with open(raw + b"/cgroup.procs", "w", encoding="ascii") as procs:
@@ -306,9 +313,10 @@ def namespace_available() -> bool:
     global _NAMESPACE_OK
     if not sys.platform.startswith("linux"):
         return False
-    if _NAMESPACE_OK is None:
-        _NAMESPACE_OK = _probe_namespace()
-    return _NAMESPACE_OK
+    with _NAMESPACE_PROBE_LOCK:
+        if _NAMESPACE_OK is None:
+            _NAMESPACE_OK = _probe_namespace()
+        return _NAMESPACE_OK
 
 
 def _probe_namespace() -> bool:
@@ -328,8 +336,10 @@ def _probe_namespace() -> bool:
                 "--",
                 true_bin,
             ],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env={"PATH": os.defpath},
             timeout=2,
             check=False,
         )
@@ -391,14 +401,22 @@ def _parent(pid: int) -> int | None:
 
 
 def _children_by_parent() -> dict[int, list[int]]:
-    """Each parent pid's children, from one scan of ``/proc``; OSError if it is unreadable."""
+    """List children by parent, including new pids seen at the end of a slow scan."""
     children: dict[int, list[int]] = {}
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        parent = _parent(int(entry))
-        if parent is not None:
-            children.setdefault(parent, []).append(int(entry))
+
+    def collect(entries: set[str]) -> None:
+        for entry in entries:
+            if entry.isdigit():
+                child = int(entry)
+                parent = _parent(child)
+                if parent is not None:
+                    children.setdefault(parent, []).append(child)
+
+    # Reading every stat file can outlast a short-lived child. Check new entries
+    # once without paying for another full pass over unrelated processes.
+    initial = set(os.listdir("/proc"))
+    collect(initial)
+    collect(set(os.listdir("/proc")) - initial)
     return children
 
 
@@ -544,6 +562,7 @@ def _drain_children(pid: int) -> bool:
     needed = _QUIET_READS if os.path.exists(f"/proc/{pid}/task/{pid}/children") else 3
     while quiet < needed:
         running: set[int] = set()
+        previous_ended = len(ended)
         try:
             listed = _children_of(pid)
         except OSError:
@@ -555,7 +574,9 @@ def _drain_children(pid: int) -> bool:
                 ended.add(child)
             else:
                 running.add(child)
-        if not running:
+        # Each new exit may bring another adopted child. Restart the quiet
+        # period within the original teardown deadline.
+        if not running and len(ended) == previous_ended:
             quiet += 1
             continue
         quiet = 0
@@ -566,7 +587,7 @@ def _drain_children(pid: int) -> bool:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(child, signal.SIGKILL)
         signalled |= fresh
-        if fresh:
+        if fresh or not running:
             delay = 0.0005
         else:
             time.sleep(delay)
@@ -908,8 +929,10 @@ def _prepare_cgroup(work: Path) -> Path | None:
     root = _current_cgroup()
     if root is None:
         return None
-    _CGROUP_SEQ += 1
-    path = root / f"nexus-symbiote-{os.getpid()}-{_CGROUP_SEQ}"
+    with _STATE_LOCK:
+        _CGROUP_SEQ += 1
+        seq = _CGROUP_SEQ
+    path = root / f"nexus-symbiote-{os.getpid()}-{seq}"
     try:
         path.mkdir()
     except OSError:
@@ -1089,7 +1112,8 @@ def spawn_pinned(staged: Path, work: Path) -> subprocess.Popen[bytes]:
         if finished is not None:
             os.close(finished)
     if namespaced:
-        _NAMESPACED.add(proc.pid)
+        with _STATE_LOCK:
+            _NAMESPACED.add(proc.pid)
     else:
         if cgroup is not None:
             _move_into_cgroup(cgroup, proc.pid)
@@ -1097,7 +1121,8 @@ def spawn_pinned(staged: Path, work: Path) -> subprocess.Popen[bytes]:
             sid: int | None = os.getsid(proc.pid)
         except OSError:
             sid = None
-        _OPT_OUT[proc.pid] = (sid, cgroup, done)
+        with _STATE_LOCK:
+            _OPT_OUT[proc.pid] = (sid, cgroup, done)
     if gated:
         _release(proc)
     return proc
@@ -1118,7 +1143,8 @@ def _release(proc: subprocess.Popen[bytes]) -> None:
         if init is not None:
             with contextlib.suppress(OSError):
                 os.close(init)
-        _NAMESPACED.discard(proc.pid)
+        with _STATE_LOCK:
+            _NAMESPACED.discard(proc.pid)
         proc.stdin.close()
         proc.stdout.close()
         proc.wait()
@@ -1126,7 +1152,8 @@ def _release(proc: subprocess.Popen[bytes]) -> None:
             raise
         raise PinnedProcessError("launcher-start-failed", "launcher could not be run") from exc
     if init is not None:
-        _INITS[proc.pid] = init
+        with _STATE_LOCK:
+            _INITS[proc.pid] = init
 
 
 def terminate_process_group(proc: subprocess.Popen[bytes]) -> bool:
@@ -1153,9 +1180,10 @@ def terminate_process_group(proc: subprocess.Popen[bytes]) -> bool:
     ``PinnedProcessError`` reports ``isolation-teardown-failed``: what the wrapper had
     adopted may have outlived it.
     """
-    namespaced = proc.pid in _NAMESPACED
-    init = _INITS.pop(proc.pid, None)
-    sid, cgroup, done = _OPT_OUT.pop(proc.pid, (None, None, None))
+    with _STATE_LOCK:
+        namespaced = proc.pid in _NAMESPACED
+        init = _INITS.pop(proc.pid, None)
+        sid, cgroup, done = _OPT_OUT.pop(proc.pid, (None, None, None))
     # The sweep reads Linux's /proc, and macOS has no os.waitid before Python 3.13. Until
     # it is reaped, the pid is still this launcher's.
     stop = sys.platform.startswith("linux") and proc.returncode is None
@@ -1223,7 +1251,8 @@ def terminate_process_group(proc: subprocess.Popen[bytes]) -> bool:
         # A finished pid must not stay marked. The kernel can reuse it for a later
         # launcher that is not in a PID namespace, and that launcher would then skip
         # the descendant-tree kill.
-        _NAMESPACED.discard(proc.pid)
+        with _STATE_LOCK:
+            _NAMESPACED.discard(proc.pid)
         if done is not None:
             with contextlib.suppress(OSError):
                 os.close(done)

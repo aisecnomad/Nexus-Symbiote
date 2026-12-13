@@ -838,14 +838,33 @@ def _checked_dependency_schemas(node: Any, validator_cls: Any = Draft202012Valid
     object before it reports the first error; checked alone, the check stops at
     the first error. Validity is unchanged: such an object must be a valid schema,
     and ``true`` is one. Each node is checked once, within its nearest such object.
+    Validated ECMA-262 patterns are also translated on the temporary copy so
+    jsonschema's metaschema regex check accepts ECMA-262 named groups without
+    mutating global jsonschema state or the caller's schema.
     """
     if not isinstance(node, dict):
         return node
     copy = dict(node)
     for key, value in node.items():
-        if key in _SUBSCHEMA_KEYWORDS:
+        if key == "pattern" and isinstance(value, str):
+            copy[key] = ecma_pattern(value)
+        elif key == "patternProperties" and isinstance(value, dict):
+            translated_props: dict[Any, Any] = {}
+            for name, item in value.items():
+                translated_name = ecma_pattern(name) if isinstance(name, str) else name
+                checked_item = _checked_dependency_schemas(item, validator_cls)
+                if translated_name in translated_props:
+                    # Distinct ECMA-262 patterns (e.g. \d and [0-9]) can translate to the
+                    # same Python regex key; validate colliding entries so none are dropped.
+                    validator_cls.check_schema(
+                        {"patternProperties": {translated_name: checked_item}}
+                    )
+                else:
+                    translated_props[translated_name] = checked_item
+            copy[key] = translated_props
+        elif key in (_SUBSCHEMA_KEYWORDS | {"additionalItems"}) and isinstance(value, dict):
             copy[key] = _checked_dependency_schemas(value, validator_cls)
-        elif key in _SUBSCHEMA_LISTS and isinstance(value, list):
+        elif key in (_SUBSCHEMA_LISTS | {"items"}) and isinstance(value, list):
             copy[key] = [_checked_dependency_schemas(item, validator_cls) for item in value]
         elif key in _SUBSCHEMA_MAPS and isinstance(value, dict):
             copy[key] = {
@@ -940,7 +959,7 @@ def _check_tool_schema_dialect(schema: dict[str, Any]) -> str:
         pattern = node.get("pattern")
         if isinstance(pattern, str):
             try:
-                re.compile(ecma_pattern(pattern))
+                re.compile(ecma_pattern(pattern), re.ASCII)
             except (re.error, ValueError, OverflowError, RecursionError) as exc:
                 raise DiscoveryError("invalid MCP tool JSON Schema") from exc
         pat_props = node.get("patternProperties")
@@ -948,7 +967,7 @@ def _check_tool_schema_dialect(schema: dict[str, Any]) -> str:
             for pat_key in pat_props:
                 if isinstance(pat_key, str):
                     try:
-                        re.compile(ecma_pattern(pat_key))
+                        re.compile(ecma_pattern(pat_key), re.ASCII)
                     except (re.error, ValueError, OverflowError, RecursionError) as exc:
                         raise DiscoveryError("invalid MCP tool JSON Schema") from exc
         if depth > 0:

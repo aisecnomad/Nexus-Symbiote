@@ -979,10 +979,14 @@ def _string_values(value: Any) -> list[str]:
 def _yaml_scalars(text: str) -> list[str]:
     import yaml
 
+    from nexus_symbiote.policy import bounded_flow_loader
+
     strings: list[str] = []
     flows: list[bool] = []
     depth = 0
-    for count, event in enumerate(yaml.parse(text), start=1):
+    for count, event in enumerate(
+        yaml.parse(text, Loader=bounded_flow_loader(max_depth=_MAX_YAML_FLOW_DEPTH)), start=1
+    ):
         if count > _MAX_YAML_EVENTS:
             raise ValueError("too many YAML events")
         if isinstance(event, yaml.ScalarEvent):

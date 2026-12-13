@@ -39,6 +39,12 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from packaging.utils import canonicalize_name
 
+from nexus_symbiote.core.binding import (
+    MIN_SOURCE_BINDING_KEY_LENGTH as _MIN_SOURCE_BINDING_KEY_LENGTH,
+)
+from nexus_symbiote.core.binding import (
+    SOURCE_BINDING_KEY_ENV as SOURCE_BINDING_KEY_ENV,
+)
 from nexus_symbiote.core.enums import (
     CapabilityClass,
     RiskSeverity,
@@ -546,8 +552,6 @@ _TRANSITIVE_RUNNERS = frozenset(
 # A change to either preimage requires a new profile and new test vectors.
 STATIC_CONFIG_HASH_PROFILE = "nexus-symbiote/mcp-static-config/v4"
 STATIC_VALUE_BINDING_PROFILE = "nexus-symbiote/mcp-static-values/v3"
-SOURCE_BINDING_KEY_ENV = "NEXUS_SYMBIOTE_SOURCE_BINDING_KEY"
-_MIN_SOURCE_BINDING_KEY_LENGTH = 32
 
 
 def _names(words: str) -> frozenset[str]:

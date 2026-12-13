@@ -47,7 +47,7 @@ _WAITING_OUTPUTS = 0
 OUTPUT_RESERVATIONS = 4
 _OUTPUT_RESERVATIONS = threading.BoundedSemaphore(OUTPUT_RESERVATIONS)
 _OUTPUT_WAIT_SECONDS = WORKER_STARTUP_SECONDS + WORKER_TIMEOUT_SECONDS
-_WORKER_COMMAND = (sys.executable, "-I", "-m", "nexus_symbiote.runtime_validation")
+_WORKER_COMMAND = (sys.executable, "-I", "-B", "-m", "nexus_symbiote.runtime_validation")
 _READY = b"ready\n"
 _VALID = b"valid\n"
 _INVALID = b"invalid\n"
@@ -278,6 +278,8 @@ def check_worker() -> None:
 
 
 def _run_worker(wire: bytes) -> bytes:
+    from nexus_symbiote.modes import OfflineViolation
+
     try:
         process = subprocess.Popen(  # noqa: S603
             list(_WORKER_COMMAND),
@@ -288,7 +290,7 @@ def _run_worker(wire: bytes) -> bytes:
             close_fds=True,
             start_new_session=True,
         )
-    except OSError as exc:
+    except (OSError, OfflineViolation) as exc:
         raise ValidationBudgetError(
             "offline input schema worker could not start", reason="validation-unavailable"
         ) from exc
@@ -433,6 +435,8 @@ def ecma_pattern(pattern: str) -> str:
             if repeated is not None:
                 captures.conditional.append(repeated)
             text = char if quantifier is None else quantifier.group()
+            if quantifier is not None:
+                _validate_quantifier_bounds(text)
             out.append(text)
             index += len(text)
             previous = "quantifier"
@@ -457,6 +461,8 @@ def ecma_pattern(pattern: str) -> str:
                 if end < 0:
                     raise re.error("unterminated group name")
                 name, index = pattern[index:end], end + 1
+                if not name or not name.isidentifier():
+                    raise re.error("group name is not a valid identifier")
             captures.open(prefix, name)
             out.append(prefix if name is None else f"(?P<{name}>")
             previous = ""
@@ -475,7 +481,40 @@ def ecma_pattern(pattern: str) -> str:
         out.append(_ANY if char == "." else r"\Z" if char == "$" else char)
         index += 1
     captures.finish()
-    return "".join(out)
+    translated = "".join(out)
+    try:
+        re.compile(translated, re.ASCII)
+    except RecursionError as exc:
+        raise re.error("pattern nests too deeply") from exc
+    except (OverflowError, ValueError) as exc:
+        raise re.error("pattern holds a number too large to compile") from exc
+    return translated
+
+
+_MAX_REPEAT = 2_147_483_647
+_CONTROL_ESCAPE_CODES = {
+    "b": 0x08,
+    "f": 0x0C,
+    "n": 0x0A,
+    "r": 0x0D,
+    "t": 0x09,
+    "v": 0x0B,
+}
+
+
+def _validate_quantifier_bounds(token: str) -> None:
+    parts = token[1:-1].split(",", 1)
+    if len(parts[0]) > 10 or (len(parts) == 2 and parts[1] and len(parts[1]) > 10):
+        raise re.error("pattern holds a number too large to compile")
+    low = int(parts[0])
+    if low > _MAX_REPEAT:
+        raise re.error("pattern holds a number too large to compile")
+    if len(parts) == 2 and parts[1]:
+        high = int(parts[1])
+        if high > _MAX_REPEAT:
+            raise re.error("pattern holds a number too large to compile")
+        if high < low:
+            raise re.error("min repeat greater than max repeat")
 
 
 class _Group:
@@ -511,6 +550,7 @@ class _Captures:
         # The captures of the group that closed last, which a quantifier repeats.
         self.repeated: tuple[int, int] | None = None
         self.lookbehinds = 0
+        self.max_depth = 0
         self.groups = [_Group(0, "", 1)]
 
     def open(self, prefix: str, name: str | None) -> None:
@@ -524,6 +564,10 @@ class _Captures:
             self.names[name] = number
         self.lookbehinds += prefix in _LOOKBEHINDS
         self.groups.append(_Group(number, prefix, self.count + 1))
+        depth = len(self.groups) - 1
+        if depth > 128:
+            raise re.error("pattern nests too deeply")
+        self.max_depth = max(self.max_depth, depth)
 
     def alternative(self) -> None:
         self.groups[-1].alternative = True
@@ -585,8 +629,8 @@ def _names_astral(pattern: str) -> bool:
     return any(code is not None and 0xD800 <= int(code, 16) <= 0xDFFF for code in codes)
 
 
-def _escape(pattern: str, index: int, *, in_class: bool, strict: bool) -> tuple[str, int]:
-    """Return the character escape at ``index`` unchanged and the index after it."""
+def _escape(pattern: str, index: int, *, in_class: bool, strict: bool) -> tuple[str, int, int]:
+    """Return the character escape at ``index``, its code point, and the index after it."""
     if index + 1 >= len(pattern):
         raise re.error("pattern ends with a backslash")
     escaped = pattern[index + 1]
@@ -598,8 +642,9 @@ def _escape(pattern: str, index: int, *, in_class: bool, strict: bool) -> tuple[
         end += width
         point = _surrogate_pair(pattern, index, end)
         if point is not None:
-            return f"\\U{point:08x}", end + 6
-    elif escaped in "0123456789":
+            return f"\\U{point:08x}", point, end + 6
+        return pattern[index:end], int(pattern[index + 2 : end], 16), end
+    if escaped in "0123456789":
         octal = escaped != "0" or (end < len(pattern) and pattern[end] in "0123456789")
         if strict and octal and (in_class or escaped == "0"):
             raise re.error("an octal escape is not valid with the u flag")
@@ -611,13 +656,25 @@ def _escape(pattern: str, index: int, *, in_class: bool, strict: bool) -> tuple[
             value = int(pattern[index + 1 : end], 8)
             if value > 0xFF:
                 raise re.error("octal escape is out of range")
-            return f"\\x{value:02x}", end
-    elif escaped.isascii() and escaped.isalpha():
-        if escaped not in "bfnrtv":
+            return f"\\x{value:02x}", value, end
+        if in_class and escaped in "89":
+            # Annex B NonOctalDecimalEscape inside [...] is the literal digit '8' or '9'.
+            return f"\\x{ord(escaped):02x}", ord(escaped), end
+        if not in_class and escaped == "0":
+            while end < min(len(pattern), index + 4) and pattern[end] in "01234567":
+                end += 1
+            value = int(pattern[index + 1 : end], 8)
+            if value > 0xFF:
+                raise re.error("octal escape is out of range")
+            return f"\\x{value:02x}", value, end
+        return pattern[index:end], ord(escaped), end
+    if escaped.isascii() and escaped.isalpha():
+        if escaped not in _CONTROL_ESCAPE_CODES:
             raise re.error("escape is not an ECMA-262 escape")
-    elif strict and escaped not in _IDENTITY_ESCAPES and not (in_class and escaped == "-"):
+        return pattern[index:end], _CONTROL_ESCAPE_CODES[escaped], end
+    if strict and escaped not in _IDENTITY_ESCAPES and not (in_class and escaped == "-"):
         raise re.error("an identity escape is not valid with the u flag")
-    return pattern[index:end], end
+    return pattern[index:end], ord(escaped), end
 
 
 def _surrogate_pair(pattern: str, index: int, end: int) -> int | None:
@@ -661,31 +718,36 @@ def _escape_outside_class(
         end = index + 2
         while end < len(pattern) and pattern[end] in "0123456789":
             end += 1
+        if end - (index + 1) > 10:
+            raise re.error("pattern holds a number too large to compile")
         number = int(pattern[index + 1 : end])
         captures.reference(number)
         return f"(?:\\{number})", end, "atom"
-    text, end = _escape(pattern, index, in_class=False, strict=strict)
+    text, _code, end = _escape(pattern, index, in_class=False, strict=strict)
     return text, end, "atom"
 
 
-def _class_atom(pattern: str, index: int, strict: bool) -> tuple[str, str, int]:
-    """Return one class atom as Python class text, its kind and the index after it.
+def _class_atom(pattern: str, index: int, strict: bool) -> tuple[str, str, int | None, int]:
+    """Return one class atom as Python class text, its kind, code point, and next index.
 
     The kind is "char" for one character, "set" for ``\\d``, ``\\w`` and ``\\s``,
     and "complement" for ``\\D``, ``\\W`` and ``\\S``, whose text is the set they
     exclude.
     """
     if pattern[index] != "\\":
-        return pattern[index], "char", index + 1
+        ch = pattern[index]
+        if ch in "[&-~|":
+            return f"\\{ch}", "char", ord(ch), index + 1
+        return ch, "char", ord(ch), index + 1
     escaped = pattern[index + 1 : index + 2]
     if escaped in _CLASS_ESCAPES:
-        return _CLASS_ESCAPES[escaped], "set", index + 2
+        return _CLASS_ESCAPES[escaped], "set", None, index + 2
     if escaped in _COMPLEMENTS:
-        return _COMPLEMENTS[escaped], "complement", index + 2
+        return _COMPLEMENTS[escaped], "complement", None, index + 2
     if escaped == "B":
         raise re.error("\\B has no meaning inside a character class")
-    text, end = _escape(pattern, index, in_class=True, strict=strict)
-    return text, "char", end
+    text, code, end = _escape(pattern, index, in_class=True, strict=strict)
+    return text, "char", code, end
 
 
 def _character_class(pattern: str, index: int, strict: bool) -> tuple[str, int]:
@@ -701,13 +763,15 @@ def _character_class(pattern: str, index: int, strict: bool) -> tuple[str, int]:
     while not pattern.startswith("]", index):
         if index >= len(pattern):
             raise re.error("unterminated character class")
-        low, kind, index = _class_atom(pattern, index, strict)
+        low, kind, low_code, index = _class_atom(pattern, index, strict)
         if pattern.startswith("-", index) and pattern[index + 1 : index + 2] not in ("", "]"):
-            high, high_kind, index = _class_atom(pattern, index + 1, strict)
-            if kind != "char" or high_kind != "char":
+            high, high_kind, high_code, index = _class_atom(pattern, index + 1, strict)
+            if kind != "char" or high_kind != "char" or low_code is None or high_code is None:
                 # Annex B reads [%-\w] as a union and the u flag rejects it; Python
                 # would read the expansion as a wider range, so refuse it.
                 raise re.error("a class escape cannot bound a character range")
+            if low_code > high_code:
+                raise re.error("bad character range")
             members.append(f"{low}-{high}")
         elif kind == "complement":
             complements.append(low)

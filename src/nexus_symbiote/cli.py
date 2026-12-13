@@ -551,13 +551,13 @@ def _project_root(value: str | Path, *, label: str) -> Path:
 
 def _require_binding_key() -> None:
     """A malformed operator key is a usage error, not a failure of the scanned files."""
-    from nexus_symbiote.scanners.mcp import _MIN_SOURCE_BINDING_KEY_LENGTH, SOURCE_BINDING_KEY_ENV
+    from nexus_symbiote.core.binding import MIN_SOURCE_BINDING_KEY_LENGTH, SOURCE_BINDING_KEY_ENV
 
     key = os.environ.get(SOURCE_BINDING_KEY_ENV, "")
-    if key and len(key) < _MIN_SOURCE_BINDING_KEY_LENGTH:
+    if key and len(key) < MIN_SOURCE_BINDING_KEY_LENGTH:
         raise click.UsageError(
             f"{SOURCE_BINDING_KEY_ENV} must contain at least "
-            f"{_MIN_SOURCE_BINDING_KEY_LENGTH} characters"
+            f"{MIN_SOURCE_BINDING_KEY_LENGTH} characters"
         )
 
 

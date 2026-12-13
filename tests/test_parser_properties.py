@@ -714,7 +714,15 @@ def test_safetensors_header_reader_bounds_length_prefix_and_payload(declared_len
 
 @given(st.text(max_size=64))
 @example("[1-0]")
+@example("a{5,2}")
 @example("a{4294967296}")
+@example("(?<1a>x)")
+@example("[[a]")
+@example("[a--b]")
+@example("[a&&b]")
+@example("[a~~b]")
+@example("[a||b]")
+@example(r"[\8]")
 @example(r"^\d+$")
 def test_ecma_regex_compiler_preserves_translations_or_reports_regex_error(pattern: str):
     from nexus_symbiote.runtime_validation import _EcmaRegex, ecma_pattern

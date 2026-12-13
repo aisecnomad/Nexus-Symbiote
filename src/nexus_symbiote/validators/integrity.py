@@ -12,6 +12,7 @@ from typing import Literal
 
 from nexus_symbiote import limits
 from nexus_symbiote.core.aibom import AIBOM
+from nexus_symbiote.core.binding import SOURCE_BINDING_KEY_ENV
 from nexus_symbiote.core.collection import is_imported, is_source_reference
 from nexus_symbiote.core.enums import SerializationSafety
 from nexus_symbiote.core.hashing import (
@@ -32,7 +33,7 @@ from nexus_symbiote.core.models import (
     PromptComponent,
     ToolComponent,
 )
-from nexus_symbiote.scanners.mcp import SOURCE_BINDING_KEY_ENV, MCPScanner
+from nexus_symbiote.scanners.mcp import MCPScanner
 from nexus_symbiote.scanners.model import (
     ModelPackages,
     memoized,

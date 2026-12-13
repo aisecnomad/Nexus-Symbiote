@@ -130,12 +130,18 @@ def test_token_tail_stripping_scales_linearly() -> None:
     # characters, a "!", and more of them. Each start in the first run reads up to the "!"
     # under a ``[...]+$`` pattern, so that run costs its square; ``rstrip`` stops at the "!".
     # The text's length is fixed, so linear work keeps a ratio near 1 (quadratic: 4.6 to 5).
-    def strip(scale: int) -> None:
+    # Prepare both inputs outside the timed operation and sample each size three times.
+    cases = {}
+    for scale in (1, 4):
         run = 480 * scale
-        text = "a" * run + "!" + "b" * (2100 - run)
-        assert _clean_text(text).startswith("a" * run + "!...")
+        prefix = "a" * run + "!"
+        cases[scale] = (prefix + "b" * (2100 - run), prefix + "...")
 
-    assert scaling_ratio(strip, factor=4) < 2.5
+    def strip(scale: int) -> None:
+        text, expected = cases[scale]
+        assert _clean_text(text).startswith(expected)
+
+    assert scaling_ratio(strip, factor=4, repeats=3) < 2.5
 
 
 def _loaded_server(
@@ -224,14 +230,15 @@ sys.addaudithook(_guard)
 
 @pytest.mark.parametrize(("name", "args"), _TOOLS)
 def test_every_tool_is_offline_and_read_only(name: str, args: dict[str, Any]) -> None:
-    server = _hostile_server()
-    _Writes.seen.clear()
-    _Writes.active = True
-    try:
-        with enforce(Mode.OFFLINE):
-            result = _call(server, name, args)
-    finally:
-        _Writes.active = False
+    # Entering offline mode first imports urllib3, which probes local IPv6 support.
+    # Audit both server construction and the tool call under the active guard.
+    with enforce(Mode.OFFLINE):
+        _Writes.seen.clear()
+        _Writes.active = True
+        try:
+            result = _call(_hostile_server(), name, args)
+        finally:
+            _Writes.active = False
     assert _Writes.seen == []
     assert result["isError"] is False
 

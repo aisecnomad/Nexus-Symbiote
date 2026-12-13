@@ -326,10 +326,10 @@ class Config:
                 for verifier_rel in raw_verifiers
             )
             trusted_verifiers = tuple(Path(verifier_rel) for verifier_rel in raw_verifiers)
-        from nexus_symbiote.scanners.mcp import (
-            _MIN_SOURCE_BINDING_KEY_LENGTH,
-            SOURCE_BINDING_KEY_ENV,
+        from nexus_symbiote.core.binding import (
+            MIN_SOURCE_BINDING_KEY_LENGTH as _MIN_SOURCE_BINDING_KEY_LENGTH,
         )
+        from nexus_symbiote.core.binding import SOURCE_BINDING_KEY_ENV
 
         supplied_key = env.get("SYMBIOTE_SOURCE_BINDING_KEY", "")
         inherited_key = env.get(SOURCE_BINDING_KEY_ENV, "")
@@ -625,10 +625,10 @@ def _announce(config: Config) -> None:
         _annotate("notice", "collection limits set by the limits input: " + config.limits)
     if config.baseline is None:
         _say("  drift gate: not configured (set reviewed-baseline to fail on drift)")
-        from nexus_symbiote.scanners.mcp import (
-            _MIN_SOURCE_BINDING_KEY_LENGTH,
-            SOURCE_BINDING_KEY_ENV,
+        from nexus_symbiote.core.binding import (
+            MIN_SOURCE_BINDING_KEY_LENGTH as _MIN_SOURCE_BINDING_KEY_LENGTH,
         )
+        from nexus_symbiote.core.binding import SOURCE_BINDING_KEY_ENV
 
         inherited = os.environ.get(SOURCE_BINDING_KEY_ENV, "")
         if len(config.binding_key or inherited) < _MIN_SOURCE_BINDING_KEY_LENGTH:
