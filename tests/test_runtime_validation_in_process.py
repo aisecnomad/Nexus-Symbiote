@@ -88,6 +88,9 @@ CASES = [
     ("python-only-quantifier", string(r"^a{,2}$"), {"v": "a{,2}"}, "schema-invalid"),
     ("identity-escape", string(r"^\/$"), {"v": "/"}, "valid"),
     ("invalid-pattern", string("(unclosed"), {"v": "x"}, "schema-invalid"),
+    ("descending-range", string("[1-0]"), {"v": "1"}, "schema-invalid"),
+    ("range-boundary", string("[0-1]"), {"v": "1"}, "valid"),
+    ("outside-range", string("[0-1]"), {"v": "2"}, "arguments-invalid"),
     (
         "pattern-properties",
         {"type": "object", "patternProperties": {"^a$": {}}, "additionalProperties": False},

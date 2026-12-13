@@ -453,7 +453,7 @@ on the local filesystem.
 ### Scope of a repository baseline
 
 `scan` and `baseline` assess the supported static files in one repository.
-All eight collectors must finish for the default gate to pass. A successful
+All built-in collectors must finish for the default gate to pass. A successful
 search can find zero matching files. Git metadata, dependency directories and
 virtual environments are outside the built-in scope. The inventory lists those
 patterns under `exclusions`. Unreadable files, unsupported declarations and

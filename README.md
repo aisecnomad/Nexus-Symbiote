@@ -47,7 +47,9 @@ pip install "nexus-symbiote[sigstore]"  # Sigstore signature verification only
 pip install "nexus-symbiote[cyclonedx]" # CycloneDX schema validation only
 ```
 
-Requires Python 3.11–3.14 on Linux or macOS (Windows fails closed by design; see [platforms](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/SECURITY.md#platforms)). Commands marked `(0.3.0)` below require `0.3.0+` or a [reviewed source checkout](#install-from-reviewed-source). For security-critical deployments, see [verified installation](#verified-installation) (attestation-checked wheels and hash-locked dependencies). For contributors: `make install-locked` (see [CONTRIBUTING.md](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/CONTRIBUTING.md)).
+Requires Python 3.11–3.14 on Linux or macOS. Windows fails closed by design (see [platforms](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/SECURITY.md#platforms)). For deployments, use the [verified installation](#verified-installation). Contributors can use `make install-locked` (see [CONTRIBUTING.md](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/CONTRIBUTING.md)).
+
+**Choose the matching guide.** The [published v0.2.0 release](https://pypi.org/project/nexus-symbiote/0.2.0/) has eight collectors. This page describes the development tree. Use a [reviewed source checkout](#install-from-reviewed-source) for the ninth collector (`source`) and commands marked `(0.3.0)` until that version ships. When upgrading from v0.2.0, collect and review a new baseline. An older inventory lacks the ninth collector's status and fails the default coverage check.
 
 ### Try it in 60 seconds
 
@@ -225,22 +227,25 @@ For security-critical deployments, use an attestation-verified wheel or reviewed
 
 ### Install a verified release
 
-Requires Python 3.11–3.14, git, curl, and the [GitHub CLI](https://cli.github.com/) (`gh auth login`). Downloads the published `v0.3.0` wheel, verifies its GitHub build attestation against the signed `v0.3.0` tag commit, and installs the hash-locked runtime:
+Run the whole block in Bash in a new, private directory. It requires Python 3.11–3.14, git, curl and the [GitHub CLI](https://cli.github.com/) (`gh auth login`). It checks that the annotated `v0.2.0` tag resolves to the [published commit](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/releasing.md#release-record), verifies the wheel's build attestation for that commit and installs its hash-locked dependencies.
 
 ```bash
 (
   set -euo pipefail
-  python3 -m venv --clear .venv
-  commit="$(git ls-remote https://github.com/aisecnomad/Nexus-Symbiote.git 'refs/tags/v0.3.0^{}' | cut -f1)"
-  test -n "$commit" || { echo "tag v0.3.0 not found" >&2; exit 1; }
-  .venv/bin/python -m pip download --no-deps --only-binary=:all: nexus-symbiote==0.3.0 -d dist
-  gh attestation verify dist/nexus_symbiote-0.3.0-py3-none-any.whl --repo aisecnomad/Nexus-Symbiote \
+  for path in .venv dist requirements-action.lock; do
+    [[ ! -e "$path" && ! -L "$path" ]] || { echo "Use a fresh directory" >&2; exit 1; }
+  done
+  commit="$(git ls-remote https://github.com/aisecnomad/Nexus-Symbiote.git 'refs/tags/v0.2.0^{}' | cut -f1)"
+  test "$commit" = 5be645f2baef2f300ad983ce45992b2dd164b434 || { echo "Missing or unexpected v0.2.0 tag" >&2; exit 1; }
+  python3 -m venv .venv
+  .venv/bin/python -m pip download --no-deps --only-binary=:all: nexus-symbiote==0.2.0 -d dist
+  gh attestation verify dist/nexus_symbiote-0.2.0-py3-none-any.whl --repo aisecnomad/Nexus-Symbiote \
     --signer-workflow aisecnomad/Nexus-Symbiote/.github/workflows/release.yml \
     --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
   curl -fsSL -o requirements-action.lock \
     "https://raw.githubusercontent.com/aisecnomad/Nexus-Symbiote/$commit/requirements-action.lock"
   .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-action.lock
-  .venv/bin/python -m pip install --no-deps dist/nexus_symbiote-0.3.0-py3-none-any.whl
+  .venv/bin/python -m pip install --no-deps dist/nexus_symbiote-0.2.0-py3-none-any.whl
   .venv/bin/nexus-symbiote --version
 )
 ```
