@@ -4,6 +4,12 @@ Notable changes to Nexus SymBiote, newest release first. Follows [Keep a Changel
 
 ## [Unreleased]
 
+### Security
+
+- **Container image takes Debian security updates at build time:** the runtime stage of the `Dockerfile` runs `apt-get upgrade` on the pinned base and keeps no apt lists. The base published for 0.3.0 (`python:3.12.16-slim-trixie@sha256:5b5fe805…6ec15016`) still ships `libzstd1 1.5.7+dfsg-1` (DSA-6657-1, fixed in `1.5.7+dfsg-1+deb13u1`) and `passwd`/`login.defs 1:4.17.4-2` (DSA-6661-1, fixed in `1:4.17.4-2+deb13u1`); the image now carries the fixed versions. Its Debian packages now depend on the archive at build time, so two builds of one commit can differ there.
+
+### Changed
+
 - Collect model declarations from supported JS, TypeScript, Go and deployment files. Link compiled LangGraph workflows to statically resolved imported tool lists. Broader file selection consumes the existing source budget and may surface new gaps.
 - Inventory Python MCP tool lists, imported TypeScript and JavaScript registration helpers, and named Go SDK tools. Review added declarations and coverage gaps before replacing a drift baseline. Runtime dispatch still requires separate evidence.
 - Pin the verified installation example to the published 0.2.0 tag and commit. Keep the nine-collector source build and its baseline migration separate.

@@ -15,6 +15,10 @@ The [`Dockerfile`](../Dockerfile) installs into a virtual environment on the Deb
   followed by `pip check`;
 - the release wheel with `--no-index --no-deps`, so nothing else is resolved.
 
+The runtime stage then runs `apt-get upgrade` on the base, so the image carries the
+Debian security updates published when it was built, including ones newer than the
+pinned base.
+
 The build context holds only the `Dockerfile`, the lock and the wheel. The image runs as
 the unprivileged user and group 10001, its installed environment is owned by root, and
 its entry point is `nexus-symbiote`. The CLI is offline unless `--live` is given; the image cannot
@@ -66,8 +70,9 @@ The scan of the demo agent in the image writes the same bytes as
 
 - The image is built for `linux/amd64` only.
 - The base image changes only when a reviewed pull request moves its digest; Dependabot
-  proposes those. A published image is not rebuilt when its base gets a fix, so take the
-  next release's image.
+  proposes those. Its Debian packages are whatever `deb.debian.org` served when the image
+  was built, so two builds of the same commit can differ there. A published image is not
+  rebuilt when Debian publishes a fix, so take the next release's image.
 - The release pushes the image after the PyPI upload. An image job that is run again
   pushes a new digest under the same tag, which is why the commands above verify and run
   a digest.

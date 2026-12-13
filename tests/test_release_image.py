@@ -233,3 +233,12 @@ def test_the_image_user_owns_its_group_and_the_label_names_every_license():
     assert "--user-group" not in text
     license_ = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["license"]
     assert re.findall(r"org\.opencontainers\.image\.licenses=\"([^\"]*)\"", text) == [license_]
+
+
+def test_the_runtime_stage_takes_debian_security_updates_and_keeps_no_apt_lists():
+    runtime = (ROOT / "Dockerfile").read_text().split("\nFROM ")[-1]
+    [upgrade] = [step for step in runtime.split("\nRUN ")[1:] if "apt-get" in step]
+    assert upgrade.startswith("apt-get update \\\n")
+    assert "apt-get upgrade --yes --no-install-recommends" in upgrade
+    assert upgrade.rstrip().endswith("&& rm -rf /var/lib/apt/lists/*")
+    assert runtime.index("apt-get upgrade") < runtime.index("groupadd") < runtime.index("\nUSER ")
