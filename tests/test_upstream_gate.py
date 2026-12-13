@@ -99,8 +99,24 @@ def test_invalid_manifest_rejected_before_network(tmp_path, monkeypatch, gate):
     path.write_bytes(gate.MANIFEST.read_bytes() + b"\n")
     monkeypatch.setattr(gate, "MANIFEST", path)
     monkeypatch.setattr(gate, "fetch", lambda *_: pytest.fail("unexpected fetch"))
-    with pytest.raises(ValueError, match="manifest"):
-        gate.main(["--fetch", "--out", str(tmp_path / "out.json")])
+    out = tmp_path / "out.json"
+    assert gate.main(["--fetch", "--out", str(out)]) == 1
+    assert json.loads(out.read_bytes())["failed_stage"] == "manifest"
+
+
+def test_fetch_timeout_cannot_be_mistaken_for_a_clean_scan(tmp_path, monkeypatch, gate):
+    def timeout(_):
+        raise subprocess.TimeoutExpired("git", 120)
+
+    monkeypatch.setattr(gate, "fetch", timeout)
+    monkeypatch.setattr(gate, "run", lambda *_: pytest.fail("unexpected scan"))
+    out = tmp_path / "out.json"
+    assert gate.main(["--fetch", "--out", str(out)]) == 1
+    assert json.loads(out.read_bytes()) == {
+        "passed": False,
+        "failed_stage": "fetch",
+        "error_type": "TimeoutExpired",
+    }
 
 
 def test_fetch_is_pinned_bare_and_credential_free(tmp_path, monkeypatch, gate):

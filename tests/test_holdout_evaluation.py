@@ -173,6 +173,7 @@ def test_freeze_binds_exact_files_and_prediction_inputs(study, tmp_path):
             {"cases": {**cases, "a": {**cases["a"], **bad}}}
             for bad in (
                 {"status": "good"},
+                {"status": "unknown", "tools": ["ping"]},
                 {"snapshot_sha256": "9" * 64},
                 {"tools": ["ping", "ping"]},
                 {"tools": [""]},

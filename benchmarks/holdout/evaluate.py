@@ -137,6 +137,8 @@ def score(manifest: dict, labels: dict[str, Labels], pin: str, predictions: Path
         if observed.snapshot_sha256 != sample["snapshot_sha256"]:
             raise ValueError("Prediction snapshot mismatch")
         tools = set(observed.tools)
+        if observed.status == "unknown" and tools:
+            raise ValueError("An unobserved case cannot supply tool predictions")
         if len(tools) != len(observed.tools):
             raise ValueError("Duplicate predicted tool")
         counts = score_tools(

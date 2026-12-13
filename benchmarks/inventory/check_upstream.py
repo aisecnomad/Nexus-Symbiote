@@ -144,21 +144,30 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "--installed requires isolated Python and a package installed in this environment"
         )
-    cases()
-    with tempfile.TemporaryDirectory() as temp:
-        snapshots = args.snapshots
-        if args.fetch:
-            snapshots = Path(temp).resolve()
-            fetch(snapshots)
-        result = run(snapshots)
-    failures = verify(result)
-    report = {"passed": not failures, "failed_cases": failures, "result": result}
+    stage = "manifest"
+    try:
+        cases()
+        with tempfile.TemporaryDirectory() as temp:
+            snapshots = args.snapshots
+            if args.fetch:
+                stage = "fetch"
+                snapshots = Path(temp).resolve()
+                fetch(snapshots)
+            stage = "collection"
+            result = run(snapshots)
+        stage = "verification"
+        failures = verify(result)
+        report = {"passed": not failures, "failed_cases": failures, "result": result}
+        if failures:
+            print("Upstream inventory failed on " + ", ".join(failures), file=sys.stderr)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        # Preserve a failed run for the evidence upload, without copying source or paths.
+        report = {"passed": False, "failed_stage": stage, "error_type": type(exc).__name__}
+        print(f"Upstream inventory failed during {stage} ({type(exc).__name__})", file=sys.stderr)
     write_output_file(
         args.out, json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
     )
-    if failures:
-        print("Upstream inventory failed on " + ", ".join(failures), file=sys.stderr)
-    return int(bool(failures))
+    return int(not report["passed"])
 
 
 if __name__ == "__main__":
