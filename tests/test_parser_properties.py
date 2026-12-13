@@ -713,15 +713,40 @@ def test_safetensors_header_reader_bounds_length_prefix_and_payload(declared_len
 
 
 @given(st.text(max_size=64))
-def test_ecma_regex_translator_compiles_or_raises_value_error(pattern):
-    from nexus_symbiote.runtime_validation import ecma_pattern
+@example("[1-0]")
+@example("a{4294967296}")
+@example(r"^\d+$")
+def test_ecma_regex_compiler_preserves_translations_or_reports_regex_error(pattern: str):
+    from nexus_symbiote.runtime_validation import _EcmaRegex, ecma_pattern
 
+    # The translator can leave syntax checks such as range ordering to re.compile.
+    # Check the worker's error contract without running arbitrary expressions here.
+    compiler = _EcmaRegex()
     try:
-        translated = ecma_pattern(pattern)
-    except (ValueError, re.error):
+        expected = re.compile(ecma_pattern(pattern), re.ASCII)
+    except (re.error, ValueError, OverflowError):
+        with pytest.raises(re.error):
+            compiler.compile(pattern)
         return
-    compiled = re.compile(translated)
-    assert compiled.search("sample-123") is None or True
+    compiled = compiler.compile(pattern)
+    assert compiled.pattern == expected.pattern
+    assert compiled.flags == expected.flags
+
+
+@given(st.integers(0, 9), st.integers(0, 9), st.integers(0, 9))
+@example(1, 0, 1)
+@example(0, 1, 1)
+@example(0, 1, 2)
+def test_ecma_digit_ranges_are_inclusive_or_rejected(low: int, high: int, digit: int):
+    from nexus_symbiote.runtime_validation import _EcmaRegex
+
+    compiler = _EcmaRegex()
+    pattern = f"[{low}-{high}]"
+    if low > high:
+        with pytest.raises(re.error):
+            compiler.compile(pattern)
+    else:
+        assert (compiler.search(pattern, str(digit)) is not None) == (low <= digit <= high)
 
 
 @given(
@@ -752,7 +777,7 @@ READER_PROPERTY_MAP: dict[str, object] = {
     "jsonc_mcp": test_jsonc_mcp_reader_handles_comments_and_trailing_commas_cleanly,
     "gguf_header": test_gguf_header_reader_bounds_arbitrary_bytes_without_unhandled_exception,
     "safetensors_header": test_safetensors_header_reader_bounds_length_prefix_and_payload,
-    "ecma262_regex": test_ecma_regex_translator_compiles_or_raises_value_error,
+    "ecma262_regex": test_ecma_regex_compiler_preserves_translations_or_reports_regex_error,
     "typescript_mcp": test_typescript_mcp_reader_collects_literal_sdk_registrations_without_executing,
 }
 

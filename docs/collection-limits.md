@@ -108,12 +108,12 @@ deadline. Keep an external job timeout for the complete operation.
 
 ### Source files the mcp collector searches
 
-The mcp collector searches Python files and TypeScript and JavaScript files
+The mcp collector searches Go files (except `*_test.go`), Python files and TypeScript and JavaScript files
 (`.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`, `.cjs` and `.jsx`) at any depth
 outside directories named `tests`, `test`, `dist`, `build`, `docs`, `benchmarks`
 and `examples` (and `__tests__` for TypeScript and JavaScript servers), other than
 declaration files (`.d.ts`, `.d.mts`, `.d.cts`) and scripts named with `.spec.` or
-`.test.` before their suffix, root files first. A file that a configured server's
+`.test.` before their suffix, root files first. For Python and JavaScript or TypeScript, a file that a configured server's
 `command` or `args` names is searched wherever it is and whatever its name: a
 path such as `examples/srv.py`, an extensionless path such as `examples/server`
 (with each source suffix, or as a directory's `index` script or `__main__.py`), or a
@@ -127,6 +127,9 @@ is read as a stream under
 `source-scan-bytes`, in the text the language's own tools read, and only
 candidates are parsed:
 
+- A Go candidate names `github.com/modelcontextprotocol/go-sdk/mcp` or
+  `github.com/mark3labs/mcp-go/`. The reader limits work to 100,000 tokens
+  and 1,000 tool declarations per file.
 - A Python file is a candidate when it contains `mcp`, `MCPClient`, `MCPServer`,
   `FastMCP`, `StdioServerParameters`, `sse_client`, `stdio_client`,
   `streamablehttp_client`, `streamable_http_client`, `websocket_client` or the name of

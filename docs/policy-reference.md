@@ -43,7 +43,7 @@ A checkout that requests a stricter assurance level and a higher risk threshold 
 ```yaml
 version: "1.0"
 scan:
-  scanners: ["mcp", "model", "prompt", "rag", "registry", "shadowscan", "a2a", "ide_agents"]
+  scanners: ["mcp", "model", "prompt", "rag", "registry", "shadowscan", "a2a", "ide_agents", "source"]
   exclude_paths: ["node_modules", ".git", "__pycache__", ".venv"]
   failure_mode: "error"
 risk:
@@ -66,7 +66,7 @@ output:
 | Key | Default | Effect |
 | --- | --- | --- |
 | `version` | `"1.0"` | Policy format version (`"1.0"` only). |
-| `scan.scanners` | all 8 collectors | Collectors `scan` runs. Omitted collectors record `unknown` (partial coverage → scan/risk gates fail) and report as weakened. `--scanner` overrides per run. |
+| `scan.scanners` | all built-in collectors | Collectors `scan` runs. Omitted collectors record `unknown` (partial coverage → scan/risk gates fail) and report as weakened. `--scanner` overrides per run. |
 | `scan.exclude_paths` | `node_modules`, `.git`, `__pycache__`, `.venv` | Root-relative paths skipped. The built-in names plus `venv` are always skipped (inside a skill/command/rule/subagent dir they record a coverage gap). Extra entries that match files record `surfaces_excluded`, fail gates, and report as weakened. Absolute paths and `..` are refused. |
 | `scan.failure_mode` | `"error"` | `"report-only"` exits 0 regardless of scan gate outcome (except `scan --check` still exits 1 on unverified ShadowScan discovery). Reported as weakened. |
 | `risk.fail_threshold` | `50.0` | Fails the risk gate when the uncapped weight sum (critical 10, high 7, medium 4, low 1, info 0) reaches this value. Must be positive; higher values report as weakened. Overridden by `risk --threshold` or Action `risk-threshold` (0–100; `0` passes `--no-score-threshold`). |

@@ -19,7 +19,7 @@ nexus-symbiote scan examples/demo-agent -o demo.aibom.json
 nexus-symbiote summary demo.aibom.json
 ```
 
-All eight collectors complete and record 11 components across 9 types. The scan passes the default gate (exit `0`) with a risk warning: score 41, below the default fail threshold of 50, from three high, four medium and four low findings:
+All nine collectors complete and record 11 components across 9 types. The scan passes the default gate (exit `0`) with a warning for risk score 41, below the default fail threshold of 50. The score comes from three high, four medium and four low findings.
 
 | Severity | Component | Finding |
 | --- | --- | --- |

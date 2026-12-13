@@ -80,7 +80,10 @@ as described below.
    changes only versions and records. Check that `NATIVE_SPEC_VERSION` in
    `core/models.py` has its schema digest pinned in `tests/test_native_contract.py`:
    that digest freezes when this release, the first to ship the version, is tagged,
-   and any later schema change needs a new spec version.
+   and any later schema change needs a new spec version. Keep the README's
+   verified installation pinned to the last published release throughout
+   preparation and rehearsal. Mark any candidate-only features as requiring
+   reviewed source.
 2. Freeze `main`: after the release pull request merges, merge nothing else until
    the `pypi` run is approved. `workflow_dispatch --ref main` builds whatever `main`
    is at dispatch time and the preflight requires that exact head, so a Dependabot
@@ -148,8 +151,8 @@ as described below.
    fix needs a new version number. A pre-release such as `0.1.0rc2` is not a valid
    successor: it sorts before `0.1.0` and would not satisfy `nexus-symbiote==0.1.0`.
    Bump to the next patch version, rehearse it, and publish that version.
-4. Tag the release commit before publishing, so that the README's verified install
-   works from the moment the package appears. A repository administrator creates a
+4. Tag the release commit before publishing so users can verify the new wheel
+   from the moment the package appears. A repository administrator creates a
    signed, annotated tag and pushes it using their own authenticated identity:
 
    ```bash
@@ -197,7 +200,13 @@ as described below.
    [container image](container-image.md#verify-and-run-a-published-image)).
 
    Do not claim publication succeeded until the package index and the source revision
-   agree.
+   agree. After verification, prepend the production version and full release
+   commit to the [release record](#release-record). In the same follow-up PR,
+   update the README's verified installation, feature availability and the
+   version and commit in `tests/test_readme_verified_install.py`. Run the block
+   in a fresh directory against PyPI and check the installed version. The
+   offline tests replay the block with stand-ins for external tools and cannot
+   establish publication on their own.
 7. Publish the GitHub release and its evidence. The run's artifacts expire after 90
    days; the release keeps them:
 
@@ -404,7 +413,7 @@ verified below.
 ## Release record
 
 - **0.2.0.** `release.yml` (environment `pypi`) published the wheel and sdist to
-  PyPI on 2026-11-25 at 18:56 UTC from the release commit `5be645f`, 25 hours and
+  PyPI on 2026-11-25 at 18:56 UTC from the release commit `5be645f2baef2f300ad983ce45992b2dd164b434`, 25 hours and
   30 minutes after it merged and 18 hours and 42 minutes after the TestPyPI
   rehearsal. The publishing run (`45671527287`) passed its preflight: branch
   protection, `Verified CI` for the exact commit, the release-tag ruleset, the

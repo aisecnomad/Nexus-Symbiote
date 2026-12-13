@@ -21,7 +21,7 @@ cover.
                            trusted attestation keys
                                       │
                                       v
- checkout ──> confined reader ──> 8 collectors ──> AgentBOM ──┬──> validate, risk, digest
+ checkout ──> confined reader ──> 9 collectors ──> AgentBOM ──┬──> validate, risk, digest
  (untrusted)  utils/confined.py   scanners/        (native    ├──> diff, summary, blast-radius
                                                     JSON)     ├──> graph, crosswalk, minimum-elements
                                                               ├──> attest, export-inventory

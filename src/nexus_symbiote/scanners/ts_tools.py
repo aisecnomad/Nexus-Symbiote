@@ -37,7 +37,7 @@ import warnings
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote, unquote
 
 if TYPE_CHECKING:
@@ -48,6 +48,7 @@ from nexus_symbiote.core.hashing import hash_bytes
 from nexus_symbiote.core.models import ClaimEvidence, MCPServerComponent, ToolComponent
 from nexus_symbiote.limits import Bound
 from nexus_symbiote.scanners.base import KnownValues, ScanResult, declared_server_name
+from nexus_symbiote.scanners.source_references import unchanged_by_redaction
 from nexus_symbiote.scanners.tool_capabilities import (
     EVIDENCE,
     UNCLASSIFIED,
@@ -694,6 +695,9 @@ def _bindings(index: _Index, root: Node) -> _Declarations:
             )
             for parameter in _pattern_names(parameters):
                 bind(node, parameter, "parameter", node)
+        elif node.type == "class" and (name := node.child_by_field_name("name")):
+            # The class expression name shadows an outer binding only inside the class.
+            bind(node, _name(name), "other", node)
         elif node.type in {"class_declaration", "enum_declaration"}:
             bind(index.scope(parent), _name(node.child_by_field_name("name")), "other", node)
         elif node.type == "catch_clause":
@@ -766,6 +770,10 @@ class _Resolver:
 
     def bind(self, scope: Node, name: str, value: object) -> None:
         self.bindings[(scope.id, name)] = value
+
+    def bound_in(self, node: Node, scope: Node) -> bool:
+        """True only if this identifier refers to a declaration in the given scope."""
+        return self._targets.get(node.id) == (scope.id, _name(node))
 
     def lookup(self, node: Node | None) -> object:
         """The value of the binding an identifier refers to, or None when it is unbound."""
@@ -1214,8 +1222,23 @@ def _sdk_constructor(callee: Node | None, resolver: _Resolver) -> bool:
     return resolver.lookup(callee) == "sdk"
 
 
+class _HelperDiscovery(Protocol):
+    """The parser only reports calls. Cross-file resolution belongs to the caller."""
+
+    def discover(self, path: Path, index: _Index, resolver: _Resolver, result: ScanResult) -> None:
+        """Queue local imports called with a server bound in this parsed module."""
+
+    def defer_receiver(self, path: Path, offset: int, gap: str) -> bool:
+        """Return true if the caller will reconcile this exact call or report its gap."""
+
+
 def collect_typescript_source(
-    path: Path, content: bytes, result: ScanResult, known: KnownValues | None = None
+    path: Path,
+    content: bytes,
+    result: ScanResult,
+    known: KnownValues | None = None,
+    *,
+    helpers: _HelperDiscovery | None = None,
 ) -> None:
     """Collect one candidate server file; every refusal is a scan failure naming why.
 
@@ -1223,7 +1246,7 @@ def collect_typescript_source(
     """
     location = path.as_posix()
     try:
-        _collect_source(content, path, result, known)
+        _collect_source(content, path, result, known, helpers)
     except ImportError:
         result.scan_failures.append(
             f"{location}: TypeScript MCP parser dependency unavailable or incompatible"
@@ -1352,9 +1375,7 @@ def typescript_literal_separators(source: bytes, suffix: str) -> frozenset[int]:
     return frozenset(inside)
 
 
-def _collect_source(
-    content: bytes, path: Path, result: ScanResult, known: KnownValues | None
-) -> None:
+def _parse_index(content: bytes, path: Path, result: ScanResult) -> _Index | None:
     text = source_text(content)
     # The parser reads UTF-8; the file digest stays that of the bytes as stored.
     source = content if content[:2] not in UTF16_BYTE_ORDER_MARKS else text.encode("utf-8")
@@ -1365,7 +1386,7 @@ def _collect_source(
     if root.has_error:
         if javascript:
             result.surfaces_excluded.append(f"{location}: {_UNPARSED_JAVASCRIPT}")
-            return
+            return None
         raise _RefusedError("invalid TypeScript syntax")
     index = _index(root, limits.bound("ts-nodes"), source=source, javascript=javascript)
     if javascript:
@@ -1375,7 +1396,22 @@ def _collect_source(
             result.surfaces_excluded.append(
                 f"{location}:{reading.start_point.row + 1} ({_TYPE_READING})"
             )
-            return
+            return None
+    return index
+
+
+def _collect_source(
+    content: bytes,
+    path: Path,
+    result: ScanResult,
+    known: KnownValues | None,
+    helpers: _HelperDiscovery | None,
+) -> None:
+    index = _parse_index(content, path, result)
+    if index is None:
+        return
+    root = index.nodes[0]
+    location = path.as_posix()
     found = _bindings(index, root)
     bindings = found.bindings
     resolver = _Resolver(root, bindings)
@@ -1540,9 +1576,13 @@ def _collect_source(
             continue
         binding = resolver.lookup(receiver_node)
         if not isinstance(binding, tuple):
-            result.surfaces_excluded.append(
-                f"{location}:{node.start_point.row + 1} (unresolved MCP registration receiver)"
-            )
+            gap = f"{location}:{node.start_point.row + 1} (unresolved MCP registration receiver)"
+            if (
+                binding != "parameter"
+                or helpers is None
+                or not helpers.defer_receiver(path, node.start_byte, gap)
+            ):
+                result.surfaces_excluded.append(gap)
             continue
         registrations += 1
         if registrations > MAX_REGISTRATIONS:
@@ -1561,61 +1601,86 @@ def _collect_source(
                 f"{location}:{node.start_point.row + 1} (unsupported MCP registration scope or ordering)"
             )
             continue
-        arguments = node.child_by_field_name("arguments")
-        values = _parts(arguments) if arguments is not None else []
-        arg = values[0] if values else None
-        name = _value(arg)[1:-1] if arg is not None and arg.type == "string" else ""
-        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name):
-            result.surfaces_excluded.append(
-                f"{location}:{node.start_point.row + 1} (unresolved MCP tool name)"
-            )
-            continue
-        ref = f"tool:{server.bom_ref}/{name}"
-        if ref in server.tool_refs:
-            result.scan_failures.append(
-                f"{location}:{node.start_point.row + 1} (duplicate MCP tool registration)"
-            )
-            continue
-        from nexus_symbiote.scanners.prompt import detect_invisible_characters
-
-        raw_source = _registration_literal_text(arguments)
-        decoded_source = _decode_js_unicode_escapes(raw_source) if "\\" in raw_source else None
-        tool_risks = detect_invisible_characters(
-            raw_source,
-            f"{location}:{node.start_point.row + 1} ({name})",
-            decoded=decoded_source,
-        )
-        tool = ToolComponent(
-            bom_ref=ref,
-            name=name,
-            mcp_server_ref=server.bom_ref,
-            source_path=location,
-            risks=tool_risks,
-            properties={
-                "declaration_line": node.start_point.row + 1,
-                "method": "typescript-ast",
-                "collection_mode": "static-source-declaration",
-                "registration_source_sha256": hash_bytes(node.text or b""),
-                "source_sha256": file_digest,
-            },
-            claims={
-                "tool_definition": ClaimEvidence(
-                    method="not-collected",
-                    scope="source-declaration",
-                    unknown_reason="Only the literal registration name was collected; the effective descriptor is unobserved",
-                )
-            },
-        )
-        server.tool_refs.append(ref)
-        server.tool_count += 1
-        components.append(tool)
-        handler = _operand(values[-1]) if len(values) > 1 else None
-        if handler is not None and handler.type in _HANDLER_TYPES:
-            # The inline handler is the body the registration binds; a handler bound
-            # elsewhere is not followed and the tool stays unknown.
-            handlers.append((tool, handler, node.start_point.row + 1))
+        tool = _register_tool(node, server, location, file_digest, result, handlers, known=known)
+        if tool is not None:
+            components.append(tool)
     _classify_handlers(index, handlers, location, result)
     result.components.extend(components)
+    if servers and helpers is not None:
+        helpers.discover(path, index, resolver, result)
+
+
+def _register_tool(
+    node: Node,
+    server: MCPServerComponent,
+    location: str,
+    file_digest: str,
+    result: ScanResult,
+    handlers: list[tuple[ToolComponent, Node, int]],
+    *,
+    via_helper: bool = False,
+    known: KnownValues | None = None,
+) -> ToolComponent | None:
+    """Apply the same name, digest, handler and duplicate checks to both registration forms."""
+    arguments = node.child_by_field_name("arguments")
+    values = _parts(arguments) if arguments is not None else []
+    arg = values[0] if values else None
+    name = _value(arg)[1:-1] if arg is not None and arg.type == "string" else ""
+    if (
+        not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name)
+        or (known is not None and known.held_by(name))
+        or not unchanged_by_redaction(name)
+    ):
+        result.surfaces_excluded.append(
+            f"{location}:{node.start_point.row + 1} (unresolved MCP tool name)"
+        )
+        return None
+    ref = f"tool:{server.bom_ref}/{name}"
+    if ref in server.tool_refs:
+        result.scan_failures.append(
+            f"{location}:{node.start_point.row + 1} (duplicate MCP tool registration)"
+        )
+        return None
+    from nexus_symbiote.scanners.prompt import detect_invisible_characters
+
+    raw_source = _registration_literal_text(arguments)
+    decoded_source = _decode_js_unicode_escapes(raw_source) if "\\" in raw_source else None
+    tool_risks = detect_invisible_characters(
+        raw_source,
+        f"{location}:{node.start_point.row + 1} ({name})",
+        decoded=decoded_source,
+    )
+    tool = ToolComponent(
+        bom_ref=ref,
+        name=name,
+        mcp_server_ref=server.bom_ref,
+        source_path=location,
+        risks=tool_risks,
+        properties={
+            "declaration_line": node.start_point.row + 1,
+            "method": "typescript-ast",
+            "collection_mode": "static-source-declaration",
+            "registration_source_sha256": hash_bytes(node.text or b""),
+            "source_sha256": file_digest,
+        },
+        claims={
+            "tool_definition": ClaimEvidence(
+                method="not-collected",
+                scope="source-declaration",
+                unknown_reason="Only the literal registration name was collected; the effective descriptor is unobserved",
+            )
+        },
+    )
+    server.tool_refs.append(ref)
+    server.tool_count += 1
+    handler = _operand(values[-1]) if len(values) > 1 else None
+    if handler is not None and handler.type in _HANDLER_TYPES:
+        # The inline handler is the body the registration binds; a handler bound
+        # elsewhere is not followed and the tool stays unknown.
+        handlers.append((tool, handler, node.start_point.row + 1))
+    if via_helper:
+        tool.properties["registration_via"] = "imported-helper"
+    return tool
 
 
 def _classify_handlers(
