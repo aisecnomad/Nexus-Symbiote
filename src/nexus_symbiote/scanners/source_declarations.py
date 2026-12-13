@@ -1,0 +1,256 @@
+"""Additional static model declarations, read from the source collector's snapshots."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import yaml
+
+from nexus_symbiote import limits
+from nexus_symbiote.core.hashing import parse_json_strict
+from nexus_symbiote.policy import bounded_flow_loader, parse_yaml_mapping
+from nexus_symbiote.scanners.base import YAML_TOKEN_LIMIT
+from nexus_symbiote.scanners.registry import RegistryScanner, is_ai_image, parse_image_reference
+from nexus_symbiote.scanners.source_go import read_go
+from nexus_symbiote.scanners.source_references import MAX_RECORDS, Declarations
+from nexus_symbiote.scanners.source_typescript import read_typescript
+from nexus_symbiote.scanners.ts_tools import SCRIPT_SUFFIXES
+
+_KUBE_DIRS = {"k8s", "kubernetes", "deploy", "deployments", "manifests"}
+_WORKLOADS = {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob", "Pod"}
+_SERVERS = {
+    "vllm-openai",
+    "vllm",
+    "text-generation-inference",
+    "text-embeddings-inference",
+    "sglang",
+}
+_VALUE_KEYS = {"model_id", "foundation_model", "model_identifier", "base_model_identifier"}
+_HCL_TOKEN = re.compile(
+    r'\s+|//[^\n]*|\#[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\[^\n])*"|[\w-]+|<<|/\*|.', re.S
+)
+
+
+def additional_source(path: PurePosixPath) -> bool:
+    suffix = path.suffix.lower()
+    if suffix in SCRIPT_SUFFIXES or suffix in {".go", ".tf"}:
+        return True
+    stem = path.stem.lower()
+    if suffix in {".yaml", ".yml"}:
+        return stem in {"mlflow", "k8s", "kubernetes", "deployment", "pod", "vllm"} or bool(
+            _KUBE_DIRS.intersection(path.parts[:-1])
+        )
+    return suffix == ".json" and (
+        stem in {"assistant", "assistants"}
+        or bool({"assistants", "n8n"}.intersection(path.parts[:-1]))
+    )
+
+
+def _bedrock(path: str, text: str, found: Declarations) -> None:
+    """Read direct Bedrock blocks and locals alongside them, never a template's contents."""
+    if "aws_bedrock" not in text:
+        return
+    parts: list[tuple[str, int]] = []
+    line = 1
+    for match in _HCL_TOKEN.finditer(text):
+        token = match[0]
+        if token in {'"', "/*", "<<"} or (
+            token.startswith('"') and ("${" in token or "%{" in token)
+        ):
+            raise ValueError("unsupported HCL template or literal")
+        if not token.isspace() and not token.startswith(("//", "#", "/*")):
+            parts.append((token, line))
+            if len(parts) > 100_000:
+                raise ValueError("HCL token limit")
+        line += token.count("\n")
+    depth = 0
+    blocks: list[tuple[int, bool]] = []
+    for i, (part, _) in enumerate(parts):
+        if part == "{":
+            if depth == 0:
+                if (
+                    i >= 3
+                    and parts[i - 3][0] in {"resource", "data"}
+                    and parts[i - 2][0].startswith(('"aws_bedrock_', '"aws_bedrockagent_'))
+                ):
+                    blocks.append((i, True))
+                elif i and parts[i - 1][0] == "locals":
+                    blocks.append((i, False))
+            depth += 1
+        elif part == "}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("unbalanced HCL")
+    if depth:
+        raise ValueError("unbalanced HCL")
+    if not any(is_bedrock for _, is_bedrock in blocks):
+        return
+    for start, _ in blocks:
+        depth = 1
+        for j in range(start + 1, len(parts)):
+            key, line = parts[j]
+            if key == "{":
+                depth += 1
+            elif key == "}":
+                depth -= 1
+                if not depth:
+                    break
+            elif depth == 1 and key in _VALUE_KEYS and parts[j + 1][0] == "=":
+                literal, at = parts[j + 2]
+                if (
+                    literal.startswith('"')
+                    and j + 3 < len(parts)
+                    and (parts[j + 3][0] == "}" or parts[j + 3][1] > at)
+                    and found.model(literal[1:-1], path, at, method="bedrock-hcl")
+                ):
+                    continue
+                found.gap(path, line, "Bedrock model identifier unresolved")
+
+
+def _at(document: object, *keys: str) -> Any:
+    for key in keys:
+        if not isinstance(document, dict):
+            return None
+        document = document.get(key)
+    return document
+
+
+def _lines(text: str) -> dict[str, int]:
+    """Record unambiguous scalar positions, falling back to the document for duplicates."""
+    lines: dict[str, int] = {}
+    for i, token in enumerate(yaml.scan(text, Loader=bounded_flow_loader())):
+        if i >= YAML_TOKEN_LIMIT or isinstance(
+            token, (yaml.AnchorToken, yaml.AliasToken, yaml.TagToken)
+        ):
+            raise ValueError("unsupported graph or token limit")
+        if isinstance(token, yaml.ScalarToken):
+            lines[token.value] = 1 if token.value in lines else token.start_mark.line + 1
+    return lines
+
+
+class OtherSources:
+    """Accumulate declarations alongside the Python reader, preserving distinct image origins."""
+
+    def __init__(self, found: Declarations) -> None:
+        self.found = found
+        self.images: dict[str, set[str]] = {}
+
+    def add(self, path: Path, raw: bytes) -> None:
+        location = path.as_posix()
+        suffix = path.suffix.lower()
+        if len(raw) > limits.current().syntax_bytes:
+            self.found.gap(location, 1, "source declaration file exceeds syntax-bytes limit")
+            return
+        try:
+            if suffix in SCRIPT_SUFFIXES:
+                read_typescript(location, suffix, raw, self.found)
+                return
+            text = raw.decode("utf-8")
+            if suffix == ".go":
+                if any(item in text for item in ("go-openai", "openai-go", "anthropic-sdk-go")):
+                    read_go(location, text, self.found)
+            elif suffix == ".tf":
+                _bedrock(location, text, self.found)
+            elif suffix == ".json":
+                self._exports(location, parse_json_strict(raw), _lines(text))
+            elif path.stem.lower() == "mlflow" or "apiVersion" in text:
+                lines = _lines(text)
+                doc = parse_yaml_mapping(text, max_nodes=YAML_TOKEN_LIMIT)
+                if path.stem.lower() == "mlflow" and "registered_model" in doc:
+                    self._model(location, doc["registered_model"], lines, "mlflow-config")
+                if "apiVersion" in doc:
+                    self._workload(location, doc, lines)
+        except (ImportError, ValueError, yaml.YAMLError, RecursionError, OverflowError, IndexError):
+            self.found.gap(location, 1, "source declaration syntax or binding unsupported")
+
+    def _model(self, path: str, value: object, lines: dict[str, int], method: str) -> None:
+        line = lines.get(value, 1) if isinstance(value, str) else 1
+        if self.found.model(value, path, line, method=method) is None:
+            self.found.gap(path, line, "model declaration unresolved")
+
+    def _exports(self, path: str, doc: object, lines: dict[str, int]) -> None:
+        if _at(doc, "object") == "assistant":
+            self._model(path, _at(doc, "model"), lines, "openai-assistant")
+        elif _at(doc, "object") == "list" and isinstance(items := _at(doc, "data"), list):
+            for assistant in items:
+                if _at(assistant, "object") == "assistant":
+                    self._model(path, _at(assistant, "model"), lines, "openai-assistant")
+        elif "n8n" in PurePosixPath(path).parts:
+            nodes = _at(doc, "nodes")
+            if not isinstance(nodes, list):
+                return
+            for node in nodes:
+                kind = _at(node, "type")
+                if not isinstance(kind, str) or not kind.startswith(
+                    "@n8n/n8n-nodes-langchain.lmChat"
+                ):
+                    continue
+                model = _at(node, "parameters", "model")
+                if isinstance(model, dict):
+                    model = model.get("value")
+                self._model(path, model, lines, "n8n-chat")
+
+    def _workload(self, path: str, doc: dict[str, Any], lines: dict[str, int]) -> None:
+        kind = doc.get("kind")
+        if not isinstance(kind, str) or kind not in _WORKLOADS:
+            return
+        spec = doc.get("spec")
+        if kind == "CronJob":
+            spec = _at(spec, "jobTemplate", "spec")
+        if kind != "Pod":
+            spec = _at(spec, "template", "spec")
+        for field in ("containers", "initContainers"):
+            containers = _at(spec, field)
+            if containers is None and field == "initContainers":
+                continue
+            if not isinstance(containers, list):
+                raise ValueError("missing container list")
+            for container in containers:
+                image = _at(container, "image")
+                parsed = parse_image_reference(image) if isinstance(image, str) else None
+                if parsed is None:
+                    self.found.gap(path, 1, "Kubernetes image unresolved")
+                    continue
+                if not is_ai_image(image):
+                    continue
+                if len(self.images) >= MAX_RECORDS and image not in self.images:
+                    raise ValueError("too many images")
+                self.images.setdefault(image, set()).add(path)
+                if parsed.path.rsplit("/", 1)[-1] in _SERVERS:
+                    self._server(path, container, lines)
+
+    def _server(self, path: str, container: dict[str, Any], lines: dict[str, int]) -> None:
+        args: list[str] = []
+        for key in ("command", "args"):
+            words = container.get(key, [])
+            if not isinstance(words, list) or not all(isinstance(s, str) for s in words):
+                raise ValueError("unsupported server arguments")
+            args.extend(words)
+        values = []
+        for i, arg in enumerate(args):
+            option, eq, value = arg.partition("=")
+            if option in {"--model", "--model-id", "--model-path"}:
+                values.append(
+                    (value, arg)
+                    if eq
+                    else (args[i + 1], args[i + 1])
+                    if i + 1 < len(args)
+                    else ("", arg)
+                )
+        if len(values) == 1:
+            value, token = values[0]
+            self._model(path, value, {value: lines.get(token, 1)}, "kubernetes-model-argument")
+        else:
+            self.found.gap(path, 1, "Kubernetes model argument unresolved")
+
+    def close(self) -> None:
+        for image, paths in sorted(self.images.items()):
+            component = RegistryScanner._image_component(image, sorted(paths), False)
+            if component is not None:
+                # The same image may already have an independent Dockerfile declaration.
+                component.bom_ref = component.bom_ref.replace(
+                    "registry:docker/", "registry:kubernetes/", 1
+                )
+                self.found.result.components.append(component)

@@ -603,7 +603,7 @@ async def reply(make):
         ("docs/snippets/agent.py", False),
         ("benchmarks/cases/agent.py", False),
         ("build/lib/agent.py", False),
-        ("app/agent.ts", False),
+        ("app/agent.ts", True),
         ("app/config.yaml", False),
         ("README.md", False),
     ],

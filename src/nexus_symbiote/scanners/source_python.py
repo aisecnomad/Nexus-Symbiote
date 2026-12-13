@@ -43,6 +43,7 @@ from nexus_symbiote.scanners.source_references import (
     model_identifier,
     placeholder,
 )
+from nexus_symbiote.scanners.workflow_imports import WorkflowCatalog
 
 METHOD = "python-ast"
 LOCAL = "<project>"
@@ -588,10 +589,17 @@ class PythonReader:
         self._unread: set[tuple[int, int]] = set()
         self._given: set[tuple[int, int]] = set()
         self._workflow_models: dict[ast.AST, set[str]] | None = None
+        self._workflow_catalog = WorkflowCatalog({})
         self._through: set[tuple[int, int]] = set()
         self._steps = 0
         self._cut = False
         self._shallow = False
+
+    def index_workflow_tools(self, candidates: list[tuple[str, str, bool, bool]]) -> None:
+        """Keep references to admitted snapshots only. No checkout file is reopened."""
+        self._workflow_catalog = WorkflowCatalog(
+            {path: text for path, text, _, fits in candidates if fits}
+        )
 
     def index_descriptors(self, path: str, text: str) -> None:
         """Index a class that defines the descriptor hook, without running its body."""
@@ -718,6 +726,48 @@ class PythonReader:
         path = self._project_file(package, module.path.rpartition("/")[0]) if package else None
         return (path, name) if path is not None else None
 
+    def _workflow_symbol(
+        self, module: Module, node: ast.expr, factory: bool
+    ) -> tuple[str, str] | None:
+        """Accept a unique local module from the project roots already used for SDK lookup."""
+        if not self._plain(module, node):
+            return None
+        symbol = self._project_symbol(module, node)
+        if symbol is None or symbol[0] == module.path:
+            return None
+        path, name = symbol
+        origin = self.origin(module, node)
+        if not origin or origin.count(".") > MAX_PACKAGES:
+            return None
+        relative = origin[len(LOCAL) + 1 :].rpartition(".")[0].replace(".", "/")
+        bases = {"", "src/", "lib/", "app/"}
+        parent = PurePosixPath(module.path).parent
+        if len(parent.parts) > MAX_ANCESTORS:
+            return None
+        while parent.parts:
+            if str(parent / "__init__.py") not in self._files:
+                bases.add(f"{parent}/")
+            parent = parent.parent
+        matches = {
+            location
+            for base in bases
+            for location in (f"{base}{relative}.py", f"{base}{relative}/__init__.py")
+            if location in self._files
+        }
+        if matches != {path} or name in module.stored:
+            return None
+        source = PurePosixPath(path)
+        if factory and any(
+            self._project_file(sdk, path.rpartition("/")[0]) is not None
+            for sdk in ("langchain", "langchain.chat_models")
+        ):
+            return None
+        if isinstance(node, ast.Attribute):
+            init = str(source.parent / "__init__.py")
+            if init in self._files and not self._workflow_catalog.exposes_module(init, source.stem):
+                return None
+        return path, name
+
     def _imported_loader(
         self, module: Module, target: ast.expr, method: str | None = None
     ) -> tuple[str, bool] | None:
@@ -792,6 +842,8 @@ class PythonReader:
                     binding,
                     self._workflow_models,
                     self._found.result,
+                    self._workflow_catalog,
+                    lambda n, factory: self._workflow_symbol(module, n, factory),
                 ).read(module.tree, module.nodes, starred=module.starred)
             self._workflow_models = None
         elif self._steps > 0 and any(

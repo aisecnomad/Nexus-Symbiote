@@ -87,7 +87,7 @@ Checkout policies (`.nexus-symbiote.yaml`) automatically tighten gates. Generate
 | **Hidden prompt injection** | Detects bidi/zero-width/tag characters and hidden HTML/Markdown comments in instructions and tool metadata |
 | **Over-broad IDE permissions** | Flags `bypassPermissions`, blanket allow rules (`Bash(*)`), risky hooks, and unapproved settings drift |
 | **Credential exposure** | Records secret names only, redacts known token patterns, flags hardcoded literals with operator [credential allowlists](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/credential-allowlist.md) |
-| **Model declarations in source** | Extracts model identifiers from Python SDK calls (OpenAI, Anthropic, LiteLLM, LangChain, etc.) with file and line |
+| **Model declarations in source** | Extracts model identifiers from supported Python, JavaScript, TypeScript and Go SDK calls and deployment manifests with file and line |
 
 Every control has explicit bounds: see [known limitations](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/known-limitations.md) and the [security model](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/security-model.md).
 
@@ -128,7 +128,7 @@ Every control has explicit bounds: see [known limitations](https://github.com/ai
 | `a2a` | A2A agent cards | Endpoints, security schemes, OAuth scopes, card signature status |
 | `ide_agents` | IDE agent settings | Permission modes, blanket grants, hook commands, settings digests |
 | `shadowscan` | [ShadowScan](https://github.com/Hunzee-VC/Nexus-ShadowScan) reports | Imported discovery claims kept separate from local evidence |
-| `source` | Application source | Model identifiers Python code gives an SDK and compiled LangGraph workflows — each with file and line |
+| `source` | Application source | Model declarations in SDK calls and deployment files, and compiled LangGraph workflows — each with file and line |
 
 Nothing read is executed, imported, or loaded. Omitting a collector via `--scanner` records it as `unknown`, never clean. Full path coverage: [collector reference](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/collectors.md).
 

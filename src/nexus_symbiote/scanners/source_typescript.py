@@ -1,0 +1,210 @@
+"""Model arguments in statically imported JS and TS SDK calls.
+
+Use the same bounded syntax tree and lexical scopes as MCP tool registration.
+A syntactic declaration says nothing about whether the call is reached.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from nexus_symbiote import limits
+from nexus_symbiote.scanners import ts_tools as ts
+from nexus_symbiote.scanners.source_references import Declarations
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+
+_FACTORIES = {
+    "@ai-sdk/openai": "openai",
+    "@ai-sdk/anthropic": "anthropic",
+    "@ai-sdk/google": "google",
+    "@ai-sdk/mistral": "mistral",
+    "@ai-sdk/amazon-bedrock": "bedrock",
+    "@ai-sdk/cohere": "cohere",
+    "@ai-sdk/google-vertex": "vertex",
+    "@ai-sdk/groq": "groq",
+}
+_CLASSES = {
+    "@openai/agents": {"Agent"},
+    "openai": {"default", "OpenAI"},
+    "@anthropic-ai/sdk": {"default", "Anthropic"},
+    "@mistralai/mistralai": {"MistralClient", "Mistral"},
+}
+_MODULES = _FACTORIES.keys() | _CLASSES.keys()
+_METHODS = {
+    "openai": {
+        "chat.completions.create",
+        "responses.create",
+        "embeddings.create",
+        "completions.create",
+    },
+    "@anthropic-ai/sdk": {"messages.create", "completions.create"},
+    "@mistralai/mistralai": {"chat", "chat.complete", "chat.stream", "embeddings.create"},
+}
+_EMBED = {"embedding", "textEmbedding", "embeddingModel", "textEmbeddingModel"}
+_FACTORY_METHODS = {
+    "",
+    "chat",
+    "completion",
+    "languageModel",
+    "responses",
+    "image",
+    "imageModel",
+    *_EMBED,
+}
+
+
+@dataclass(frozen=True)
+class _SDK:
+    module: str
+
+
+def _imports(
+    index: ts._Index, root: Node, lookup: ts._Resolver, found: Declarations, path: str
+) -> None:
+    for statement in root.named_children:
+        if statement.type != "import_statement" or statement.id in index.erased:
+            continue
+        module = ts._string_value(statement.child_by_field_name("source"))
+        if module is None or module not in _MODULES:
+            continue
+        for clause in statement.named_children:
+            if clause.type != "import_clause":
+                continue
+            for part in ts._parts(clause):
+                if part.type == "namespace_import":
+                    found.gap(path, part.start_point.row + 1, "SDK namespace import not followed")
+                    continue
+                for spec in ts._parts(part) if part.type == "named_imports" else [part]:
+                    if spec.id in index.erased:
+                        continue
+                    name = spec.child_by_field_name("name")
+                    exported = "default" if spec.type == "identifier" else ts._imported_name(name)
+                    if exported is None or (
+                        exported != _FACTORIES.get(module)
+                        and exported not in _CLASSES.get(module, set())
+                    ):
+                        continue
+                    local = ts._name(spec.child_by_field_name("alias") or name or spec)
+                    if lookup.bindings.get((root.id, local)) == "other":
+                        lookup.bind(root, local, _SDK(module))
+                    else:
+                        found.gap(path, spec.start_point.row + 1, "ambiguous SDK import")
+
+
+def _constructor(node: Node | None, lookup: ts._Resolver) -> str | None:
+    if node is not None and node.type == "new_expression":
+        sdk = lookup.lookup(ts._operand(node.child_by_field_name("constructor")))
+        if isinstance(sdk, _SDK) and sdk.module in _CLASSES:
+            return sdk.module
+    return None
+
+
+def _method(call: Node, lookup: ts._Resolver, clients: dict[int, str]) -> tuple[bool, bool] | None:
+    """Whether the SDK reads a positional model or options, and whether it embeds."""
+    if call.type == "new_expression":
+        return (False, False) if _constructor(call, lookup) == "@openai/agents" else None
+    receiver = ts._operand(call.child_by_field_name("function"))
+    methods: list[str] = []
+    while receiver is not None and receiver.type in {"member_expression", "subscript_expression"}:
+        if len(methods) >= 3 or not (name := ts._property(receiver)) or "." in name:
+            return None
+        methods.append(name)
+        receiver = ts._operand(receiver.child_by_field_name("object"))
+    method = ".".join(reversed(methods))
+    binding = lookup.lookup(receiver)
+    if isinstance(binding, _SDK) and binding.module in _FACTORIES:
+        return (True, method in _EMBED) if method in _FACTORY_METHODS else None
+    module = clients.get(binding) if isinstance(binding, int) else _constructor(receiver, lookup)
+    if module in _METHODS and method in _METHODS[module]:
+        return False, method == "embeddings.create"
+    return None
+
+
+def _model_argument(call: Node, positional: bool) -> Node | None:
+    arguments = call.child_by_field_name("arguments")
+    if arguments is None or arguments.type != "arguments":
+        return None
+    args = ts._parts(arguments)
+    first = ts._operand(args[0]) if args else None
+    if positional:
+        return first
+    if first is None or first.type != "object":
+        return None
+    # An unknown key or spread after the last model can replace its value.
+    value: Node | None = None
+    for entry in ts._parts(first):
+        if entry.type == "pair":
+            key = ts._literal_key(entry.child_by_field_name("key"))
+            if key == "model":
+                value = ts._operand(entry.child_by_field_name("value"))
+            elif key is None:
+                value = None
+        elif entry.type != "shorthand_property_identifier" or ts._name(entry) == "model":
+            value = None
+    return value
+
+
+def read_typescript(path: str, suffix: str, raw: bytes, found: Declarations) -> None:
+    text = ts.source_text(raw)
+    if not any(module in text for module in _MODULES):
+        return
+    source = text.encode("utf-8")
+    if len(source) > limits.current().syntax_bytes:
+        raise ValueError("syntax limit")
+    root = ts._source_tree(source, suffix).root_node
+    if root.has_error:
+        raise ValueError("invalid syntax")
+    javascript = suffix in ts._JAVASCRIPT
+    index = ts._index(root, limits.bound("ts-nodes"), source=source, javascript=javascript)
+    if javascript and any(node.type == "type_arguments" for node in index.nodes):
+        raise ValueError("ambiguous JS syntax")
+    lookup = ts._Resolver(root, ts._bindings(index, root).bindings)
+    _imports(index, root, lookup, found, path)
+    clients: dict[int, str] = {}
+    for node in index.nodes:
+        if node.id in index.erased or node.type != "variable_declarator":
+            continue
+        module = _constructor(ts._operand(node.child_by_field_name("value")), lookup)
+        parent = index.parent(node)
+        if module in _METHODS and parent is not None:
+            kind = parent.child_by_field_name("kind")
+            if (
+                kind is not None
+                and kind.type == "const"
+                and ts._identifier(node.child_by_field_name("name"))
+            ):
+                clients[node.id] = module
+            else:
+                found.gap(path, node.start_point.row + 1, "SDK receiver is not a direct constant")
+    for node in index.nodes:
+        if node.id in index.erased or node.type not in {"new_expression", "call_expression"}:
+            continue
+        if node.type == "call_expression":
+            function = node.child_by_field_name("function")
+            args = node.child_by_field_name("arguments")
+            if (
+                function is not None
+                and function.type in {"import", "identifier"}
+                and ts._name(function) in {"import", "require"}
+                and args is not None
+            ):
+                parts = ts._parts(args)
+                if parts and ts._string_value(parts[0]) in _MODULES:
+                    found.gap(path, node.start_point.row + 1, "dynamic SDK import not followed")
+        method = _method(node, lookup, clients)
+        if method is None:
+            continue
+        positional, embedding = method
+        value = _model_argument(node, positional)
+        line = (value or node).start_point.row + 1
+        if (
+            found.model(
+                ts._string_value(value), path, line, method="typescript-ast", embedding=embedding
+            )
+            is None
+        ):
+            found.gap(path, line, "SDK model argument unresolved")

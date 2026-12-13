@@ -16,7 +16,7 @@ Every path is relative to the project root. Each collector also bounds what it r
 | `a2a` | `agent.json` and `agent-card.json` in any `.well-known` directory and in the root, and `a2a/agent.json`. At the root, client configuration in `a2a.json`, `a2a.yaml`, `a2a.yml` or `a2a_config.json`. Python files outside directories named `tests`, `test`, `dist`, `build`, `docs`, `benchmarks` or `examples`, for SDK references. A card or client configuration that is a symlink to a file whose name or directory says it holds credentials (including `.aws/`, `.ssh/`, `.gnupg/`, `.kube/`, `.docker/`, `.azure/`, `.gcloud/`, `.vault/`, `vault/`, and `.config/<store>/`), or a regular file inside a dotted or XDG credential store, is a coverage gap and is not read; a regular `.well-known` card under a plain service directory such as `services/credentials/.well-known/agent-card.json` remains inventoried. A card's `url` or `endpoint`, or an interface URL, such as `http:host/x` or `ht\ttp://host/x` is checked and exported as `http://host/x`, as WHATWG parsers read it; client configuration URLs and a security scheme's `tokenUrl` are not normalised |
 | `ide_agents` | Marker files and settings of Claude Code (also `.claude` settings in subdirectories, plugin manifests and the hook files `.claude-plugin/plugin.json` names in `hooks`, and the `hooks` front matter of project subagents in `.claude/agents` and skills in `.claude/skills`), Codex (`.codex/config.toml` and `.codex/config.json`), Cursor (including `.cursor/hooks.json` and `.cursor/cli.json`), Gemini CLI (`.gemini/settings.json`), Windsurf, Cline, Copilot (`.github/copilot-extensions.json`), Antigravity and xAI; `.vscode/extensions.json`, for recommended AI extensions; immediate `.github/workflows/*.yml` and `*.yaml` files for coding-agent actions |
 | `shadowscan` | A report at `.shadowscan/report.json`, `shadowscan-report.json` or `shadowscan.json`; reports at more than one of them are a failure |
-| `source` | At any depth, outside directories named `tests`, `test`, `__tests__`, `dist`, `build`, `docs`, `benchmarks` and `examples`: Python files other than `test_*.py`, `*_test.py` and `conftest.py`, and a link only when what it reaches is not one of these. A file named as one that holds credentials is read: the collector exports no value but a model identifier that passes its checks |
+| `source` | At any depth, outside directories named `tests`, `test`, `__tests__`, `dist`, `build`, `docs`, `benchmarks` and `examples`: Python files other than `test_*.py`, `*_test.py` and `conftest.py`, JS/TS application scripts, Go files except `*_test.go`, Terraform `*.tf`, and selected deployment and application files described below. Links are subject to exclusions on the target. A file named as one that holds credentials is read: the collector exports no value but a model identifier that passes its checks |
 
 An optional [`agent.yaml` manifest](agent-manifest.md) at the project root names the agent and declares further instruction files and models.
 
@@ -72,7 +72,16 @@ unknown.
 
 ## Declarations in application source
 
-The `source` collector uses CPython's source encoding rules and parses files whose imports may name
+The `source` collector reads selected literal arguments and fields in ES imports of
+supported AI SDK providers, OpenAI, Anthropic and Mistral, and in Go request structs
+for OpenAI and Anthropic. It also looks for Bedrock declarations in Terraform,
+Kubernetes workloads in YAML under `k8s`, `kubernetes`, `deploy`, `deployments` or
+`manifests`, and YAML files named `k8s`, `kubernetes`, `deployment`, `pod`, `vllm` or
+`mlflow` before the extension. Selected assistant and n8n JSON fields are read in
+`assistant.json`, `assistants.json` and JSON under `assistants` or `n8n`.
+Templates and runtime values cannot establish deployment or use.
+
+For Python, the `source` collector uses CPython's source encoding rules and parses files whose imports may name
 a known SDK or a module that exports a known loader subclass. It never imports or executes project code or contacts the SDK. Project modules take
 precedence when an import resolves to them, including a local `agents` package or `agents.researcher`.
 

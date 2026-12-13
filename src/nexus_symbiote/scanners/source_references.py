@@ -164,7 +164,7 @@ class _Model:
     aliases_unlisted: bool = False
     environment: set[str] = field(default_factory=set)
     environment_unlisted: bool = False
-    methods: set[str] = field(default_factory=set)
+    first_method: tuple[str, int, str] | None = None
     remote_code: bool = False
     count: int = 0
 
@@ -249,7 +249,9 @@ class Declarations:
             record.locations.add((path, line))
             if len(record.locations) > MAX_EVIDENCE_LOCATIONS:
                 record.locations.discard(max(record.locations))
-        record.methods.add(method)
+        location = (path, line, method)
+        if record.first_method is None or location < record.first_method:
+            record.first_method = location
         kind = model_kind(name, embedding=embedding)
         if kind:
             record.kinds.add(kind)
@@ -287,7 +289,8 @@ class Declarations:
             model = self._models[(name, provider)]
             listed = [f"{path}:{line}" for path, line in sorted(model.locations)]
             first = min(model.locations)
-            method = sorted(model.methods)[0]
+            assert model.first_method is not None
+            method = model.first_method[2]
             properties: dict[str, Any] = {
                 "collection_mode": SOURCE_REFERENCE_MODE,
                 "method": method,

@@ -95,7 +95,7 @@ SPECS: dict[str, LimitSpec] = {
             "source-scan-bytes",
             "bytes",
             64 * GIB,
-            "Bytes of Python, TypeScript and JavaScript source one collector reads while "
+            "Bytes of application code and deployment files one collector reads while "
             "it looks for references: the mcp collector's SDK and tool references, the "
             "a2a collector's SDK references, the rag collector's vector-store imports and "
             "the source collector's model identifiers; "
@@ -112,7 +112,7 @@ SPECS: dict[str, LimitSpec] = {
             "ts-nodes",
             "count",
             10_000_000,
-            "Syntax nodes in one TypeScript or JavaScript file the mcp collector parses.",
+            "Syntax nodes in one TypeScript or JavaScript file the mcp or source collector parses.",
         ),
         LimitSpec(
             "python-nodes",

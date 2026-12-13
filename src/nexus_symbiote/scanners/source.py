@@ -1,4 +1,4 @@
-"""Collect the model identifiers a project's own Python code gives an SDK.
+"""Collect model declarations from application code and deployment manifests.
 
 Nothing is imported, executed or contacted, and each record is a declaration with the
 file and line it was read from. What the reader knows is there and cannot read is a
@@ -26,9 +26,11 @@ from nexus_symbiote.scanners.mcp_sources import (
     _UnreadableError,
 )
 from nexus_symbiote.scanners.model import model_format
+from nexus_symbiote.scanners.source_declarations import OtherSources, additional_source
 from nexus_symbiote.scanners.source_python import PythonReader
 from nexus_symbiote.scanners.source_python_tables import IMPORTED, SDK_IMPORT, SDK_WORD
 from nexus_symbiote.scanners.source_references import Declarations
+from nexus_symbiote.scanners.ts_tools import NOT_SOURCE_NAMES
 from nexus_symbiote.utils.confined import ConfinedCollection
 
 _STAR_IMPORT = re.compile(r"\bimport(?:\s|\\\r?\n)*\*")
@@ -44,12 +46,14 @@ def _skipped(path: PurePosixPath) -> bool:
     """Whether a path is a test, documentation, an example, a benchmark or build output."""
     if SKIPPED_DIRECTORIES.intersection(path.parts[:-1]) or path.name == "conftest.py":
         return True
-    return path.name.startswith("test_") or path.name.endswith("_test.py")
+    return path.name.startswith("test_") or path.name.lower().endswith(
+        ("_test.py", "_test.go", *NOT_SOURCE_NAMES)
+    )
 
 
 def eligible(path: PurePosixPath) -> bool:
     """Whether the collector reads a file at this path, by its name and directories."""
-    return path.suffix.lower() == ".py" and not _skipped(path)
+    return not _skipped(path) and (path.suffix.lower() == ".py" or additional_source(path))
 
 
 def _names_sdk(text: str) -> bool:
@@ -91,7 +95,9 @@ class SourceScanner(Scanner):
                 if eligible(PurePosixPath(path.as_posix())):
                     selected.append(path)
             python = PythonReader(found, frozenset(modules))
-            self._read(files.root, sorted(selected), result, python)
+            extra = OtherSources(found)
+            self._read(files.root, sorted(selected), result, python, extra)
+            extra.close()
         found.close()
         result.components.extend(found.components())
         result.surfaces_scanned.append(SURFACE)
@@ -99,7 +105,12 @@ class SourceScanner(Scanner):
         return result
 
     def _read(
-        self, root: Path, selected: list[Path], result: ScanResult, python: PythonReader
+        self,
+        root: Path,
+        selected: list[Path],
+        result: ScanResult,
+        python: PythonReader,
+        extra: OtherSources,
     ) -> None:
         """Hand each selected file that names an SDK to the reader, within the source budget,
         read apart from the collection, whose failures are not kept; ``docs`` name the gaps."""
@@ -140,6 +151,9 @@ class SourceScanner(Scanner):
                     continue
                 if not budget.admit(len(raw), path):
                     continue
+                if path.suffix.lower() != ".py":
+                    extra.add(path, raw)
+                    continue
                 try:
                     text = _python_text(raw, _names_sdk)
                 except _UnreadableError as error:
@@ -160,10 +174,18 @@ class SourceScanner(Scanner):
                     )
                     continue
                 sdk = _names_sdk(text)
-                if not sdk and "import" not in text and "__set_name__" not in text:
+                if (
+                    not sdk
+                    and "import" not in text
+                    and "__set_name__" not in text
+                    and "def " not in text
+                    and path.name != "__init__.py"
+                ):
                     continue
                 fits = len(raw) <= syntax
                 candidates.append((location, text, sdk, fits))
+
+        python.index_workflow_tools(candidates)
 
         # Most inventories contain no imported loader subclasses. Index only modules
         # another admitted source might import. A name can occur in many packages;
