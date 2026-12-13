@@ -128,7 +128,7 @@ Every control has explicit bounds: see [known limitations](https://github.com/ai
 | `a2a` | A2A agent cards | Endpoints, security schemes, OAuth scopes, card signature status |
 | `ide_agents` | IDE agent settings | Permission modes, blanket grants, hook commands, settings digests |
 | `shadowscan` | [ShadowScan](https://github.com/Hunzee-VC/Nexus-ShadowScan) reports | Imported discovery claims kept separate from local evidence |
-| `source` | Application source | Model declarations in SDK calls and deployment files, and compiled LangGraph workflows — each with file and line |
+| `source` | Application source | Model and dataset declarations in application code, deployment files and compiled LangGraph workflows — each with file and line |
 
 Nothing read is executed, imported, or loaded. Omitting a collector via `--scanner` records it as `unknown`, never clean. Full path coverage: [collector reference](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/collectors.md).
 

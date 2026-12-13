@@ -289,3 +289,110 @@ def test_syntax_and_source_budgets_apply_across_languages(tmp_path):
     with limits.applied(replace(limits.DEFAULTS, ts_nodes=3)):
         limited = SourceScanner().scan(tmp_path)
     assert not limited.components and limited.surfaces_excluded
+
+
+def test_only_the_first_modelfile_instruction_can_declare_a_base(tmp_path):
+    source = (
+        '# FROM commented\n\nfrom "llama3.2:3b" # local inference\n'
+        'SYSTEM """Follow these instructions\nFROM ignored\n"""\n'
+        "PARAMETER temperature 0.2\n"
+    )
+    result = _scan(
+        tmp_path,
+        **{"models/Modelfile": source, "Dockerfile": "FROM ignored", "docs/Modelfile": source},
+    )
+    (base,) = result.components
+    assert base.name == "llama3.2:3b"
+    assert base.claims["source_reference"].locator == "models/Modelfile:3"
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "FROM",
+        "FROM ./weights.gguf",
+        "FROM /home/user/model",
+        "FROM user/file.safetensors",
+        "FROM $MODEL",
+        "FROM one\nFROM two",
+        "FROM one two",
+        'FROM llama\nSYSTEM """unterminated\n',
+        'SYSTEM """first\nFROM ignored\n"""',
+    ],
+)
+def test_unresolved_modelfile_is_a_gap(tmp_path, text):
+    result = _scan(tmp_path, Modelfile=text)
+    assert not result.components and result.surfaces_excluded
+
+
+def test_promptfoo_only_declares_typed_root_providers(tmp_path):
+    source = """# providers: [openai:decoy]
+providers:
+  - anthropic:messages:shared-1
+  - openai:chat:shared-1
+  - id: openai:chat:shared-1
+    label: anthropic:ignored
+  - ollama:chat:llama3.2:3b
+  - openai:embedding:vector-1
+  - echo
+  - http://example.com
+  - exec:script.py
+prompts: [openai:chat:shared-1]
+tests:
+  - providers: [openai:ignored]
+"""
+    result = _scan(tmp_path, **{"evals/promptfooconfig.yaml": source})
+    models = {(m.provider, m.name): m for m in result.components}
+    assert set(models) == {
+        ("anthropic", "shared-1"),
+        ("openai", "shared-1"),
+        ("ollama", "llama3.2:3b"),
+        ("openai", "vector-1"),
+    }
+    assert models["openai", "vector-1"].model_type == "embedding"
+    assert models["anthropic", "shared-1"].requested_alias == "anthropic:messages:shared-1"
+    assert models["openai", "shared-1"].claims["source_reference"].evidence_refs == [
+        "evals/promptfooconfig.yaml:4",
+        "evals/promptfooconfig.yaml:5",
+    ]
+    assert not result.surfaces_excluded
+
+
+def test_promptfoo_short_ids_in_json_and_yaml(tmp_path):
+    result = _scan(
+        tmp_path,
+        **{
+            "promptfooconfig.json": '{"providers":["openai:gpt-4o-mini"]}',
+            "tmp/promptfooconfig.yml": "providers: anthropic:claude-3",
+            "other.yaml": "providers: anthropic:ignored",
+        },
+    )
+    assert set(_models(result)) == {"gpt-4o-mini", "claude-3"}
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "providers: [openai]",
+        "providers: [openai:chat]",
+        "providers: [openai:assistant:asst_id]",
+        "providers: ['openai:chat:{{ model }}']",
+        "providers: [ollama:./local]",
+        "providers: [anthropic:messages:good]\nproviders: [openai:other]",
+        "providers: [openai:bad",
+        "providers: [openai:chat:good, &alias openai:bad]",
+    ],
+)
+def test_promptfoo_declares_uncertainty(tmp_path, source):
+    result = _scan(tmp_path, **{"promptfooconfig.yaml": source})
+    assert not result.components and result.surfaces_excluded
+
+
+def test_promptfoo_respects_excluded_paths_and_link_targets(tmp_path):
+    (tmp_path / "promptfooconfig.yml").symlink_to(".env")
+    result = _scan(
+        tmp_path, **{".env": "providers: openai:ignore", ".aws/promptfooconfig.json": "{}"}
+    )
+    assert not result.components and len(result.surfaces_excluded) == 2
