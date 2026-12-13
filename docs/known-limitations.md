@@ -29,7 +29,7 @@ Bypassing a documented control in a way not described here warrants a [private v
 ## Models
 
 - **Format inspection & scope.** Known model extensions (`.safetensors`, `.gguf`, `.onnx`, `.pkl`/`.pt`/`.bin`/`.joblib`/`.cloudpickle`, SavedModel, Keras `.h5`/`.keras`) and content-sniffed files under `model(s)`/`weights`/`checkpoint(s)` are inventoried by SHA-256 and bounded header/opcode inspection (64 KiB pickle prefix, 4,096 opcodes, 1 MiB ZIP directory). SafeTensors validates header structure and trailing polyglot bytes without inspecting tensor values; renamed pickles outside model directories or unsupported formats (`.nemo`, `.mar`, `.sav`, TensorRT engines) are unread unless declared.
-- **Chat templates & companion files.** Hugging Face and GGUF chat templates are scanned lexically and via joined-literal analysis for Jinja2 sandbox-escape markers (`__class__`, `attr`, `_globals`, mangled names); dynamic indirect lookups can still evade lexical patterns, and SafeTensors weights retain `safe` serialization beside a template finding ([model integrity](model-integrity.md)).
+- **Chat templates & companion files.** Hugging Face and GGUF chat templates are scanned lexically and via joined-literal analysis for Jinja2 sandbox-escape markers (`__class__`, `attr`, `_globals`, mangled names); dynamic indirect lookups can still evade lexical patterns, while SafeTensors weights whose companion chat template contains an escape marker are rated `unsafe-template-injection` ([model integrity](model-integrity.md)).
 
 ## Instructions and IDE settings
 
