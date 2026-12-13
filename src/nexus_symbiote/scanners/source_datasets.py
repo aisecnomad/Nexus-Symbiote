@@ -53,7 +53,11 @@ def _identifier(call: ast.Call) -> str | None:
         return None
     arguments = dict(zip(("path", "name"), call.args, strict=False))
     for keyword in call.keywords:
-        if keyword.arg in {None, "data_files", "data_dir"} or keyword.arg in arguments:
+        if (
+            keyword.arg is None
+            or keyword.arg in {"data_files", "data_dir"}
+            or keyword.arg in arguments
+        ):
             return None
         arguments[keyword.arg] = keyword.value
     path = arguments.get("path")
