@@ -6,6 +6,7 @@ A syntactic declaration says nothing about whether the call is reached.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -103,6 +104,71 @@ def _constructor(node: Node | None, lookup: ts._Resolver) -> str | None:
     return None
 
 
+def _resolver(index: ts._Index, root: Node) -> ts._Resolver:
+    bindings = ts._bindings(index, root).bindings
+    # A named class expression binds its own name only inside the expression.
+    for node in index.nodes:
+        if node.type == "class" and (name := node.child_by_field_name("name")):
+            bindings[node.id, ts._name(name)] = "other"
+    return ts._Resolver(root, bindings)
+
+
+def _write_target(node: Node) -> Node | None:
+    if node.type in {"assignment_expression", "augmented_assignment_expression"} or (
+        node.type == "for_in_statement" and node.child_by_field_name("kind") is None
+    ):
+        return node.child_by_field_name("left")
+    if node.type == "update_expression" or (
+        node.type == "unary_expression"
+        and ts._name(node.child_by_field_name("operator")) == "delete"
+    ):
+        return node.child_by_field_name("argument")
+    return None
+
+
+def _written_receivers(target: Node) -> Iterator[Node]:
+    """Follow only the written side of patterns and member assignments."""
+    pending: list[Node | None] = [target]
+    while pending:
+        part = ts._operand(pending.pop())
+        if part is None:
+            continue
+        if part.type in {"array_pattern", "object_pattern", "rest_pattern"}:
+            pending.extend(part.named_children)
+        elif part.type in {"assignment_pattern", "object_assignment_pattern"}:
+            pending.append(part.child_by_field_name("left"))
+        elif part.type == "pair_pattern":
+            pending.append(part.child_by_field_name("value"))
+        elif part.type in {"member_expression", "subscript_expression"}:
+            pending.append(part.child_by_field_name("object"))
+        elif part.type in {"identifier", "shorthand_property_identifier_pattern"}:
+            yield part
+
+
+def _modified(
+    index: ts._Index, lookup: ts._Resolver, path: str, found: Declarations
+) -> dict[int, int]:
+    """An explicit write can replace a receiver or one of its SDK methods."""
+    writes: dict[int, int] = {}
+    modified_imports: set[_SDK] = set()
+    for node in index.nodes:
+        if node.id in index.erased or (target := _write_target(node)) is None:
+            continue
+        for receiver in _written_receivers(target):
+            binding = lookup.lookup(receiver)
+            line = receiver.start_point.row + 1
+            if isinstance(binding, _SDK):
+                modified_imports.add(binding)
+                found.gap(path, line, "SDK binding or member modified")
+            elif isinstance(binding, int):
+                writes.setdefault(binding, line)
+    # Two local names imported for the same factory share its methods.
+    for key, value in lookup.bindings.items():
+        if isinstance(value, _SDK) and value in modified_imports:
+            lookup.bindings[key] = "other"
+    return writes
+
+
 def _method(call: Node, lookup: ts._Resolver, clients: dict[int, str]) -> tuple[bool, bool] | None:
     """Whether the SDK reads a positional model or options, and whether it embeds."""
     if call.type == "new_expression":
@@ -162,8 +228,9 @@ def read_typescript(path: str, suffix: str, raw: bytes, found: Declarations) -> 
     index = ts._index(root, limits.bound("ts-nodes"), source=source, javascript=javascript)
     if javascript and any(node.type == "type_arguments" for node in index.nodes):
         raise ValueError("ambiguous JS syntax")
-    lookup = ts._Resolver(root, ts._bindings(index, root).bindings)
+    lookup = _resolver(index, root)
     _imports(index, root, lookup, found, path)
+    modified = _modified(index, lookup, path, found)
     clients: dict[int, str] = {}
     for node in index.nodes:
         if node.id in index.erased or node.type != "variable_declarator":
@@ -172,7 +239,9 @@ def read_typescript(path: str, suffix: str, raw: bytes, found: Declarations) -> 
         parent = index.parent(node)
         if module in _METHODS and parent is not None:
             kind = parent.child_by_field_name("kind")
-            if (
+            if node.id in modified:
+                found.gap(path, modified[node.id], "SDK binding or member modified")
+            elif (
                 kind is not None
                 and kind.type == "const"
                 and ts._identifier(node.child_by_field_name("name"))

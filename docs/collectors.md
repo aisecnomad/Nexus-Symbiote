@@ -82,6 +82,9 @@ Kubernetes workloads in YAML under `k8s`, `kubernetes`, `deploy`, `deployments` 
 For an Ollama `Modelfile`, the first instruction must be a literal `FROM`.
 The root `providers` entries in `promptfooconfig.yaml`, `promptfooconfig.yml` and
 `promptfooconfig.json` can declare OpenAI, Anthropic and Ollama models.
+A model ID in a Terraform locals block in the same file as a Bedrock
+resource or data source is labelled `terraform-local`. It can be unused.
+A direct attribute on the Bedrock block is labelled `bedrock-hcl`.
 Templates and runtime values cannot establish deployment or use.
 
 A direct, unambiguous import of Hugging Face Datasets can contribute a data

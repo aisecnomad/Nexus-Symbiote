@@ -114,6 +114,54 @@ def test_dynamic_or_invalid_sdk_use_records_a_gap(tmp_path, code):
     assert result.surfaces_excluded
 
 
+def test_named_class_expression_shadows_the_sdk_only_in_its_body(tmp_path):
+    code = """import {openai} from "@ai-sdk/openai";
+const Factory = class openai {
+  static chat(name) { return name; }
+  run() { openai.chat("local-method"); }
+};
+openai.chat("real-sdk");
+"""
+    result = _scan(tmp_path, **{"app.ts": code})
+    assert set(_models(result)) == {"real-sdk"}
+    assert not result.surfaces_excluded
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "openai.chat = custom;",
+        "openai[key] ||= custom;",
+        "delete openai.chat;",
+        "({chat: openai.chat} = custom);",
+    ],
+)
+def test_writes_to_one_import_leave_other_imports_intact(tmp_path, write):
+    code = f"""import {{openai, openai as alias}} from "@ai-sdk/openai";
+import {{google}} from "@ai-sdk/google";
+{write}
+openai.chat("uncertain");
+alias.chat("also-uncertain");
+google("unmodified");
+"""
+    result = _scan(tmp_path, **{"app.js": code})
+    assert set(_models(result)) == {"unmodified"}
+    assert result.surfaces_excluded == ["app.js:3: SDK binding or member modified"]
+
+
+def test_client_method_replacement_is_scoped_to_one_receiver(tmp_path):
+    code = """import OpenAI from "openai";
+const client = new OpenAI(), other = new OpenAI();
+client.responses.create = custom;
+function override(other) { other.responses = custom; }
+client.responses.create({model: "uncertain"});
+other.responses.create({model: "unmodified"});
+"""
+    result = _scan(tmp_path, **{"index.ts": code})
+    assert set(_models(result)) == {"unmodified"}
+    assert result.surfaces_excluded == ["index.ts:3: SDK binding or member modified"]
+
+
 GO = 'package p\nimport (\n sdk "github.com/sashabaranov/go-openai"\n)\n'
 
 
@@ -183,6 +231,8 @@ locals {
     )
     assert set(_models(result)) == {"example.chat-v2:1", "example.chat-v1:0"}
     assert _models(result)["example.chat-v1:0"].properties["declaration_line"] == 7
+    assert _models(result)["example.chat-v1:0"].properties["method"] == "terraform-local"
+    assert _models(result)["example.chat-v2:1"].properties["method"] == "bedrock-hcl"
     assert not result.surfaces_excluded
 
 
@@ -210,6 +260,58 @@ def test_manifest_model_and_image_are_separate_declarations(tmp_path):
     images = [c for c in result.components if isinstance(c, RegistryEntryComponent)]
     assert len(images) == 1 and images[0].package_url.startswith("pkg:oci/vllm-openai@sha256")
     assert images[0].properties["source_paths"] == ["deploy/pod.yaml", "k8s/manifest.yml"]
+    assert not result.surfaces_excluded
+
+
+def test_repeated_arguments_keep_their_container_positions(tmp_path):
+    manifest = """apiVersion: v1
+kind: Pod
+metadata: {name: chatbot}
+spec:
+  containers:
+    - image: vllm/vllm-openai:latest
+      args: [--model, chatbot]
+  initContainers:
+    - image: vllm/vllm-openai:latest
+      command: [vllm, --model=chatbot]
+"""
+    result = _scan(tmp_path, **{"pod.yaml": manifest})
+    assert _models(result)["chatbot"].claims["source_reference"].evidence_refs == [
+        "pod.yaml:7",
+        "pod.yaml:10",
+    ]
+    assert not result.surfaces_excluded
+
+
+def test_equal_values_in_other_fields_do_not_move_model_evidence(tmp_path):
+    result = _scan(
+        tmp_path,
+        **{
+            "mlflow.yaml": "label: shared-v1\nregistered_model: shared-v1\n",
+            "assistant.json": """{
+"object": "assistant",
+"name": "shared-v1",
+"model": "shared-v1"
+}""",
+            "assistants/list.json": """{"object":"list","data":[
+{"object":"assistant","model":"shared-v1"},
+{"object":"assistant","model":"shared-v1"}
+]}""",
+            "n8n/weekly.json": """{"nodes":[
+{"type":"@n8n/n8n-nodes-langchain.lmChatOpenAi","name":"shared-v1",
+"parameters":{"model":{"value":"shared-v1"}}}
+]}""",
+        },
+    )
+    claim = _models(result)["shared-v1"].claims["source_reference"]
+    assert claim.locator == "assistant.json:4"
+    assert claim.evidence_refs == [
+        "assistant.json:4",
+        "assistants/list.json:2",
+        "assistants/list.json:3",
+        "mlflow.yaml:2",
+        "n8n/weekly.json:3",
+    ]
     assert not result.surfaces_excluded
 
 
