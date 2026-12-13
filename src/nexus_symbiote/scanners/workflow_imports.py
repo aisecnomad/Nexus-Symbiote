@@ -80,6 +80,44 @@ def _chat_factory(fn: ast.FunctionDef | ast.AsyncFunctionDef, constructors: set[
     )
 
 
+_EXECUTABLE_EXPR = (
+    ast.Call,
+    ast.Await,
+    ast.Yield,
+    ast.YieldFrom,
+    ast.Lambda,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+    ast.NamedExpr,
+)
+
+
+def _has_executable_expr(node: ast.AST | None) -> bool:
+    """Whether an import-time expression can execute arbitrary code or side effects."""
+    if node is None:
+        return False
+    return any(isinstance(child, _EXECUTABLE_EXPR) for child in ast.walk(node))
+
+
+def _function_header_executes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether decorators, defaults, or annotations execute code at definition time."""
+    if any(_has_executable_expr(dec) for dec in fn.decorator_list):
+        return True
+    if any(_has_executable_expr(expr) for expr in (*fn.args.defaults, *fn.args.kw_defaults)):
+        return True
+    if _has_executable_expr(fn.returns):
+        return True
+    all_args = (
+        *fn.args.posonlyargs,
+        *fn.args.args,
+        *fn.args.kwonlyargs,
+        *(a for a in (fn.args.vararg, fn.args.kwarg) if a is not None),
+    )
+    return any(_has_executable_expr(arg.annotation) for arg in all_args)
+
+
 def _package_names(text: str) -> set[str] | None:
     """A package may publish an object with the name of an apparent submodule."""
     try:
@@ -96,6 +134,10 @@ def _package_names(text: str) -> set[str] | None:
             named.add(node.asname or node.name.partition(".")[0])
         elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             named.add(node.id)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchStar, ast.MatchAs)) and node.name:
+            named.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            named.add(node.rest)
         elif isinstance(node, (ast.Call, ast.ClassDef, *_FUNCTION)):
             return None
     return named
@@ -145,6 +187,8 @@ def _summary(path: str, text: str) -> Exports:
                     if alias.name == "init_chat_model" and writes[local] == reads[local] == 1:
                         initializers.add(local)
         elif isinstance(stmt, _FUNCTION):
+            if _function_header_executes(stmt):
+                return Exports()
             if stmt.decorator_list or writes[stmt.name] != 1:
                 continue
             if _chat_factory(stmt, initializers):
@@ -152,9 +196,18 @@ def _summary(path: str, text: str) -> Exports:
             if _NAME.fullmatch(stmt.name) and unchanged_by_redaction(stmt.name):
                 result.functions[stmt.name] = CallableTool(path, stmt.name, stmt.lineno, digest)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            if isinstance(stmt, ast.Assign) and len(stmt.targets) != 1:
+            lhs_targets: list[ast.expr] = (
+                [stmt.target] if isinstance(stmt, ast.AnnAssign) else stmt.targets
+            )
+            if (
+                any(not isinstance(t, ast.Name) for t in lhs_targets)
+                or _has_executable_expr(stmt.value)
+                or (isinstance(stmt, ast.AnnAssign) and _has_executable_expr(stmt.annotation))
+            ):
+                return Exports()
+            if len(lhs_targets) != 1:
                 continue
-            target = stmt.target if isinstance(stmt, ast.AnnAssign) else stmt.targets[0]
+            target = lhs_targets[0]
             if not isinstance(target, ast.Name) or not isinstance(
                 stmt.value, (ast.List, ast.Tuple)
             ):
