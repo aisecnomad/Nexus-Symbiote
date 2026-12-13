@@ -1045,3 +1045,41 @@ def test_the_image_push_holds_no_oidc_token(tmp_path):
 
     errors = workflow_errors(tmp_path, "release.yml", change)
     assert any("image may hold write permissions only for packages" in e for e in errors)
+
+
+def test_codeql_producer_allows_uniform_sha_pinned_updates(tmp_path):
+    bumped_sha = "9" * 40
+
+    def change(jobs):
+        for step in jobs["codeql"]["steps"]:
+            uses = step.get("uses", "")
+            if uses.startswith("github/codeql-action/"):
+                action = uses.split("@", 1)[0]
+                step["uses"] = f"{action}@{bumped_sha}"
+
+    assert workflow_errors(tmp_path, "ci.yml", change) == []
+
+
+@pytest.mark.parametrize(
+    ("mutator",),
+    [
+        pytest.param(
+            lambda step: step.update({"uses": f"github/codeql-action/analyze@{'8' * 40}"}),
+            id="mismatched-codeql-sha",
+        ),
+        pytest.param(
+            lambda step: step.update({"uses": "github/codeql-action/analyze@v4.39.5"}),
+            id="unpinned-tag",
+        ),
+        pytest.param(
+            lambda step: step.update({"uses": f"attacker/codeql-action/analyze@{'9' * 40}"}),
+            id="forked-action",
+        ),
+    ],
+)
+def test_codeql_producer_rejects_mismatched_unpinned_or_forked_actions(tmp_path, mutator):
+    def change(jobs):
+        mutator(step_running(jobs["codeql"], "github/codeql-action/analyze@"))
+
+    errors = workflow_errors(tmp_path, "ci.yml", change)
+    assert any("must run the reviewed CodeQL producers and inputs" in e for e in errors), errors

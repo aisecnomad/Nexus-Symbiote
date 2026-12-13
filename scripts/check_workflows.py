@@ -61,7 +61,7 @@ ACTION_FLOORS = {
     "actions/upload-artifact": (7, 0, 2),
     "actions/download-artifact": (8, 0, 2),
     "actions/attest-build-provenance": (4, 2, 2),
-    "github/codeql-action": (4, 39, 4),
+    "github/codeql-action": (4, 39, 5),
     "ossf/scorecard-action": (2, 6, 0),
     "pypa/gh-action-pypi-publish": (1, 14, 3),
 }
@@ -1481,15 +1481,7 @@ def _unsafe_env_scope(workflow_env: Any, job_env: Any, step_env: Any) -> str | N
     return None
 
 
-# Reviewed together with the CodeQL jobs in ci.yml and codeql.yml.
-_CODEQL_ACTION_SHA = "1bd86f2fdb4b86187fa4059f16f31a3202acc9ea"
-_CODEQL_PRODUCER_SHAS = {
-    "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
-    "actions/setup-python": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
-    "github/codeql-action/init": _CODEQL_ACTION_SHA,
-    "github/codeql-action/autobuild": _CODEQL_ACTION_SHA,
-    "github/codeql-action/analyze": _CODEQL_ACTION_SHA,
-}
+_PRODUCER_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def _codeql_producer_issues(
@@ -1539,6 +1531,7 @@ def _codeql_producer_issues(
             return error
     if len(steps) <= len(expected):
         return error
+    codeql_sha: str | None = None
     for step, (action, inputs) in zip(steps, expected, strict=False):
         if not isinstance(step, dict) or step.keys() - {
             "name",
@@ -1554,8 +1547,18 @@ def _codeql_producer_issues(
             or step.get("continue-on-error", False) is not False
         ):
             return error
-        if step.get("uses") != f"{action}@{_CODEQL_PRODUCER_SHAS[action]}":
+        uses = step.get("uses")
+        prefix = f"{action}@"
+        if not isinstance(uses, str) or not uses.startswith(prefix):
             return error
+        sha = uses[len(prefix) :]
+        if _PRODUCER_SHA.fullmatch(sha) is None:
+            return error
+        if action.startswith("github/codeql-action/"):
+            if codeql_sha is None:
+                codeql_sha = sha
+            elif sha != codeql_sha:
+                return error
         if step.get("with", {}) != inputs:
             return error
     policy = steps[len(expected)]
