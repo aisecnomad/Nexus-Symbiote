@@ -307,7 +307,18 @@ def evaluate_fresh(corpus_id: str, scores: dict[str, Any]) -> tuple[dict[str, An
         if (
             hit["override"] is not None
             or hit["soft"] is not soft
-            or (matched is not None and (not isinstance(matched, str) or not matched))
+            # score.detect returns the literal or the pattern itself, never arbitrary evidence.
+            or (
+                matched is not None
+                and (
+                    not isinstance(matched, str)
+                    or not matched
+                    or (
+                        matched not in label.get("match_any", [])
+                        and matched != label.get("match_regex")
+                    )
+                )
+            )
             or hit["detected"] is not (matched is not None)
         ):
             raise ValueError("invalid or overridden component score")

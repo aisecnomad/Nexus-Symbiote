@@ -104,15 +104,6 @@ def _constructor(node: Node | None, lookup: ts._Resolver) -> str | None:
     return None
 
 
-def _resolver(index: ts._Index, root: Node) -> ts._Resolver:
-    bindings = ts._bindings(index, root).bindings
-    # A named class expression binds its own name only inside the expression.
-    for node in index.nodes:
-        if node.type == "class" and (name := node.child_by_field_name("name")):
-            bindings[node.id, ts._name(name)] = "other"
-    return ts._Resolver(root, bindings)
-
-
 def _write_target(node: Node) -> Node | None:
     if node.type in {"assignment_expression", "augmented_assignment_expression"} or (
         node.type == "for_in_statement" and node.child_by_field_name("kind") is None
@@ -151,8 +142,20 @@ def _modified(
     """An explicit write can replace a receiver or one of its SDK methods."""
     writes: dict[int, int] = {}
     modified_imports: set[_SDK] = set()
+    aliases: dict[int, int | _SDK] = {}
     for node in index.nodes:
-        if node.id in index.erased or (target := _write_target(node)) is None:
+        if node.id in index.erased:
+            continue
+        # Destructured bindings share their declarator ID in the lexical index.
+        if node.type == "variable_declarator":
+            value = ts._operand(node.child_by_field_name("value"))
+            while value is not None and value.type in {"member_expression", "subscript_expression"}:
+                value = ts._operand(value.child_by_field_name("object"))
+            source = lookup.lookup(value)
+            if isinstance(source, (int, _SDK)):
+                aliases[node.id] = source
+        target = _write_target(node)
+        if target is None:
             continue
         for receiver in _written_receivers(target):
             binding = lookup.lookup(receiver)
@@ -162,9 +165,20 @@ def _modified(
                 found.gap(path, line, "SDK binding or member modified")
             elif isinstance(binding, int):
                 writes.setdefault(binding, line)
+    # Visit each written binding at most once, including cycles and chained aliases.
+    pending = list(writes)
+    while pending:
+        local = pending.pop()
+        source = aliases.get(local)
+        if isinstance(source, _SDK):
+            modified_imports.add(source)
+            found.gap(path, writes[local], "SDK binding or member modified")
+        elif isinstance(source, int) and source not in writes:
+            writes[source] = writes[local]
+            pending.append(source)
     # Two local names imported for the same factory share its methods.
-    for key, value in lookup.bindings.items():
-        if isinstance(value, _SDK) and value in modified_imports:
+    for key, imported in lookup.bindings.items():
+        if isinstance(imported, _SDK) and imported in modified_imports:
             lookup.bindings[key] = "other"
     return writes
 
@@ -228,7 +242,7 @@ def read_typescript(path: str, suffix: str, raw: bytes, found: Declarations) -> 
     index = ts._index(root, limits.bound("ts-nodes"), source=source, javascript=javascript)
     if javascript and any(node.type == "type_arguments" for node in index.nodes):
         raise ValueError("ambiguous JS syntax")
-    lookup = _resolver(index, root)
+    lookup = ts._Resolver(root, ts._bindings(index, root).bindings)
     _imports(index, root, lookup, found, path)
     modified = _modified(index, lookup, path, found)
     clients: dict[int, str] = {}

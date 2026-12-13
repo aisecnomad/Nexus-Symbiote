@@ -167,7 +167,7 @@ def _perfect_scores(corpus_id: str) -> dict:
                     c["id"]: {
                         "detected": True,
                         "soft": c.get("soft", False),
-                        "matched": c["id"],
+                        "matched": (c.get("match_any") or [c["match_regex"]])[0],
                         "override": None,
                     }
                     for c in truth["components"]
@@ -231,6 +231,7 @@ def test_only_the_known_soft_decoy_is_permitted(corpus_id, decoy, permitted):
         lambda d: d["components"].pop("ci.codex-action"),
         lambda d: d["components"]["ci.codex-action"].update(override="manual"),
         lambda d: d["components"]["ci.codex-action"].update(detected=False),
+        lambda d: d["components"]["ci.codex-action"].update(matched="unsupported text"),
         lambda d: d["class_recall"].pop("model"),
         lambda d: d["class_recall"].update(skill=0),
         lambda d: d["class_recall"].update(model=0.9),

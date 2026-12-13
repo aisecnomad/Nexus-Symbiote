@@ -20,6 +20,15 @@ def gate(monkeypatch):
 def report(gate):
     return {
         "manifest_sha256": gate.MANIFEST_DIGEST,
+        "unlabeled_predictions": 0,
+        "counts": {
+            "tp": 19,
+            "tn": 2,
+            "fp": 0,
+            "fn": 0,
+            "unknown_positive_labels": 0,
+            "unknown_negative_labels": 0,
+        },
         "cases": [
             {
                 "case": case["id"],
@@ -48,6 +57,8 @@ def report(gate):
     [
         ("tp", 1),
         ("fn", 1),
+        ("fn", False),
+        ("fp", 0.0),
         ("fp", 1),
         ("unknown_positive_labels", 1),
         ("unknown_negative_labels", 1),
@@ -145,3 +156,23 @@ def test_nonisolated_mode_cannot_certify_a_wheel(tmp_path, monkeypatch, gate):
             ["--installed", "--snapshots", str(tmp_path), "--out", str(tmp_path / "out.json")]
         )
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("key,value", [("fn", 1), ("fp", 0.0), ("tp", 18), ("tn", True)])
+def test_aggregate_must_agree_with_reviewed_labels(gate, report, key, value):
+    report["counts"][key] = value
+    assert gate.verify(report) == ["aggregate"]
+
+
+@pytest.mark.parametrize("value", [1, False, 0.0, None])
+def test_unlabeled_total_requires_an_integer_zero(gate, report, value):
+    report["unlabeled_predictions"] = value
+    assert gate.verify(report) == ["aggregate"]
+
+
+def test_incomplete_summary_preserves_a_diagnostic(tmp_path, gate, monkeypatch):
+    monkeypatch.setattr(gate, "run", lambda _: {"cases": []})
+    path = tmp_path / "failure.json"
+    assert gate.main(["--snapshots", str(tmp_path), "--out", str(path)]) == 1
+    result = json.loads(path.read_text())
+    assert result["failed_stage"] == "verification" and result["passed"] is False

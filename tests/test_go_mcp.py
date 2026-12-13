@@ -128,3 +128,27 @@ def test_token_limit_and_good_string_boundaries(monkeypatch):
     ]
     monkeypatch.setattr(go_tokens, "MAX_TOKENS", 2)
     assert collect(IMPORT).scan_failures
+
+
+@pytest.mark.parametrize("name", ["internalValue", "read-internalValue-now"])
+def test_go_tool_names_are_checked_against_configuration(tmp_path, name):
+    (tmp_path / ".mcp.json").write_text(
+        '{"mcpServers":{"sample":{"command":"run","env":{"TOKEN":"internalValue"}}}}'
+    )
+    (tmp_path / "tools.go").write_text(
+        IMPORT + f'var first = mcp.Tool{{Name:"{name}"}}\n' + 'var second = mcp.Tool{Name:"public"}'
+    )
+    result = MCPScanner().scan(tmp_path)
+    tools = [item for item in result.components if isinstance(item, ToolComponent)]
+    assert [tool.name for tool in tools] == ["public"]
+    assert "internalValue" not in str(result)
+    assert any("unresolved MCP tool name" in gap for gap in result.surfaces_excluded)
+
+
+def test_package_clause_does_not_shadow_the_import():
+    source = IMPORT.replace("package demo", "package mcp")
+    result = collect(source + 'var first = mcp.Tool{Name: "lookup"}')
+    assert [tool.name for tool in result.components] == ["lookup"]
+    assert not result.scan_failures
+    shadow = collect(source + 'var mcp = other\nvar first = mcp.Tool{Name: "lookup"}')
+    assert not shadow.components and shadow.scan_failures

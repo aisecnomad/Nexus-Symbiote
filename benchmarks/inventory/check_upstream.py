@@ -82,6 +82,15 @@ def fetch(directory: Path) -> None:
             )
 
 
+def _exact_counts(actual: object, expected: dict[str, int]) -> bool:
+    # JSON booleans and fractional counts must not compare equal to integers.
+    return (
+        isinstance(actual, dict)
+        and actual == expected
+        and all(type(value) is int for value in actual.values())
+    )
+
+
 def verify(result: dict[str, Any]) -> list[str]:
     """Every labelled observation must be accounted for on the exact reviewed bytes."""
     expected = cases()
@@ -89,6 +98,9 @@ def verify(result: dict[str, Any]) -> list[str]:
     if result["manifest_sha256"] != MANIFEST_DIGEST or len(rows) != len(expected):
         raise ValueError("upstream case set changed")
     failures = []
+    totals = dict.fromkeys(
+        ("tp", "tn", "fp", "fn", "unknown_positive_labels", "unknown_negative_labels"), 0
+    )
     for case, row in zip(expected, rows, strict=True):
         key = case["id"]
         if (
@@ -104,15 +116,24 @@ def verify(result: dict[str, Any]) -> list[str]:
             "fn": 0,
             "unknown_positive_labels": 0,
             "unknown_negative_labels": 0,
-            "unexpected_unlabeled": [],
         }
+        for name, count in wanted.items():
+            totals[name] += count
+        counts = dict(row["counts"])
         if (
-            row["counts"] != wanted
-            or row["collection_failures"]
-            or row["expected_not_found"]
-            or row["explicit_decoys_reported"]
+            counts.pop("unexpected_unlabeled", None) != []
+            or not _exact_counts(counts, wanted)
+            or row["collection_failures"] != []
+            or row["expected_not_found"] != []
+            or row["explicit_decoys_reported"] != []
         ):
             failures.append(key)
+    if (
+        not _exact_counts(result["counts"], totals)
+        or type(result["unlabeled_predictions"]) is not int
+        or result["unlabeled_predictions"] != 0
+    ):
+        failures.append("aggregate")
     return failures
 
 
@@ -160,7 +181,14 @@ def main(argv: list[str] | None = None) -> int:
         report = {"passed": not failures, "failed_cases": failures, "result": result}
         if failures:
             print("Upstream inventory failed on " + ", ".join(failures), file=sys.stderr)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (
+        KeyError,
+        TypeError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ) as exc:
         # Preserve a failed run for the evidence upload, without copying source or paths.
         report = {"passed": False, "failed_stage": stage, "error_type": type(exc).__name__}
         print(f"Upstream inventory failed during {stage} ({type(exc).__name__})", file=sys.stderr)

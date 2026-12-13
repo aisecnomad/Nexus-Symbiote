@@ -152,6 +152,8 @@ class WorkflowReader:
         self.imports: dict[str, ast.alias] = {}
         self.providers: defaultdict[str, set[ast.AST]] = defaultdict(set)
         self.duplicate_imports: set[ast.AST] = set()
+        self.imported_packages: defaultdict[str, set[ast.AST]] = defaultdict(set)
+        self.import_names: set[str] = set()
         self.import_uses: defaultdict[str, list[ast.Name]] = defaultdict(list)
         self.steps = 0
         self.direct: set[ast.AST] = set()
@@ -724,6 +726,19 @@ class WorkflowReader:
         statement = self.parents[self.imports[root.id]]
         if statement in self.duplicate_imports or self.providers[provider] != {statement}:
             return None
+        # A parent package can reach this module without a second import of its stem.
+        for directory in PurePosixPath(symbol[0]).parts[:-1]:
+            self._step()
+            bindings = self.imported_packages.get(directory)
+            if bindings and bindings != {statement}:
+                return None
+        if isinstance(statement, ast.ImportFrom) and isinstance(value, ast.Name):
+            for sibling in statement.names:
+                self._step()
+                if sibling is not self.imports[root.id] and self.import_uses.get(
+                    sibling.asname or sibling.name
+                ):
+                    return None
         for use in self.import_uses[root.id]:
             self._step()
             parent = self.parents.get(use)
@@ -1126,16 +1141,10 @@ class WorkflowReader:
                 ):
                     members = bound.args[0] if bound.args else _keyword(bound, "tools")
                     linked = self._imported_tools(members)
-                    if not linked:
-                        items = (
-                            members.elts
-                            if isinstance(members, (ast.List, ast.Tuple))
-                            else [members]
-                        )
-                        for item in items:
+                    if not linked and members is not None:
+                        for item in ast.walk(members):
                             self._step()
-                            root_name = item.value if isinstance(item, ast.Attribute) else item
-                            if isinstance(root_name, ast.Name) and root_name.id in self.imports:
+                            if isinstance(item, ast.Name) and item.id in self.import_names:
                                 self._gap(bound.lineno, "workflow tool binding unresolved")
                                 break
                     found.update(linked)
@@ -1206,6 +1215,11 @@ class WorkflowReader:
                     if (statement, node.name) in seen_aliases:
                         self.duplicate_imports.add(statement)
                     seen_aliases.add((statement, node.name))
+                    self.import_names.add(local)
+                    package = node.name.rpartition(".")[2]
+                    if isinstance(statement, ast.Import) and not node.asname:
+                        package = local
+                    self.imported_packages[package].add(statement)
                     if isinstance(statement, ast.ImportFrom) and statement.module:
                         self.providers[statement.module.rpartition(".")[2]].add(statement)
                     self.providers[node.name.rpartition(".")[2]].add(statement)

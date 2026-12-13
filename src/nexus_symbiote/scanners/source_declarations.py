@@ -102,7 +102,15 @@ def _modelfile(path: str, text: str, found: Declarations) -> None:
     if not base or quote:
         raise ValueError("incomplete Modelfile")
     line, name = base
-    if found.model(name, path, line, method="ollama-modelfile") is None:
+    # A filesystem path or an empty tag is not a registry model identifier.
+    last = name.rsplit("/", 1)[-1]
+    if (
+        any(part in {"", ".", ".."} for part in name.split("/"))
+        or last.startswith(":")
+        or last.endswith(":")
+        or last.count(":") > 1
+        or found.model(name, path, line, method="ollama-modelfile") is None
+    ):
         found.gap(path, line, "Ollama base model unresolved")
 
 
