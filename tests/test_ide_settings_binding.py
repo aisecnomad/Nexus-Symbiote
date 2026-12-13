@@ -352,6 +352,33 @@ def test_nested_settings_spelled_another_way_are_failures(tmp_path, variant, can
     assert all("@" not in component.bom_ref for component in result.components)
 
 
+def test_root_markers_and_nested_settings_keep_distinct_evidence(tmp_path):
+    _write(tmp_path, ".claude/settings.json", {})
+    _write(tmp_path, ".cursor/rules/example.md", "Use short names.")
+    _write(tmp_path, "docs/.claude/settings.local.json", {})
+    _write(tmp_path, "docs/.claude/settings.json", {})
+    _write(tmp_path, "shared/settings.json", {})
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / ".claude").symlink_to("../shared", target_is_directory=True)
+
+    result = IDEAgentScanner().scan(tmp_path)
+
+    assert not result.scan_failures
+    assert [agent.config_files for agent in result.components] == [
+        [".claude/settings.json"],
+        [".cursor/rules"],
+        ["app/.claude/settings.json"],
+        ["docs/.claude/settings.json", "docs/.claude/settings.local.json"],
+    ]
+    assert result.surfaces_scanned == [
+        ".claude/settings.json",
+        ".cursor/rules/example.md",
+        "app/.claude/settings.json",
+        "docs/.claude/settings.json",
+        "docs/.claude/settings.local.json",
+    ]
+
+
 def test_nested_settings_behind_a_directory_link_are_recorded(tmp_path):
     _write(tmp_path, "shared/claude/settings.json", _RISKY)
     _write(tmp_path, "other/claude/Settings.local.json", _RISKY)
