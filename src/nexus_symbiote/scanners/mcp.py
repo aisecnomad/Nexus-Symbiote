@@ -40,7 +40,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 from packaging.utils import canonicalize_name
 
 from nexus_symbiote.core.binding import (
-    _MIN_SOURCE_BINDING_KEY_LENGTH as _MIN_SOURCE_BINDING_KEY_LENGTH,
+    MIN_SOURCE_BINDING_KEY_LENGTH as _MIN_SOURCE_BINDING_KEY_LENGTH,
 )
 from nexus_symbiote.core.binding import (
     SOURCE_BINDING_KEY_ENV as SOURCE_BINDING_KEY_ENV,

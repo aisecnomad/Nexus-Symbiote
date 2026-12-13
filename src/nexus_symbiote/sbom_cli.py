@@ -12,7 +12,10 @@ import click
 from nexus_symbiote import limits
 from nexus_symbiote import sbom_import as _imp
 from nexus_symbiote.core import aibom as _aibom
-from nexus_symbiote.core.binding import _MIN_SOURCE_BINDING_KEY_LENGTH, SOURCE_BINDING_KEY_ENV
+from nexus_symbiote.core.binding import (
+    MIN_SOURCE_BINDING_KEY_LENGTH as _MIN_SOURCE_BINDING_KEY_LENGTH,
+)
+from nexus_symbiote.core.binding import SOURCE_BINDING_KEY_ENV
 from nexus_symbiote.evidence_profile import build_evidence_profile
 from nexus_symbiote.policy import PolicyError
 from nexus_symbiote.signature_policy import SignaturePolicyError, load_signature_policies

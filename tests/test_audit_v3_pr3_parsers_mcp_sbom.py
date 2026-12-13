@@ -327,3 +327,64 @@ def test_fixture_osv_scanner_configs_cover_inert_sboms_without_suppressing_root_
         assert isinstance(overrides, list) and len(overrides) == 1
         assert overrides[0].get("ignore") is True
         assert isinstance(overrides[0].get("reason"), str) and len(overrides[0]["reason"]) >= 20
+
+
+def test_pattern_properties_key_collision_and_deep_regex_fail_closed() -> None:
+    from nexus_symbiote.scanners.live_mcp import DiscoveryError, check_served_tool
+
+    # \d and [0-9] both translate to [0-9]; the colliding invalid subschema must not be dropped.
+    colliding_tool = {
+        "name": "colliding",
+        "inputSchema": {
+            "type": "object",
+            "patternProperties": {
+                r"\d": {"type": "INVALID_TYPE"},
+                "[0-9]": {"type": "string"},
+            },
+        },
+    }
+    with pytest.raises(DiscoveryError, match="invalid MCP tool JSON Schema"):
+        check_served_tool(colliding_tool)
+
+    # Nesting depth > 128 must fail closed with re.error instead of skipping compilation.
+    with pytest.raises(re.error, match="nests too deeply"):
+        ecma_pattern("(?:" * 129 + "(?<=a+)" + ")" * 129)
+
+
+def test_mcp_server_cli_content_digest_matches_raw_parsed_document(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from nexus_symbiote.cli import main
+    from nexus_symbiote.core.aibom import parse_native_bytes
+    from nexus_symbiote.core.content_digest import inventory_content_digest
+
+    # Write a valid native inventory whose component order is intentionally reverse-sorted so
+    # native_document(bom) would re-sort components and diverge from the raw parsed document.
+    bom = AIBOM(
+        components=[
+            ModelComponent(bom_ref="model:z", name="z-model"),
+            ModelComponent(bom_ref="model:a", name="a-model"),
+        ]
+    )
+    raw_doc = json.loads(bom.to_json())
+    raw_doc["components"] = list(reversed(raw_doc["components"]))
+    inv_path = tmp_path / "unsorted.aibom.json"
+    inv_bytes = json.dumps(raw_doc, indent=2).encode("utf-8")
+    inv_path.write_bytes(inv_bytes)
+    expected_digest = inventory_content_digest(parse_native_bytes(inv_bytes))
+
+    req = (
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "inventory_summary", "arguments": {}},
+            }
+        )
+        + "\n"
+    )
+    res = CliRunner().invoke(main, ["mcp-server", str(inv_path), "--max-requests", "1"], input=req)
+    assert res.exit_code == 0, res.output
+    reply = json.loads(res.output.strip().splitlines()[0])
+    assert reply["result"]["structuredContent"]["content_digest"] == expected_digest

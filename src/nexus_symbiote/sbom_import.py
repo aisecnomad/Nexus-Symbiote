@@ -22,7 +22,10 @@ from packaging.version import InvalidVersion, Version
 
 from nexus_symbiote import limits
 from nexus_symbiote.core.aibom import AIBOM
-from nexus_symbiote.core.binding import _MIN_SOURCE_BINDING_KEY_LENGTH, SOURCE_BINDING_KEY_ENV
+from nexus_symbiote.core.binding import (
+    MIN_SOURCE_BINDING_KEY_LENGTH as _MIN_SOURCE_BINDING_KEY_LENGTH,
+)
+from nexus_symbiote.core.binding import SOURCE_BINDING_KEY_ENV
 from nexus_symbiote.core.enums import AssuranceLevel, RiskSeverity, TrustTier
 from nexus_symbiote.core.hashing import hash_bytes, open_regular_file, parse_json_strict
 from nexus_symbiote.core.models import (
@@ -1564,7 +1567,7 @@ def import_foreign_sbom(
             "risks": risks,
         }
         if entry["type"] == "agent":
-            comp: AnyComponent = AgentComponent(**kw)
+            comp: AnyComponent = AgentComponent(supplier=sup, **kw)
         elif entry["type"] == "machine-learning-model":
             comp = ModelComponent(supplier=sup, **kw)
         elif entry["type"] == "data":

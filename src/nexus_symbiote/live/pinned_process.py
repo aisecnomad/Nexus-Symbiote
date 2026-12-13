@@ -53,6 +53,7 @@ _ISOLATION: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 _LAUNCHER_BUDGET = 128 * 1024 * 1024
 _STATE_LOCK = threading.Lock()
+_NAMESPACE_PROBE_LOCK = threading.Lock()
 _NAMESPACE_OK: bool | None = None
 _NAMESPACED: set[int] = set()
 _INITS: dict[int, int] = {}
@@ -312,7 +313,7 @@ def namespace_available() -> bool:
     global _NAMESPACE_OK
     if not sys.platform.startswith("linux"):
         return False
-    with _STATE_LOCK:
+    with _NAMESPACE_PROBE_LOCK:
         if _NAMESPACE_OK is None:
             _NAMESPACE_OK = _probe_namespace()
         return _NAMESPACE_OK

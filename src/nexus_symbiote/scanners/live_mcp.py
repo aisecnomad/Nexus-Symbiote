@@ -849,12 +849,19 @@ def _checked_dependency_schemas(node: Any, validator_cls: Any = Draft202012Valid
         if key == "pattern" and isinstance(value, str):
             copy[key] = ecma_pattern(value)
         elif key == "patternProperties" and isinstance(value, dict):
-            copy[key] = {
-                (
-                    ecma_pattern(name) if isinstance(name, str) else name
-                ): _checked_dependency_schemas(item, validator_cls)
-                for name, item in value.items()
-            }
+            translated_props: dict[Any, Any] = {}
+            for name, item in value.items():
+                translated_name = ecma_pattern(name) if isinstance(name, str) else name
+                checked_item = _checked_dependency_schemas(item, validator_cls)
+                if translated_name in translated_props:
+                    # Distinct ECMA-262 patterns (e.g. \d and [0-9]) can translate to the
+                    # same Python regex key; validate colliding entries so none are dropped.
+                    validator_cls.check_schema(
+                        {"patternProperties": {translated_name: checked_item}}
+                    )
+                else:
+                    translated_props[translated_name] = checked_item
+            copy[key] = translated_props
         elif key in (_SUBSCHEMA_KEYWORDS | {"additionalItems"}) and isinstance(value, dict):
             copy[key] = _checked_dependency_schemas(value, validator_cls)
         elif key in (_SUBSCHEMA_LISTS | {"items"}) and isinstance(value, list):

@@ -482,13 +482,12 @@ def ecma_pattern(pattern: str) -> str:
         index += 1
     captures.finish()
     translated = "".join(out)
-    if captures.max_depth <= 128:
-        try:
-            re.compile(translated, re.ASCII)
-        except RecursionError as exc:
-            raise re.error("pattern nests too deeply") from exc
-        except (OverflowError, ValueError) as exc:
-            raise re.error("pattern holds a number too large to compile") from exc
+    try:
+        re.compile(translated, re.ASCII)
+    except RecursionError as exc:
+        raise re.error("pattern nests too deeply") from exc
+    except (OverflowError, ValueError) as exc:
+        raise re.error("pattern holds a number too large to compile") from exc
     return translated
 
 
@@ -565,7 +564,10 @@ class _Captures:
             self.names[name] = number
         self.lookbehinds += prefix in _LOOKBEHINDS
         self.groups.append(_Group(number, prefix, self.count + 1))
-        self.max_depth = max(self.max_depth, len(self.groups) - 1)
+        depth = len(self.groups) - 1
+        if depth > 128:
+            raise re.error("pattern nests too deeply")
+        self.max_depth = max(self.max_depth, depth)
 
     def alternative(self) -> None:
         self.groups[-1].alternative = True
