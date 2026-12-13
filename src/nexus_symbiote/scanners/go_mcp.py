@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from nexus_symbiote.core.hashing import hash_bytes
 from nexus_symbiote.core.models import MAX_REFERENCE_CHARS, ClaimEvidence, ToolComponent
-from nexus_symbiote.scanners.base import ScanResult
+from nexus_symbiote.scanners.base import KnownValues, ScanResult
 from nexus_symbiote.scanners.go_tokens import Token, imports, literal, matching_ends, tokens
 from nexus_symbiote.scanners.source_references import unchanged_by_redaction
 
@@ -97,7 +97,9 @@ def _declarations(items: list[Token], modules: dict[str, str]) -> list[tuple[int
     return declared
 
 
-def collect_go_source(path: Path, source: bytes, result: ScanResult) -> None:
+def collect_go_source(
+    path: Path, source: bytes, result: ScanResult, known: KnownValues | None = None
+) -> None:
     location = path.as_posix()
     try:
         items = tokens(source.decode("utf-8"))
@@ -115,6 +117,9 @@ def collect_go_source(path: Path, source: bytes, result: ScanResult) -> None:
     prefix = "tool:go:" + quote(location, safe="") + "/"
     seen: set[str] = set()
     for line, name in declarations:
+        if known is not None and known.held_by(name):
+            result.surfaces_excluded.append(f"{location}:{line} (unresolved MCP tool name)")
+            continue
         if name in seen or len(prefix) + len(name) > MAX_REFERENCE_CHARS:
             result.scan_failures.append(
                 f"{location}:{line}: duplicate or oversized Go MCP declaration"

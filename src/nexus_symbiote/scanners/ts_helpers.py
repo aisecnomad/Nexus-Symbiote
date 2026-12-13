@@ -226,6 +226,14 @@ class ImportedHelpers:
     refused: dict[Path, str] = field(default_factory=dict)
     _pending: _Pending = field(default_factory=dict)
     _steps: int = 0
+    _unresolved: dict[tuple[Path, int], str] = field(default_factory=dict)
+
+    def defer_receiver(self, path: Path, offset: int, gap: str) -> bool:
+        """A typed helper may also be a direct scan candidate. Reconcile by exact call."""
+        if path not in self.sources or len(self._unresolved) >= ts.MAX_REGISTRATIONS:
+            return False
+        self._unresolved[path, offset] = gap
+        return True
 
     def _admit(self, result: ScanResult) -> bool:
         self._steps += 1
@@ -289,6 +297,9 @@ class ImportedHelpers:
                 except (ImportError, ValueError):
                     result.scan_failures.append(f"{location}: TypeScript helper analysis refused")
 
+        result.surfaces_excluded.extend(self._unresolved.values())
+        surfaces.extend(dict.fromkeys(path.as_posix() for path, _ in self._unresolved))
+
     def _read(
         self,
         path: Path,
@@ -346,5 +357,6 @@ class ImportedHelpers:
                         known=known,
                     )
                 ) is not None:
+                    self._unresolved.pop((path, action.start_byte), None)
                     result.components.append(tool)
         ts._classify_handlers(index, handlers, location, result)

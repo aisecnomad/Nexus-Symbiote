@@ -156,6 +156,8 @@ def test_mutable_ambiguous_or_undecodable_exports_are_gaps(tmp_path, tools):
     "change",
     [
         "safe_tools.clear()",
+        "import support\nsupport.operations.AVAILABLE.clear()",
+        "import support as lib\nlib.operations.AVAILABLE.clear()",
         "send(safe_tools)",
         "safe_tools = []",
         "def mutate(): safe_tools[0].name = 'changed'",
@@ -267,3 +269,22 @@ def test_a_shared_provider_only_creates_one_tool(tmp_path):
     assert len([c for c in result.components if isinstance(c, ToolComponent)]) == 1
     assert len({e.source_ref for e in result.workflow_edges}) == 2
     assert len({e.target_ref for e in result.workflow_edges}) == 1
+
+
+def test_sibling_import_cannot_rewrite_a_member_of_a_declared_group(tmp_path):
+    graph = GRAPH.replace("as safe_tools", "as safe_tools, retrieve\nretrieve.__name__ = 'renamed'")
+    result = SourceScanner().scan(_project(tmp_path, graph))
+    assert not result.workflow_edges
+    assert any("tool registration unresolved" in gap for gap in result.surfaces_excluded)
+
+
+@pytest.mark.parametrize("expression", ["[*actions.AVAILABLE]", "actions.AVAILABLE + extra"])
+def test_computed_imported_tool_lists_keep_a_model_edge_and_report_a_gap(tmp_path, expression):
+    graph = BIND.replace(
+        "from support.factory import create", "from langchain_openai import ChatOpenAI"
+    ).replace('create(state["model"])', 'ChatOpenAI(model="test-model-2025")')
+    result = SourceScanner().scan(
+        _project(tmp_path, graph.replace("[actions.retrieve]", expression))
+    )
+    assert [edge.relationship for edge in result.workflow_edges] == ["uses-model"]
+    assert any("tool binding unresolved" in gap for gap in result.surfaces_excluded)

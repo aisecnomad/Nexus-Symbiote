@@ -87,7 +87,8 @@ def _bedrock(path: str, text: str, found: Declarations) -> None:
         raise ValueError("unbalanced HCL")
     if not any(is_bedrock for _, is_bedrock in blocks):
         return
-    for start, _ in blocks:
+    for start, is_bedrock in blocks:
+        method = "bedrock-hcl" if is_bedrock else "terraform-local"
         depth = 1
         for j in range(start + 1, len(parts)):
             key, line = parts[j]
@@ -103,7 +104,7 @@ def _bedrock(path: str, text: str, found: Declarations) -> None:
                     literal.startswith('"')
                     and j + 3 < len(parts)
                     and (parts[j + 3][0] == "}" or parts[j + 3][1] > at)
-                    and found.model(literal[1:-1], path, at, method="bedrock-hcl")
+                    and found.model(literal[1:-1], path, at, method=method)
                 ):
                     continue
                 found.gap(path, line, "Bedrock model identifier unresolved")
@@ -117,17 +118,35 @@ def _at(document: object, *keys: str) -> Any:
     return document
 
 
-def _lines(text: str) -> dict[str, int]:
-    """Record unambiguous scalar positions, falling back to the document for duplicates."""
-    lines: dict[str, int] = {}
+def _check_tokens(text: str) -> None:
+    """Apply token and graph bounds before composing nodes for source positions."""
     for i, token in enumerate(yaml.scan(text, Loader=bounded_flow_loader())):
         if i >= YAML_TOKEN_LIMIT or isinstance(
             token, (yaml.AnchorToken, yaml.AliasToken, yaml.TagToken)
         ):
             raise ValueError("unsupported graph or token limit")
-        if isinstance(token, yaml.ScalarToken):
-            lines[token.value] = 1 if token.value in lines else token.start_mark.line + 1
-    return lines
+
+
+class _Lines:
+    """Index each field and list item in the validated document, including equal values."""
+
+    def __init__(self, doc: object, text: str) -> None:
+        self._lines: dict[tuple[int, str | int], int] = {}
+        pending = [(doc, yaml.compose(text, Loader=bounded_flow_loader()))]
+        while pending:
+            parent, node = pending.pop()
+            if isinstance(parent, dict) and isinstance(node, yaml.MappingNode):
+                for key, value in node.value:
+                    if key.value in parent:
+                        self._lines[id(parent), key.value] = value.start_mark.line + 1
+                        pending.append((parent[key.value], value))
+            elif isinstance(parent, list) and isinstance(node, yaml.SequenceNode):
+                for i, item in enumerate(node.value):
+                    self._lines[id(parent), i] = item.start_mark.line + 1
+                    pending.append((parent[i], item))
+
+    def at(self, parent: object, key: str | int) -> int:
+        return self._lines.get((id(parent), key), 1)
 
 
 class OtherSources:
@@ -154,29 +173,41 @@ class OtherSources:
             elif suffix == ".tf":
                 _bedrock(location, text, self.found)
             elif suffix == ".json":
-                self._exports(location, parse_json_strict(raw), _lines(text))
+                _check_tokens(text)
+                document = parse_json_strict(raw)
+                self._exports(location, document, _Lines(document, text))
             elif path.stem.lower() == "mlflow" or "apiVersion" in text:
-                lines = _lines(text)
+                _check_tokens(text)
                 doc = parse_yaml_mapping(text, max_nodes=YAML_TOKEN_LIMIT)
+                lines = _Lines(doc, text)
                 if path.stem.lower() == "mlflow" and "registered_model" in doc:
-                    self._model(location, doc["registered_model"], lines, "mlflow-config")
+                    self._model(
+                        location,
+                        doc["registered_model"],
+                        lines.at(doc, "registered_model"),
+                        "mlflow-config",
+                    )
                 if "apiVersion" in doc:
                     self._workload(location, doc, lines)
         except (ImportError, ValueError, yaml.YAMLError, RecursionError, OverflowError, IndexError):
             self.found.gap(location, 1, "source declaration syntax or binding unsupported")
 
-    def _model(self, path: str, value: object, lines: dict[str, int], method: str) -> None:
-        line = lines.get(value, 1) if isinstance(value, str) else 1
+    def _model(self, path: str, value: object, line: int, method: str) -> None:
         if self.found.model(value, path, line, method=method) is None:
             self.found.gap(path, line, "model declaration unresolved")
 
-    def _exports(self, path: str, doc: object, lines: dict[str, int]) -> None:
+    def _exports(self, path: str, doc: object, lines: _Lines) -> None:
         if _at(doc, "object") == "assistant":
-            self._model(path, _at(doc, "model"), lines, "openai-assistant")
+            self._model(path, _at(doc, "model"), lines.at(doc, "model"), "openai-assistant")
         elif _at(doc, "object") == "list" and isinstance(items := _at(doc, "data"), list):
             for assistant in items:
                 if _at(assistant, "object") == "assistant":
-                    self._model(path, _at(assistant, "model"), lines, "openai-assistant")
+                    self._model(
+                        path,
+                        _at(assistant, "model"),
+                        lines.at(assistant, "model"),
+                        "openai-assistant",
+                    )
         elif "n8n" in PurePosixPath(path).parts:
             nodes = _at(doc, "nodes")
             if not isinstance(nodes, list):
@@ -187,12 +218,13 @@ class OtherSources:
                     "@n8n/n8n-nodes-langchain.lmChat"
                 ):
                     continue
-                model = _at(node, "parameters", "model")
-                if isinstance(model, dict):
-                    model = model.get("value")
-                self._model(path, model, lines, "n8n-chat")
+                owner = _at(node, "parameters")
+                key = "model"
+                if isinstance(model := _at(owner, key), dict):
+                    owner, key = model, "value"
+                self._model(path, _at(owner, key), lines.at(owner, key), "n8n-chat")
 
-    def _workload(self, path: str, doc: dict[str, Any], lines: dict[str, int]) -> None:
+    def _workload(self, path: str, doc: dict[str, Any], lines: _Lines) -> None:
         kind = doc.get("kind")
         if not isinstance(kind, str) or kind not in _WORKLOADS:
             return
@@ -211,7 +243,9 @@ class OtherSources:
                 image = _at(container, "image")
                 parsed = parse_image_reference(image) if isinstance(image, str) else None
                 if parsed is None:
-                    self.found.gap(path, 1, "Kubernetes image unresolved")
+                    self.found.gap(
+                        path, lines.at(container, "image"), "Kubernetes image unresolved"
+                    )
                     continue
                 if not is_ai_image(image):
                     continue
@@ -221,27 +255,23 @@ class OtherSources:
                 if parsed.path.rsplit("/", 1)[-1] in _SERVERS:
                     self._server(path, container, lines)
 
-    def _server(self, path: str, container: dict[str, Any], lines: dict[str, int]) -> None:
-        args: list[str] = []
+    def _server(self, path: str, container: dict[str, Any], lines: _Lines) -> None:
+        args: list[tuple[str, int]] = []
         for key in ("command", "args"):
             words = container.get(key, [])
             if not isinstance(words, list) or not all(isinstance(s, str) for s in words):
                 raise ValueError("unsupported server arguments")
-            args.extend(words)
+            args.extend((word, lines.at(words, i)) for i, word in enumerate(words))
         values = []
-        for i, arg in enumerate(args):
+        for i, (arg, line) in enumerate(args):
             option, eq, value = arg.partition("=")
             if option in {"--model", "--model-id", "--model-path"}:
                 values.append(
-                    (value, arg)
-                    if eq
-                    else (args[i + 1], args[i + 1])
-                    if i + 1 < len(args)
-                    else ("", arg)
+                    (value, line) if eq else args[i + 1] if i + 1 < len(args) else ("", line)
                 )
         if len(values) == 1:
-            value, token = values[0]
-            self._model(path, value, {value: lines.get(token, 1)}, "kubernetes-model-argument")
+            value, line = values[0]
+            self._model(path, value, line, "kubernetes-model-argument")
         else:
             self.found.gap(path, 1, "Kubernetes model argument unresolved")
 
