@@ -100,8 +100,10 @@ def test_project_reconciliation_detects_a_changed_dataset_at_the_same_line(tmp_p
         'import datasets\nfrom .datasets import load_dataset\nload_dataset("absent")',
         'import datasets\ndatasets.load_dataset = another\ndatasets.load_dataset("absent")',
         'from datasets import load_dataset\nfrom other import *\nload_dataset("absent")',
-        "from datasets import load_dataset as read\nfrom functools import partial\n"
-        'loader = partial(read, "held")\nloader("absent")',
+        (
+            "from datasets import load_dataset as read\nfrom functools import partial\n"
+            'loader = partial(read, "held")\nloader("absent")'
+        ),
     ],
 )
 def test_other_or_ambiguous_callees_cannot_declare_a_dataset(tmp_path, source):
