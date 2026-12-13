@@ -246,8 +246,10 @@ def _clean(val: Any) -> str:
 
 
 def _parse_yaml(text: str) -> dict[str, Any]:
+    from nexus_symbiote.policy import bounded_flow_loader
+
     try:
-        for index, _token in enumerate(yaml.scan(text, Loader=yaml.SafeLoader)):
+        for index, _token in enumerate(yaml.scan(text, Loader=bounded_flow_loader())):
             if index >= 20_000:
                 raise ValueError("YAML exceeds 20,000 tokens")
     except yaml.YAMLError:

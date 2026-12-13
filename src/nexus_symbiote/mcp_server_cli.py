@@ -7,7 +7,7 @@ from pathlib import Path
 
 import click
 
-from nexus_symbiote.core.aibom import AIBOM, NativeFormatError, parse_native_bytes
+from nexus_symbiote.core.aibom import AIBOM, NativeFormatError, native_document
 from nexus_symbiote.core.content_digest import inventory_content_digest
 from nexus_symbiote.core.hashing import hash_bytes
 from nexus_symbiote.mcp_server import (
@@ -83,10 +83,7 @@ def register_mcp_server_commands(main: click.Group) -> None:
 
         inv_sha256 = hash_bytes(inv_bytes)
         try:
-            raw_doc = parse_native_bytes(inv_bytes)
-            content_digest = (
-                inventory_content_digest(raw_doc) if isinstance(raw_doc, dict) else None
-            )
+            content_digest = inventory_content_digest(native_document(bom))
         except (ValueError, RecursionError):
             content_digest = None
 

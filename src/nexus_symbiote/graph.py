@@ -189,8 +189,12 @@ def _parse_manifest(text: str, problems: list[str]) -> AgentDeclaration | None:
         # and nesting past what the recursive composer takes. The scanner's tokens,
         # which know a bracket in a comment or a string from a collection, count the
         # depth in one pass.
+        from nexus_symbiote.policy import bounded_flow_loader
+
         depth = 0
-        for index, token in enumerate(yaml.scan(text)):
+        for index, token in enumerate(
+            yaml.scan(text, Loader=bounded_flow_loader(max_depth=MAX_MANIFEST_NESTING_DEPTH))
+        ):
             if index >= MAX_MANIFEST_YAML_TOKENS or isinstance(
                 token, (yaml.AliasToken, yaml.AnchorToken, yaml.TagToken)
             ):
@@ -200,6 +204,8 @@ def _parse_manifest(text: str, problems: list[str]) -> AgentDeclaration | None:
                 if depth > MAX_MANIFEST_NESTING_DEPTH:
                     raise ValueError("unsupported YAML nesting depth")
             elif isinstance(token, nesting_ends):
+                if depth <= 0:
+                    raise ValueError("unbalanced YAML collection end")
                 depth -= 1
         data = parse_yaml_mapping(text)
         # A YAML escape can produce a lone surrogate, which no path or digest can encode.

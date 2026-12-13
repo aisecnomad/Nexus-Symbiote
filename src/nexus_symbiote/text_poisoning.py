@@ -2333,10 +2333,14 @@ def _yaml_tree(text: str, raw_matches: _RawMatches | None = None, start: int = 0
     kept with its value under a key no string can spell."""
     import yaml
 
+    from nexus_symbiote.policy import bounded_flow_loader
+
     documents: list[object] = []
     stack: list[tuple[bool, bool, list[object]]] = []
     flows = 0
-    for count, event in enumerate(yaml.parse(text, Loader=yaml.SafeLoader), start=1):
+    for count, event in enumerate(
+        yaml.parse(text, Loader=bounded_flow_loader(max_depth=_MAX_YAML_FLOW_DEPTH)), start=1
+    ):
         if count > YAML_TOKEN_LIMIT:
             raise ValueError("too many YAML events")
         node: object

@@ -1,0 +1,4 @@
+# Inert benchmark or test SBOM fixture; not a runtime or build dependency of Nexus-Symbiote.
+[[PackageOverrides]]
+ignore = true
+reason = "Inert benchmark or test SBOM fixture, not a dependency of Nexus-Symbiote."

@@ -34,7 +34,14 @@ from nexus_symbiote.live.pinned_process import (
     stage_pinned_executable,
     terminate_process_group,
 )
-from nexus_symbiote.live.stdio import DEADLINE_SECONDS, MAX_TOOLS, PROTOCOL, _frames, _ready
+from nexus_symbiote.live.stdio import (
+    DEADLINE_SECONDS,
+    LIST_CHANGED,
+    MAX_TOOLS,
+    PROTOCOL,
+    _frames,
+    _ready,
+)
 from nexus_symbiote.runtime import (
     REASONS,
     AuthorizationError,
@@ -183,6 +190,8 @@ class PinnedStdioSession:
         # how many frames and bytes they can take.
         for msg in self._inbound:
             if "id" not in msg and isinstance(msg.get("method"), str):
+                if not self._called and msg["method"] in LIST_CHANGED:
+                    raise AuthorizationError("MCP server changed a list before execution")
                 continue
             if (
                 method == "tools/call"

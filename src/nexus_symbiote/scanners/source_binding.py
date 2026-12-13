@@ -15,9 +15,14 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from nexus_symbiote.core.binding import (
+    _MIN_SOURCE_BINDING_KEY_LENGTH as _MIN_SOURCE_BINDING_KEY_LENGTH,
+)
+from nexus_symbiote.core.binding import (
+    SOURCE_BINDING_KEY_ENV as SOURCE_BINDING_KEY_ENV,
+)
 from nexus_symbiote.core.hashing import canonical_json
 from nexus_symbiote.scanners.base import sanitized_origin
-from nexus_symbiote.scanners.mcp import _MIN_SOURCE_BINDING_KEY_LENGTH, SOURCE_BINDING_KEY_ENV
 
 ORIGIN_PATHS = frozenset({"", "/"})
 # ASCII only: a non-ASCII host is an ambiguous authority, not a plain name.

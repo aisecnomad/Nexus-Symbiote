@@ -22,9 +22,11 @@ from packaging.version import InvalidVersion, Version
 
 from nexus_symbiote import limits
 from nexus_symbiote.core.aibom import AIBOM
+from nexus_symbiote.core.binding import _MIN_SOURCE_BINDING_KEY_LENGTH, SOURCE_BINDING_KEY_ENV
 from nexus_symbiote.core.enums import AssuranceLevel, RiskSeverity, TrustTier
 from nexus_symbiote.core.hashing import hash_bytes, open_regular_file, parse_json_strict
 from nexus_symbiote.core.models import (
+    AgentComponent,
     AnyComponent,
     ClaimEvidence,
     CompletenessClaim,
@@ -39,7 +41,6 @@ from nexus_symbiote.offline_advisories import _semver_key
 from nexus_symbiote.policy import PolicyError, parse_yaml_mapping
 from nexus_symbiote.scanners import registry as _reg
 from nexus_symbiote.scanners.credential_files import credential_shaped
-from nexus_symbiote.scanners.mcp import _MIN_SOURCE_BINDING_KEY_LENGTH, SOURCE_BINDING_KEY_ENV
 from nexus_symbiote.utils.confined import ConfinedCollection
 from nexus_symbiote.utils.secrets import redact_text, secret_like
 from nexus_symbiote.utils.terminal import neutralize
@@ -534,8 +535,17 @@ def _extract_cdx_entries(doc: dict[str, Any], *, strict: bool = False) -> list[d
                 )
                 sup = sup_obj.get("name") if isinstance(sup_obj, dict) else None
                 k = "service" if kind == "service" else raw_type
+                raw_node = (
+                    {
+                        key_n: val
+                        for key_n, val in node.items()
+                        if key_n not in {"components", "services"}
+                    }
+                    if ("components" in node or "services" in node)
+                    else node
+                )
                 entries.append(
-                    _make_entry(node, name, node.get("version"), node.get("purl"), k, sup, sha)
+                    _make_entry(raw_node, name, node.get("version"), node.get("purl"), k, sup, sha)
                 )
         for key_name, child_kind in (("components", "component"), ("services", "service")):
             children = node.get(key_name)
@@ -559,6 +569,34 @@ def _extract_cdx_entries(doc: dict[str, Any], *, strict: bool = False) -> list[d
     return entries
 
 
+def _spdx3_purl(node: dict[str, Any]) -> str | None:
+    direct = node.get("software_packageUrl")
+    if isinstance(direct, str) and direct:
+        return direct
+    ext_ids = node.get("externalIdentifier")
+    if isinstance(ext_ids, list):
+        for item in ext_ids:
+            if (
+                isinstance(item, dict)
+                and item.get("externalIdentifierType") in {"packageUrl", "purl"}
+                and isinstance(item.get("identifier"), str)
+                and item["identifier"]
+            ):
+                return str(item["identifier"])
+    return None
+
+
+def _spdx3_supplier(node: dict[str, Any], suppliers_by_id: dict[str, str]) -> str | None:
+    supplied_by = node.get("suppliedBy")
+    if isinstance(supplied_by, str):
+        return suppliers_by_id.get(supplied_by)
+    if isinstance(supplied_by, list):
+        for ref in supplied_by:
+            if isinstance(ref, str) and ref in suppliers_by_id:
+                return suppliers_by_id[ref]
+    return None
+
+
 def _extract_spdx_entries(doc: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     entries: list[dict[str, Any]] = []
     if isinstance(doc.get("@graph"), list):
@@ -576,10 +614,23 @@ def _extract_spdx_entries(doc: dict[str, Any]) -> tuple[str, list[dict[str, Any]
             raise ValueError(
                 f"foreign SPDX @graph exceeds maximum element count ({MAX_FOREIGN_COMPONENTS})"
             )
-        type_map = {
-            "ai_AIPackage": "machine-learning-model",
-            "dataset_DatasetPackage": "data",
-            "software_Package": "library",
+        suppliers_by_id: dict[str, str] = {}
+        for node in graph:
+            node_type = node.get("type") if isinstance(node, dict) else None
+            if (
+                isinstance(node, dict)
+                and isinstance(node_type, str)
+                and node_type in {"Organization", "Person", "SoftwareAgent", "Agent"}
+                and isinstance(node.get("spdxId"), str)
+                and isinstance(node.get("name"), str)
+                and node["name"].strip()
+            ):
+                suppliers_by_id[node["spdxId"]] = node["name"].strip()
+        supported_kinds = {
+            "ai_AIPackage",
+            "dataset_DatasetPackage",
+            "software_Package",
+            "software_File",
         }
         for node in graph:
             if not isinstance(node, dict):
@@ -589,19 +640,32 @@ def _extract_spdx_entries(doc: dict[str, Any]) -> tuple[str, list[dict[str, Any]
                 raise ValueError("unsupported SPDX element type (expected a string)")
             if (
                 isinstance(kind, str)
-                and kind in type_map
+                and kind in supported_kinds
                 and isinstance(node.get("name"), str)
                 and node["name"]
             ):
+                purpose = node.get("software_primaryPurpose")
+                if kind == "ai_AIPackage":
+                    mapped_type = (
+                        "agent"
+                        if purpose == "application"
+                        else ("data" if purpose == "data" else "machine-learning-model")
+                    )
+                elif kind == "dataset_DatasetPackage":
+                    mapped_type = "data"
+                elif kind == "software_File":
+                    mapped_type = "data" if purpose == "data" else "file"
+                else:
+                    mapped_type = "library"
                 sha = _find_sha256(node.get("verifiedUsing"), "algorithm", "hashValue")
                 entries.append(
                     _make_entry(
                         node,
                         node["name"],
                         node.get("software_packageVersion"),
-                        node.get("software_packageUrl"),
-                        type_map[kind],
-                        None,
+                        _spdx3_purl(node),
+                        mapped_type,
+                        _spdx3_supplier(node, suppliers_by_id),
                         sha,
                     )
                 )
@@ -1099,6 +1163,8 @@ def _provenance_disagrees(
 
 
 def _comp_eco(c: AnyComponent) -> str:
+    if isinstance(c, AgentComponent):
+        return "agent"
     if isinstance(c, (ModelComponent, DataSourceComponent)):
         return "model" if isinstance(c, ModelComponent) else "data"
     if isinstance(c, RegistryEntryComponent):
@@ -1111,8 +1177,17 @@ def _comp_eco(c: AnyComponent) -> str:
     return "any"
 
 
-_ENTRY_ECO_MAP = {"machine-learning-model": "model", "data": "data", "service": "cyclonedx-service"}
-_KIND_EXT_MAP = {"machine-learning-model": _MODEL_EXTS, "data": _DATA_EXTS}
+_ENTRY_ECO_MAP = {
+    "agent": "agent",
+    "machine-learning-model": "model",
+    "data": "data",
+    "service": "cyclonedx-service",
+}
+_KIND_EXT_MAP = {
+    "machine-learning-model": _MODEL_EXTS,
+    "data": _DATA_EXTS,
+    "file": _ALL_ARTIFACT_EXTS,
+}
 
 
 def _conflict_risk(detail: str, rec: str) -> RiskAssessment:
@@ -1271,7 +1346,11 @@ def import_foreign_sbom(
             clean_cache[val] = res
         return res
 
-    prefix_map = {"machine-learning-model": "sbom:model:", "data": "sbom:data:"}
+    prefix_map = {
+        "agent": "sbom:agent:",
+        "machine-learning-model": "sbom:model:",
+        "data": "sbom:data:",
+    }
     for index, (entry, purl) in enumerate(zip(entries, supplier_purls, strict=True)):
         raw_name: str = entry["name"]
         entry_ver = entry["version"]
@@ -1484,8 +1563,10 @@ def import_foreign_sbom(
             "claims": {"imported.sbom": clm},
             "risks": risks,
         }
-        if entry["type"] == "machine-learning-model":
-            comp: AnyComponent = ModelComponent(supplier=sup, **kw)
+        if entry["type"] == "agent":
+            comp: AnyComponent = AgentComponent(**kw)
+        elif entry["type"] == "machine-learning-model":
+            comp = ModelComponent(supplier=sup, **kw)
         elif entry["type"] == "data":
             comp = DataSourceComponent(supplier=sup, **kw)
         else:

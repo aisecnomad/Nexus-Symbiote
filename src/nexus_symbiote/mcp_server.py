@@ -494,28 +494,39 @@ class OfflineMCPServer:
         self._ref_collision_counts: dict[str, int] = {}
         self._altered_displays: set[str] = set()
         self._risks_by_ref: dict[str, list[Any]] = {}
-        for comp in self._components_sorted:
-            raw_ref = comp.bom_ref
-            digest = hmac.new(
-                self._handle_key, raw_ref.encode("utf-8", errors="surrogatepass"), hashlib.sha256
-            ).hexdigest()[:24]
-            handle = f"ref:{digest}"
-            display = _clean_text(raw_ref)
-            self._handle_to_ref[handle] = raw_ref
-            self._ref_to_handle[raw_ref] = handle
-            self._ref_to_display[raw_ref] = display
-            self._display_names[raw_ref] = _clean_text(comp.name)
-            self._trust_by_ref[raw_ref] = comp.trust_tier.value
-            self._ref_collision_counts[display] = self._ref_collision_counts.get(display, 0) + 1
-            if display != raw_ref:
-                self._altered_displays.add(display)
-                self._ref_collision_counts[raw_ref] = self._ref_collision_counts.get(raw_ref, 0) + 1
-            self._risks_by_ref[raw_ref] = effective_component_risks(comp)
-        self._advisories, self._self_reported_advisories = _collect_advisories(bom, advisory_report)
         self._advisories_by_ref: dict[str, list[_AdvisoryEntry]] = {}
+        init_token = _REDACTION_LEFT.set(max(4 * REDACT_BUDGET, 64 * REDACT_WINDOW))
+        try:
+            for comp in self._components_sorted:
+                raw_ref = comp.bom_ref
+                digest = hmac.new(
+                    self._handle_key,
+                    raw_ref.encode("utf-8", errors="surrogatepass"),
+                    hashlib.sha256,
+                ).hexdigest()[:24]
+                handle = f"ref:{digest}"
+                display = _clean_text(raw_ref)
+                self._handle_to_ref[handle] = raw_ref
+                self._ref_to_handle[raw_ref] = handle
+                self._ref_to_display[raw_ref] = display
+                self._display_names[raw_ref] = _clean_text(comp.name)
+                self._trust_by_ref[raw_ref] = comp.trust_tier.value
+                self._ref_collision_counts[display] = self._ref_collision_counts.get(display, 0) + 1
+                if display != raw_ref:
+                    self._altered_displays.add(display)
+                    self._ref_collision_counts[raw_ref] = (
+                        self._ref_collision_counts.get(raw_ref, 0) + 1
+                    )
+                self._risks_by_ref[raw_ref] = effective_component_risks(comp)
+            self._advisories, self._self_reported_advisories = _collect_advisories(
+                bom, advisory_report
+            )
+        finally:
+            _REDACTION_LEFT.reset(init_token)
         for item in self._advisories:
             self._advisories_by_ref.setdefault(item.component_ref, []).append(item)
         self._trifecta_cache: TrifectaReport | None = None
+        self._minimum_elements_cache: dict[str, Any] | None = None
 
     def _resolve_component_ref(self, query: str) -> str:
         if query in self._handle_to_ref:
@@ -1006,7 +1017,9 @@ class OfflineMCPServer:
 
     def _tool_minimum_elements(self, args: Mapping[str, Any]) -> dict[str, Any]:
         offset, limit = args.get("offset", 0), args.get("limit", 25)
-        doc = assess_minimum_elements(self.bom).to_dict()
+        if self._minimum_elements_cache is None:
+            self._minimum_elements_cache = assess_minimum_elements(self.bom).to_dict()
+        doc = self._minimum_elements_cache
         non_present_raw = [
             el
             for el in doc.get("elements", [])
@@ -1207,7 +1220,11 @@ def _read_content_length_frame(first_line: bytes, client_in: IO[bytes]) -> bytes
     return _read_exact(client_in, content_length)
 
 
+MAX_EMPTY_LINES = 64
+
+
 def _next_frame(client_in: IO[bytes]) -> tuple[bytes, Literal["ndjson", "content-length"]] | None:
+    empty_lines = 0
     while True:
         line = client_in.readline(MAX_FRAME_BYTES + 1)
         if not line:
@@ -1217,6 +1234,9 @@ def _next_frame(client_in: IO[bytes]) -> tuple[bytes, Literal["ndjson", "content
                 -32600, f"JSON-RPC frame exceeds {MAX_FRAME_BYTES} byte limit", fatal=True
             )
         if not line.strip():
+            empty_lines += 1
+            if empty_lines > MAX_EMPTY_LINES:
+                raise FrameError(-32600, "Too many consecutive empty lines", fatal=True)
             continue
         lower = line.lstrip().lower()
         if lower.startswith((b"content-length:", b"content-type:")):
