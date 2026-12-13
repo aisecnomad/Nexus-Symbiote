@@ -337,8 +337,9 @@ def test_saved_inventories_with_default_exclusions_can_score_misses(pilot):
         assert receipt["workflow_tool_edges"] == {"registered_tool": "fn", "helper_as_tool": "tn"}
 
 
-def test_a_real_scan_lists_default_exclusions_that_do_not_hide_the_fixture(pilot, tmp_path):
-    app = pilot.APPLICATIONS[0]
+@pytest.mark.parametrize("index", [0, 1])
+def test_a_real_scan_preserves_declared_ownership_and_reports_uncertainty(pilot, tmp_path, index):
+    app = pilot.APPLICATIONS[index]
     _, inputs = pilot.fixture(app)
     for name, data in inputs.items():
         (tmp_path / "fixture" / name).parent.mkdir(parents=True, exist_ok=True)
@@ -352,6 +353,17 @@ def test_a_real_scan_lists_default_exclusions_that_do_not_hide_the_fixture(pilot
     assert run.exit_code == 0, run.output
     document = json.loads(output.read_bytes())
     assert "**/node_modules" in document["metadata"]["completeness"]["exclusions"]
+    measured = pilot.score(app, document)
+    assert measured["components"] == {
+        "workflow": "tp",
+        "registered_tool": "tp",
+        "helper_as_tool": "unknown_negative",
+    }
+    assert measured["workflow_tool_edges"] == {
+        "registered_tool": "tp",
+        "helper_as_tool": "unknown_negative",
+    }
+    # Separately exercise scoring of a complete observation with the default exclusions.
     receipt = pilot.score(app, _complete(document))
     assert receipt["fixture_exclusions"] == []
     outcomes = [*receipt["components"].values(), *receipt["workflow_tool_edges"].values()]

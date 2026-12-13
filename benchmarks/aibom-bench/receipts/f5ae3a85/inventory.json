@@ -1,0 +1,507 @@
+{
+  "corpus_version": 3,
+  "counts": {
+    "tp": 21,
+    "fp": 0,
+    "fn": 0,
+    "tn": 7
+  },
+  "denominators": {
+    "expected_tools": 21,
+    "explicit_decoys": 7
+  },
+  "unlabeled_predictions": 0,
+  "unknown_positive_labels": 0,
+  "unknown_negative_labels": 5,
+  "label_bounds": {
+    "recall": {
+      "label_count": 21,
+      "observed_count": 21,
+      "unknown_count": 0,
+      "lower": 1.0,
+      "upper": 1.0
+    },
+    "specificity": {
+      "label_count": 12,
+      "observed_count": 7,
+      "unknown_count": 5,
+      "lower": 0.5833333333333334,
+      "upper": 1.0
+    }
+  },
+  "scope": "finite labeled MCP inventory regressions; model and policy checks are separate controls",
+  "cases": [
+    {
+      "case": "reference-filesystem",
+      "tools": [
+        "create_directory",
+        "directory_tree",
+        "edit_file",
+        "get_file_info",
+        "list_allowed_directories",
+        "list_directory",
+        "list_directory_with_sizes",
+        "move_file",
+        "read_file",
+        "read_media_file",
+        "read_multiple_files",
+        "read_text_file",
+        "search_files",
+        "write_file"
+      ],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 14,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 14,
+          "observed_count": 14,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {},
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    },
+    {
+      "case": "python-sdk-quickstart",
+      "tools": [
+        "add"
+      ],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "tn": 2
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 1,
+          "observed_count": 1,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 2,
+          "observed_count": 2,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {},
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    },
+    {
+      "case": "microsoft-markitdown",
+      "tools": [
+        "convert_to_markdown"
+      ],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "tn": 3
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 1,
+          "observed_count": 1,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 3,
+          "observed_count": 3,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {},
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    },
+    {
+      "case": "literal-bracket-registration",
+      "tools": [
+        "read_balance",
+        "wire_transfer"
+      ],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "tn": 2
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 2,
+          "observed_count": 2,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 2,
+          "observed_count": 2,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {},
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    },
+    {
+      "case": "registration-decoys",
+      "tools": [
+        "active_tool"
+      ],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 1,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 1,
+          "observed_count": 1,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 5,
+          "observed_count": 0,
+          "unknown_count": 5,
+          "lower": 0.0,
+          "upper": 1.0
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 5,
+      "checks": {},
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "partial",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [
+        "src/server.ts:6 (unresolved MCP registration receiver)",
+        "src/server.ts:7 (unresolved MCP tool name)"
+      ],
+      "coverage_incomplete": true,
+      "coverage_rationale": "Unresolved receiver and dynamic name are intentional; absent labels remain unknown.",
+      "expected_mcp_exclusions": [
+        "src/server.ts:6 (unresolved MCP registration receiver)",
+        "src/server.ts:7 (unresolved MCP tool name)"
+      ],
+      "passed": true
+    },
+    {
+      "case": "scoped-servers",
+      "tools": [
+        "list_cases",
+        "update_case"
+      ],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 2,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 2,
+          "observed_count": 2,
+          "unknown_count": 0,
+          "lower": 1.0,
+          "upper": 1.0
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {
+        "distinct_scoped_edges": true,
+        "origin_only": true,
+        "no_secret_in_bom": true,
+        "deceptive_localhost_flagged": true
+      },
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    },
+    {
+      "case": "forged-signer-and-format",
+      "tools": [],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {
+        "unsafe_format": true,
+        "signer_unverified": true,
+        "critical_gate": true
+      },
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    },
+    {
+      "case": "valid-safe-tensor",
+      "tools": [],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {
+        "safe_format": true,
+        "unsigned": true
+      },
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    },
+    {
+      "case": "empty-inventory",
+      "tools": [],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {
+        "unknown_coverage_gate": true
+      },
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    },
+    {
+      "case": "disabled-repository-policy",
+      "tools": [],
+      "missing": [],
+      "unexpected": [],
+      "unexpected_unlabeled": [],
+      "tool_counts": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0
+      },
+      "label_bounds": {
+        "recall": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        },
+        "specificity": {
+          "label_count": 0,
+          "observed_count": 0,
+          "unknown_count": 0,
+          "lower": null,
+          "upper": null
+        }
+      },
+      "unknown_positive_labels": 0,
+      "unknown_negative_labels": 0,
+      "checks": {
+        "policy_rejected": true,
+        "operator_policy_isolated": true,
+        "unknown_format": true
+      },
+      "collection_failures": [],
+      "collector_status": {
+        "mcp": "complete",
+        "model": "complete"
+      },
+      "relevant_mcp_exclusions": [],
+      "coverage_incomplete": false,
+      "coverage_rationale": null,
+      "expected_mcp_exclusions": [],
+      "passed": true
+    }
+  ],
+  "passed": true
+}

@@ -1,0 +1,205 @@
+{
+  "failed_cases": [],
+  "passed": true,
+  "result": {
+    "cases": [
+      {
+        "case": "mcp-time",
+        "collection_failures": [],
+        "counts": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 2,
+          "unexpected_unlabeled": [],
+          "unknown_negative_labels": 0,
+          "unknown_positive_labels": 0
+        },
+        "coverage_gaps": [
+          "src/time/src/mcp_server_time/server.py: low-level MCP tool names only; dispatch and effective descriptors uncollected"
+        ],
+        "expected_not_found": [],
+        "explicit_decoys_reported": [],
+        "label_bounds": {
+          "recall": {
+            "label_count": 2,
+            "lower": 1.0,
+            "observed_count": 2,
+            "unknown_count": 0,
+            "upper": 1.0
+          },
+          "specificity": {
+            "label_count": 0,
+            "lower": null,
+            "observed_count": 0,
+            "unknown_count": 0,
+            "upper": null
+          }
+        },
+        "revision": "2b97691152e14ce05c7148ee2e8e1647230b19ee",
+        "snapshot": {
+          "bytes": 8572,
+          "files": 3,
+          "sha256": "e41b2aa972d5e21f0c58713299bf660e10928af9f6dbbe80239ee79c5bc46c9d",
+          "tree": "2d0fdef2b0caaa938a26847f9a4cb2e019f27029"
+        }
+      },
+      {
+        "case": "aws-documentation",
+        "collection_failures": [],
+        "counts": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 6,
+          "unexpected_unlabeled": [],
+          "unknown_negative_labels": 0,
+          "unknown_positive_labels": 0
+        },
+        "coverage_gaps": [
+          "src/aws-documentation-mcp-server/awslabs/aws_documentation_mcp_server/server_aws.py: Python MCP server reachable through a request context",
+          "src/aws-documentation-mcp-server/awslabs/aws_documentation_mcp_server/server_aws_cn.py: Python MCP server reachable through a request context"
+        ],
+        "expected_not_found": [],
+        "explicit_decoys_reported": [],
+        "label_bounds": {
+          "recall": {
+            "label_count": 6,
+            "lower": 1.0,
+            "observed_count": 6,
+            "unknown_count": 0,
+            "upper": 1.0
+          },
+          "specificity": {
+            "label_count": 0,
+            "lower": null,
+            "observed_count": 0,
+            "unknown_count": 0,
+            "upper": null
+          }
+        },
+        "revision": "d80b52d8a8892f312c9191c5f6f9fe43bd85cd78",
+        "snapshot": {
+          "bytes": 105769,
+          "files": 9,
+          "sha256": "7444d62cf3b046d1c5f3dc5e3d050e3782e05a730f2008aeec4469023e02b095",
+          "tree": "4d57e8b4c04fe978f482ea41f9732499ea295877"
+        }
+      },
+      {
+        "case": "gcp-cloud-run",
+        "collection_failures": [],
+        "counts": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 2,
+          "tp": 8,
+          "unexpected_unlabeled": [],
+          "unknown_negative_labels": 0,
+          "unknown_positive_labels": 0
+        },
+        "coverage_gaps": [],
+        "expected_not_found": [],
+        "explicit_decoys_reported": [],
+        "label_bounds": {
+          "recall": {
+            "label_count": 8,
+            "lower": 1.0,
+            "observed_count": 8,
+            "unknown_count": 0,
+            "upper": 1.0
+          },
+          "specificity": {
+            "label_count": 2,
+            "lower": 1.0,
+            "observed_count": 2,
+            "unknown_count": 0,
+            "upper": 1.0
+          }
+        },
+        "revision": "b3628fd8fda139ffafa961c3e2889c82af01891c",
+        "snapshot": {
+          "bytes": 197500,
+          "files": 27,
+          "sha256": "193f9f1a3d9e7fbc3866f985c0cdb296e370f2a77ec86712d904ff4c159fa0eb",
+          "tree": "d60db777ae20d2fb29d13fe4520b2898153a8576"
+        }
+      },
+      {
+        "case": "github-context",
+        "collection_failures": [],
+        "counts": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 0,
+          "tp": 3,
+          "unexpected_unlabeled": [],
+          "unknown_negative_labels": 0,
+          "unknown_positive_labels": 0
+        },
+        "coverage_gaps": [
+          "pkg/github/context_tools.go: Go MCP server registrations unresolved"
+        ],
+        "expected_not_found": [],
+        "explicit_decoys_reported": [],
+        "label_bounds": {
+          "recall": {
+            "label_count": 3,
+            "lower": 1.0,
+            "observed_count": 3,
+            "unknown_count": 0,
+            "upper": 1.0
+          },
+          "specificity": {
+            "label_count": 0,
+            "lower": null,
+            "observed_count": 0,
+            "unknown_count": 0,
+            "upper": null
+          }
+        },
+        "revision": "5a1a3866d4a681d771162d35680d6c7219eac3b0",
+        "snapshot": {
+          "bytes": 10503,
+          "files": 1,
+          "sha256": "823dde07d2a12ee65022849459c3608fcb044f1f37697598481b15e366933656",
+          "tree": "3d912be142dc5dedc0b706b4f7192204f3b5a14e"
+        }
+      }
+    ],
+    "counts": {
+      "fn": 0,
+      "fp": 0,
+      "tn": 2,
+      "tp": 19,
+      "unknown_negative_labels": 0,
+      "unknown_positive_labels": 0
+    },
+    "harness_sha256": {
+      "run_inventory.py": "63041fbce088cd0082e9fae2744725baa7baf2257a59402ca90975e3e06423d9",
+      "run_upstream_inventory.py": "3dee873b32207d9c11352e2441da5adebd198d381abf05ede9babbd60728ba17"
+    },
+    "label_bounds": {
+      "recall": {
+        "label_count": 19,
+        "lower": 1.0,
+        "observed_count": 19,
+        "unknown_count": 0,
+        "upper": 1.0
+      },
+      "specificity": {
+        "label_count": 2,
+        "lower": 1.0,
+        "observed_count": 2,
+        "unknown_count": 0,
+        "upper": 1.0
+      }
+    },
+    "manifest_sha256": "0e5412c559a886afb31d8d77367bf1c084b5bc9a7f9de690da382137f7381fde",
+    "python": "3.12.16",
+    "scanner_materials_sha256": "4967cd00d5de5c6613228d81a7392bb7dc5473d9ad51ef7ea85ea77bc46ebd8e",
+    "scanner_version": "0.3.0",
+    "scope": "labelled tool names in four pinned MCP tool surfaces",
+    "unlabeled_predictions": 0
+  }
+}

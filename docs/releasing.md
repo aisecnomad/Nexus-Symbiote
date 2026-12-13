@@ -9,6 +9,13 @@
 | `testpypi` | The same candidate, then uploads it to [TestPyPI](https://test.pypi.org/p/nexus-symbiote) as a rehearsal. |
 | `pypi` | The same candidate, then uploads it to [PyPI](https://pypi.org/p/nexus-symbiote) and pushes its [container image](container-image.md) to `ghcr.io`. Refused until the release commit has been on `main` for 24 hours and its signed tag exists. |
 
+The candidate checks both [synthetic corpora](../benchmarks/aibom-bench/README.md#fresh-checks-on-both-corpora)
+and the [pinned MCP projects](../benchmarks/inventory/README.md#check-the-installed-candidate)
+with the installed wheel. Review `precision-gate.json` and `upstream-inventory.json`
+in the evidence bundle, including coverage notes and the vendored decoy.
+The upstream step needs GitHub access to stage public commits. A failed fetch
+blocks the candidate. Retry after connectivity returns.
+
 A second input, `soak_override`, stays empty. To publish an urgent security fix before the
 24 hours are up, give the reason there; the run log records it.
 
