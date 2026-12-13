@@ -581,7 +581,8 @@ def _spdx3_purl(node: dict[str, Any]) -> str | None:
         for item in ext_ids:
             if (
                 isinstance(item, dict)
-                and item.get("externalIdentifierType") in {"packageUrl", "purl"}
+                and isinstance(item.get("externalIdentifierType"), str)
+                and item["externalIdentifierType"] in {"packageUrl", "purl"}
                 and isinstance(item.get("identifier"), str)
                 and item["identifier"]
             ):

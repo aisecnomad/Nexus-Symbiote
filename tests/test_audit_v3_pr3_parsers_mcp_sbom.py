@@ -304,6 +304,27 @@ def test_spdx3_agent_data_file_purl_nonstring_type_and_nested_cyclonedx_linear_i
     assert root_a.properties["imported_entry_sha256"] == root_b.properties["imported_entry_sha256"]
 
 
+@pytest.mark.parametrize("invalid_type", [["packageUrl"], {"value": "purl"}])
+def test_spdx3_skips_malformed_identifier_types_without_losing_valid_purls(
+    tmp_path: Path, invalid_type: object
+) -> None:
+    source = tmp_path / "supplier.spdx.json"
+    invalid = {"externalIdentifierType": invalid_type, "identifier": "pkg:pypi/httpx@1.0.0"}
+    valid = {"externalIdentifierType": "purl", "identifier": "pkg:pypi/httpx@0.28.1"}
+    package = {"type": "software_Package", "spdxId": "urn:spdx:pkg-1", "name": "httpx"}
+    for refs, version in (([invalid], None), ([invalid, valid], "0.28.1")):
+        doc = {
+            "@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+            "@graph": [{**package, "externalIdentifier": refs}],
+        }
+        source.write_text(json.dumps(doc), encoding="utf-8")
+        (component,) = import_foreign_sbom(source).aibom.components
+        assert component.version == version
+        assert component.properties["pinning_state"] == (
+            "pinned-version" if version else "unpinned"
+        )
+
+
 def test_fixture_osv_scanner_configs_cover_inert_sboms_without_suppressing_root_locks() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     assert not (repo_root / "osv-scanner.toml").exists()
