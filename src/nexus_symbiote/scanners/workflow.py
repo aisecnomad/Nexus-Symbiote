@@ -11,10 +11,11 @@ from pathlib import PurePosixPath
 from urllib.parse import quote
 
 from nexus_symbiote.core.aibom import AIBOM, DependencyEdge, Relationship
-from nexus_symbiote.core.models import AgentComponent
+from nexus_symbiote.core.models import AgentComponent, ToolComponent
 from nexus_symbiote.scanners.base import ScanResult
 from nexus_symbiote.scanners.source_python_tables import AI_ROOTS
 from nexus_symbiote.scanners.source_references import unchanged_by_redaction
+from nexus_symbiote.scanners.workflow_imports import CallableTool, WorkflowCatalog
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
 Target = tuple[Relationship, str]
@@ -136,6 +137,8 @@ class WorkflowReader:
         binding: Callable[[ast.Name], Binding | None],
         models: dict[ast.AST, set[str]],
         result: ScanResult,
+        catalog: WorkflowCatalog,
+        project_symbol: Callable[[ast.expr, bool], tuple[str, str] | None],
     ) -> None:
         self.path = path
         self.origin = origin
@@ -143,6 +146,15 @@ class WorkflowReader:
         self.binding = binding
         self.models = models
         self.result = result
+        self.catalog = catalog
+        self.project_symbol = project_symbol
+        self.tool_declarations: dict[str, CallableTool] = {}
+        self.imports: dict[str, ast.alias] = {}
+        self.providers: defaultdict[str, set[ast.AST]] = defaultdict(set)
+        self.duplicate_imports: set[ast.AST] = set()
+        self.imported_packages: defaultdict[str, set[ast.AST]] = defaultdict(set)
+        self.import_names: set[str] = set()
+        self.import_uses: defaultdict[str, list[ast.Name]] = defaultdict(list)
         self.steps = 0
         self.direct: set[ast.AST] = set()
         # Each top-level statement up to its scope's first return or raise, by scope and place.
@@ -323,7 +335,9 @@ class WorkflowReader:
             )
         return self.rewritten_targets[target]
 
-    def _reference_rewritten(self, name: ast.AST, *, compiled: bool = False) -> bool:
+    def _reference_rewritten(
+        self, name: ast.AST, *, compiled: bool = False, naming: ast.Attribute | None = None
+    ) -> bool:
         pending = [name]
         seen: set[ast.AST] = set()
         while pending:
@@ -352,6 +366,8 @@ class WorkflowReader:
                 ):
                     pending.append(accessor)
             for member in self._member_chain(root):
+                if member is naming:
+                    continue
                 if isinstance(member.ctx, (ast.Store, ast.Del)) or self._argument_rewritten(member):
                     return True
                 if not isinstance(member, ast.Attribute):
@@ -389,7 +405,7 @@ class WorkflowReader:
                     return True
         return False
 
-    def _compiled_modified(self, stmt: ast.stmt) -> bool:
+    def _compiled_modified(self, stmt: ast.stmt, naming: ast.Attribute | None) -> bool:
         """True when the compiled graph bound by ``stmt`` is mutated afterwards."""
         value = getattr(stmt, "value", None)
         if not isinstance(value, ast.AST):
@@ -402,7 +418,7 @@ class WorkflowReader:
             if value in seen:
                 continue
             seen.add(value)
-            if self._reference_rewritten(value, compiled=True):
+            if self._reference_rewritten(value, compiled=True, naming=naming):
                 return True
             for key in self.keys.get(value, ()):
                 for name in self.references[key]:
@@ -583,7 +599,8 @@ class WorkflowReader:
                     )
             elif isinstance(node, ast.Import):
                 if own_stem and any(
-                    alias.name == own_stem or alias.name.endswith(f".{own_stem}")
+                    alias.name == own_stem
+                    or (alias.name.endswith(f".{own_stem}") and alias.name != "langgraph.graph")
                     for alias in node.names
                 ):
                     self.file_rewritten = True
@@ -593,9 +610,9 @@ class WorkflowReader:
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
                 if own_stem and (
-                    (node.level > 0 and mod in ("", own_stem))
+                    (node.level > 0 and not mod and any(a.name == own_stem for a in node.names))
                     or mod == own_stem
-                    or mod.endswith(f".{own_stem}")
+                    or (mod.endswith(f".{own_stem}") and (node.level or mod != "langgraph.graph"))
                 ):
                     self.file_rewritten = True
                     self.file_rewrite_reason = (
@@ -676,8 +693,121 @@ class WorkflowReader:
         refs = self.models.get(arguments[0], set())
         return next(iter(refs)) if len(refs) == 1 else None
 
+    def _chat_binding(self, call: ast.Call) -> bool:
+        """Only infer binding on a chat constructor, or a direct local factory thereof."""
+        if _method(call) != "bind_tools" or not isinstance(call.func, ast.Attribute):
+            return False
+        receiver = self._held(call.func.value)
+        if not isinstance(receiver, ast.Call):
+            return False
+        if self._is_chat_origin(self.origin(receiver.func)):
+            return True
+        symbol = self._export(receiver.func, factory=True)
+        if symbol is None:
+            return False
+        path, name = symbol
+        provider = self.catalog.provider(path)
+        return provider is not None and name in provider.chat_factories
+
+    def _export(self, value: ast.AST, *, factory: bool = False) -> tuple[str, str] | None:
+        """Direct module imports only. Reject aliases or uses that may change the export."""
+        if not isinstance(value, (ast.Name, ast.Attribute)):
+            return None
+        root = value.value if isinstance(value, ast.Attribute) else value
+        if not isinstance(root, ast.Name) or root.id not in self.imports:
+            return None
+        if self.imports[root.id].lineno >= root.lineno:
+            return None
+        symbol = self.project_symbol(value, factory)
+        if symbol is None:
+            return None
+        # A second import can hold another name for a mutable group or its member.
+        provider = PurePosixPath(symbol[0]).stem
+        statement = self.parents[self.imports[root.id]]
+        if statement in self.duplicate_imports or self.providers[provider] != {statement}:
+            return None
+        # A parent package can reach this module without a second import of its stem.
+        for directory in PurePosixPath(symbol[0]).parts[:-1]:
+            self._step()
+            bindings = self.imported_packages.get(directory)
+            if bindings and bindings != {statement}:
+                return None
+        if isinstance(statement, ast.ImportFrom) and isinstance(value, ast.Name):
+            for sibling in statement.names:
+                self._step()
+                if sibling is not self.imports[root.id] and self.import_uses.get(
+                    sibling.asname or sibling.name
+                ):
+                    return None
+        for use in self.import_uses[root.id]:
+            self._step()
+            parent = self.parents.get(use)
+            expr: ast.AST = use
+            if isinstance(value, ast.Attribute):
+                if not isinstance(parent, ast.Attribute) or not isinstance(parent.ctx, ast.Load):
+                    return None
+                expr = parent
+                parent = self.parents.get(expr)
+            if isinstance(parent, ast.Call) and parent.func is expr:
+                continue
+            if factory:
+                return None
+            if isinstance(parent, (ast.Tuple, ast.List)):
+                parent = self.parents.get(parent)
+            if isinstance(parent, ast.keyword) and parent.arg == "tools":
+                parent = self.parents.get(parent)
+            if not isinstance(parent, ast.Call) or (
+                self.origin(parent.func) != "langgraph.prebuilt.ToolNode"
+                and not self._chat_binding(parent)
+            ):
+                return None
+        return symbol
+
+    def _imported_tools(self, members: ast.AST | None) -> set[Target]:
+        if isinstance(members, (ast.List, ast.Tuple)):
+            items = members.elts
+            collection = False
+        elif isinstance(members, (ast.Name, ast.Attribute)):
+            items = [members]
+            collection = True
+        else:
+            return set()
+        resolved: list[CallableTool] = []
+        for item in items:
+            self._step()
+            symbol = self._export(item)
+            if symbol is None:
+                return set()
+            path, name = symbol
+            provider = self.catalog.provider(path)
+            if provider is None:
+                return set()
+            if collection:
+                for member in provider.groups.get(name, ()):
+                    self._step()
+                    resolved.append(member)
+            elif name in provider.functions:
+                resolved.append(provider.functions[name])
+            else:
+                return set()
+        if len({tool.name for tool in resolved}) != len(resolved):
+            return set()
+        targets: set[Target] = set()
+        for tool in resolved:
+            self.tool_declarations[tool.ref] = tool
+            targets.add(("configured-with", tool.ref))
+        return targets
+
     def _tools(self, call: ast.Call) -> set[Target]:
         members: ast.AST | None = call.args[0] if call.args else _keyword(call, "tools")
+        if (
+            not _spread(call)
+            and len(call.args) <= 1
+            and not (call.args and _keyword(call, "tools"))
+        ):
+            imported = self._imported_tools(members)
+            if imported:
+                return imported
         values: set[Target] = set()
         if isinstance(members, ast.Name):
             # A list bound earlier can be changed in another function; a tuple holds
@@ -1001,6 +1131,30 @@ class WorkflowReader:
                 continue
             if callee is None and self._unresolved_helper(node.func):
                 helper_incomplete = True
+            if _method(node) in _METHODS and isinstance(node.func, ast.Attribute):
+                bound = self._held(node.func.value)
+                if isinstance(bound, ast.Call) and self._chat_binding(bound):
+                    if _unusual(bound, 1) or (bound.args and _keyword(bound, "tools")):
+                        flagged = False
+                        for expr in (*bound.args, *(kw.value for kw in bound.keywords)):
+                            for item in ast.walk(expr):
+                                self._step()
+                                if isinstance(item, ast.Name) and item.id in self.import_names:
+                                    self._gap(bound.lineno, "workflow tool binding unresolved")
+                                    flagged = True
+                                    break
+                            if flagged:
+                                break
+                    else:
+                        members = bound.args[0] if bound.args else _keyword(bound, "tools")
+                        linked = self._imported_tools(members)
+                        if not linked and members is not None:
+                            for item in ast.walk(members):
+                                self._step()
+                                if isinstance(item, ast.Name) and item.id in self.import_names:
+                                    self._gap(bound.lineno, "workflow tool binding unresolved")
+                                    break
+                        found.update(linked)
             target = self._model_use(node)
             if target is None:
                 continue
@@ -1057,6 +1211,43 @@ class WorkflowReader:
                             owner = self.parents.get(owner)
                         if owner is node:
                             self.local_annotations[node].add(inner.target.id)
+        if self.catalog.sources:
+            aliases: Counter[str] = Counter()
+            seen_aliases: set[tuple[ast.AST, str]] = set()
+            for node in nodes:
+                if isinstance(node, ast.alias):
+                    local = node.asname or node.name.partition(".")[0]
+                    aliases[local] += 1
+                    statement = self.parents[node]
+                    if (statement, node.name) in seen_aliases:
+                        self.duplicate_imports.add(statement)
+                    seen_aliases.add((statement, node.name))
+                    self.import_names.add(local)
+                    package = node.name.rpartition(".")[2]
+                    if isinstance(statement, ast.Import) and not node.asname:
+                        package = local
+                    self.imported_packages[package].add(statement)
+                    if isinstance(statement, ast.ImportFrom) and statement.module:
+                        self.providers[statement.module.rpartition(".")[2]].add(statement)
+                    self.providers[node.name.rpartition(".")[2]].add(statement)
+                    if isinstance(self.parents.get(statement), ast.Module):
+                        self.imports[local] = node
+                elif isinstance(node, ast.Name):
+                    if isinstance(node.ctx, ast.Load):
+                        self.import_uses[node.id].append(node)
+                    else:
+                        aliases[node.id] += 1
+                elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    aliases[node.name] += 1
+                elif isinstance(node, ast.arg):
+                    aliases[node.arg] += 1
+                elif (
+                    isinstance(node, (ast.ExceptHandler, ast.MatchStar, ast.MatchAs)) and node.name
+                ):
+                    aliases[node.name] += 1
+                elif isinstance(node, ast.MatchMapping) and node.rest:
+                    aliases[node.rest] += 1
+            self.imports = {k: v for k, v in self.imports.items() if aliases[k] == 1}
         try:
             extra_gaps = self._check_file_rewrites(nodes)
             for node in nodes:
@@ -1139,10 +1330,35 @@ class WorkflowReader:
         self.changed.add(builder)
         self._gap(name.lineno, reason)
 
+    def _post_compile_name(
+        self, stmt: ast.stmt, following: ast.stmt | None, call: ast.Call
+    ) -> tuple[str | None, ast.Attribute | None]:
+        """Only a unique compile result named by the very next statement."""
+        if (
+            not isinstance(stmt, ast.Assign)
+            or len(stmt.targets) != 1
+            or not isinstance(stmt.targets[0], ast.Name)
+            or not isinstance(following, ast.Assign)
+            or len(following.targets) != 1
+            or _keyword(call, "name") is not None
+            or _spread(call)
+        ):
+            return None, None
+        target = following.targets[0]
+        if (
+            not isinstance(target, ast.Attribute)
+            or target.attr != "name"
+            or not isinstance(target.value, ast.Name)
+            or target.value.id != stmt.targets[0].id
+            or self._value(target.value) is not call
+        ):
+            return None, None
+        return _label(following.value, pattern=_WORKFLOW_NAME), target
+
     def _scope(self, statements: list[ast.stmt], scope_key: str) -> None:
         declarations: Counter[str] = Counter()
         targets: defaultdict[ast.Call, set[Target]] = defaultdict(set)
-        for stmt in statements:
+        for idx, stmt in enumerate(statements):
             builder, call = self.operations.get(stmt, (None, None))
             method = _method(call)
             if builder is None or not isinstance(call, ast.Call):
@@ -1161,6 +1377,10 @@ class WorkflowReader:
             if method != "compile":
                 continue
             name = _label(_keyword(call, "name"), pattern=_WORKFLOW_NAME)
+            naming = None
+            if name is None:
+                following = statements[idx + 1] if idx + 1 < len(statements) else None
+                name, naming = self._post_compile_name(stmt, following, call)
             if name is None or any(kw.arg is None for kw in call.keywords):
                 self._gap(call.lineno, "compiled workflow name unresolved")
                 continue
@@ -1176,7 +1396,7 @@ class WorkflowReader:
                     properties={"declaration_line": call.lineno, "method": "python-ast"},
                 )
             )
-            modified = self._compiled_modified(stmt)
+            modified = self._compiled_modified(stmt, naming)
             if self.file_rewritten:
                 self._gap(call.lineno, self.file_rewrite_reason)
             if modified:
@@ -1190,6 +1410,11 @@ class WorkflowReader:
             ):
                 self._step()
                 conditions = "the registered LangGraph node runs"
+                if kind == "configured-with":
+                    if not self.catalog.emit(self.result, self.tool_declarations[target]):
+                        self._gap(call.lineno, "workflow tool declaration limit reached")
+                        continue
+                    conditions = "the registered LangGraph node uses its declared tool binding"
                 if kind == "reads-instructions":
                     conditions += " with the repository root as its working directory"
                 self.result.workflow_edges.append(
@@ -1241,7 +1466,16 @@ def join_workflow_edges(bom: AIBOM, candidates: list[DependencyEdge]) -> None:
             continue
         if edge.relationship == "uses-model" and presence.collector == "source":
             owner.model_refs.append(target.bom_ref)
-        elif edge.relationship == "invokes" and presence.collector == "mcp":
+        elif (
+            edge.relationship == "invokes"
+            and presence.collector == "mcp"
+            or (
+                edge.relationship == "configured-with"
+                and presence.collector == "source"
+                and isinstance(target, ToolComponent)
+                and target.bom_ref.startswith("tool:langgraph:")
+            )
+        ):
             owner.tool_refs.append(target.bom_ref)
         elif edge.relationship == "reads-instructions" and presence.collector == "prompt":
             owner.prompt_refs.append(target.bom_ref)

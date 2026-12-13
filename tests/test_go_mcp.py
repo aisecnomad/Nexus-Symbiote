@@ -143,3 +143,12 @@ def test_go_tool_names_are_checked_against_configuration(tmp_path, name):
     assert [tool.name for tool in tools] == ["public"]
     assert "internalValue" not in str(result)
     assert any("unresolved MCP tool name" in gap for gap in result.surfaces_excluded)
+
+
+def test_package_clause_does_not_shadow_the_import():
+    source = IMPORT.replace("package demo", "package mcp")
+    result = collect(source + 'var first = mcp.Tool{Name: "lookup"}')
+    assert [tool.name for tool in result.components] == ["lookup"]
+    assert not result.scan_failures
+    shadow = collect(source + 'var mcp = other\nvar first = mcp.Tool{Name: "lookup"}')
+    assert not shadow.components and shadow.scan_failures
