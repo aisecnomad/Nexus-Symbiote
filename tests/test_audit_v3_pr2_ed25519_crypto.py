@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -166,50 +167,44 @@ def test_ed25519_rfc8032_validation_blocks_noncanonical_torsion_negzero_and_offc
         _load_trusted_keys([mixed_pem])
 
 
-def test_runtime_verify_receipts_require_authenticated_and_rejects_shared_parent_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory permissions")
+@pytest.mark.parametrize(
+    ("permission", "uid_delta", "message"),
+    [
+        (stat.S_IWOTH, 0, "world-writable"),
+        (stat.S_IWGRP, 0, "group-writable"),
+        (0, 1, "owned by the current user"),
+    ],
+)
+def test_receipt_sink_rejects_shared_parent_before_creating_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    permission: int,
+    uid_delta: int,
+    message: str,
 ) -> None:
-    import stat as stat_mod
-
-    shared_dir = tmp_path / "shared_parent"
-    shared_dir.mkdir(mode=0o700)
-    shared_stat = os.stat(shared_dir)
+    parent = tmp_path / "logs"
+    parent.mkdir(mode=0o700)
+    target = parent.stat()
     real_fstat = os.fstat
 
-    def _spoof_fstat(mode_override: int | None = None, uid_override: int | None = None) -> Any:
-        def _fake(fd: int) -> os.stat_result:
-            info = real_fstat(fd)
-            if (info.st_dev, info.st_ino) == (shared_stat.st_dev, shared_stat.st_ino):
-                fields = list(info)
-                if mode_override is not None:
-                    fields[stat_mod.ST_MODE] = stat_mod.S_IFDIR | mode_override
-                if uid_override is not None:
-                    fields[stat_mod.ST_UID] = uid_override
-                return os.stat_result(fields)
+    def shared_parent_stat(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        if not os.path.samestat(info, target):
             return info
+        # Change only the reported stat fields of this directory. Keep the real directory private.
+        fields = list(info)
+        fields[stat.ST_MODE] = info.st_mode | permission
+        fields[stat.ST_UID] = info.st_uid + uid_delta
+        return os.stat_result(fields)
 
-        return _fake
+    monkeypatch.setattr(os, "fstat", shared_parent_stat)
+    with pytest.raises(ReceiptError, match=message):
+        ReceiptChainSink(parent / "receipts.jsonl")
+    assert not list(parent.iterdir())
 
-    # Simulated world-writable (0o777) and foreign-owned parent directories fail closed
-    # without creating a world-writable directory on disk.
-    monkeypatch.setattr(os, "fstat", _spoof_fstat(mode_override=0o777))
-    with pytest.raises(ReceiptError, match="world-writable"):
-        ReceiptChainSink(shared_dir / "receipts.jsonl")
 
-    monkeypatch.setattr(os, "fstat", _spoof_fstat(uid_override=shared_stat.st_uid + 1))
-    with pytest.raises(ReceiptError, match="owned by the current user"):
-        ReceiptChainSink(shared_dir / "receipts.jsonl")
-    monkeypatch.undo()
-
-    # Real POSIX group-writable non-sticky (0o770) parent directory fails closed.
-    shared_dir.chmod(0o770)
-    try:
-        if os.stat(shared_dir).st_mode & 0o020:
-            with pytest.raises(ReceiptError, match="group-writable"):
-                ReceiptChainSink(shared_dir / "receipts.jsonl")
-    finally:
-        shared_dir.chmod(0o700)
-
+def test_runtime_verify_receipts_require_authenticated(tmp_path: Path) -> None:
     log_dir = tmp_path / "logs"
     log_dir.mkdir(mode=0o700)
     key_dir = tmp_path / "keys"
@@ -229,9 +224,9 @@ def test_runtime_verify_receipts_require_authenticated_and_rejects_shared_parent
     sink(decision)
 
     runner = CliRunner()
-    # Default keyless verification stays exit 0 with signature_verified: null.
     ok_res = runner.invoke(main, ["runtime", "verify-receipts", str(clean_log)])
     assert ok_res.exit_code == 0, ok_res.output
+    assert json.loads(ok_res.output)["authenticated"] is False
 
     # --require-authenticated fails closed when no --public-key is supplied.
     strict_res = runner.invoke(
@@ -276,6 +271,7 @@ def test_runtime_verify_receipts_require_authenticated_and_rejects_shared_parent
         ],
     )
     assert signed_ok.exit_code == 0, signed_ok.output
+    assert json.loads(signed_ok.output)["authenticated"] is True
 
 
 def test_crypto_rekor_missing_proof_oms_cross_subdir_and_execute_only_ancestor_traversal(
