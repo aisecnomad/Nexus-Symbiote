@@ -1095,7 +1095,7 @@ def test_codeql_producers_require_reviewed_revisions(tmp_path, workflow, job, pr
             id="mismatched-codeql-sha",
         ),
         pytest.param(
-            lambda step: step.update({"uses": "github/codeql-action/analyze@v4.39.5"}),
+            lambda step: step.update({"uses": "github/codeql-action/analyze@v4.39.6"}),
             id="unpinned-tag",
         ),
         pytest.param(
