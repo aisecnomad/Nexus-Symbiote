@@ -1,18 +1,25 @@
 # Scanning a public agent project
 
-This tutorial walks through using Nexus SymBiote against a real, public agent
-project rather than the synthetic [`examples/demo-agent/`](../../examples/README.md).
-It covers inventory, validation, risk gating, drift detection and a CI wiring.
+This guide walks through an end-to-end Nexus SymBiote (`v0.3.0`) workflow on a real third-party repository: pinned checkout, offline inventory, intentional deny-path verification, standard BOM exports, keyed drift detection, and pinned CI wiring.
 
-The goal is to show the shape of the output on a repository you did not control
-the layout of. It is not a security review of the target. Findings reflect
-what SymBiote can see in static files; absence of a finding is not approval.
+For a self-contained synthetic walkthrough (including ShadowScan import and OTLP trace diffing), see [`examples/README.md`](../../examples/README.md).
 
-## 1. Pick a reviewed revision
+> **Scope note:** Findings reflect only what static collectors can read in supported files. A clean scan or passing gate is never a security review or approval of the target repository.
 
-The repository and the exact revision are inputs to the review, not something
-to pin loosely. Clone a public target and detach to the commit you will
-actually read:
+## Prerequisites
+
+- **Linux or macOS** with **Python 3.11–3.14**, `git`, and `jq`.
+- **Nexus SymBiote `v0.3.0`** installed via [install from reviewed source](../../README.md#install-from-reviewed-source) or [install a verified release](../../README.md#install-a-verified-release).
+
+Verify the CLI responds before scanning:
+
+```bash
+nexus-symbiote --version
+```
+
+## 1. Pin a reviewed revision
+
+Clone the target repository and detach to the exact 40-character commit SHA you intend to review (never scan a floating branch when producing a review artifact):
 
 ```bash
 git clone https://github.com/modelcontextprotocol/servers.git public-mcp-servers
@@ -21,25 +28,11 @@ git checkout --detach <40-character-commit-sha-you-reviewed>
 cd -
 ```
 
-Any public agent-ish repository works; `modelcontextprotocol/servers` is a
-convenient target because it ships several MCP server packages, each with its
-own package manifest, and the inventory exercise is representative.
+Any public agent repository works. `modelcontextprotocol/servers` is representative because it ships multiple MCP server packages and package manifests.
 
-## 2. Install SymBiote from a reviewed checkout
+## 2. Collect an offline inventory
 
-Follow the top-level [install from reviewed source](../../README.md#install-from-reviewed-source)
-section. Confirm the CLI responds before you point it at anything:
-
-```bash
-nexus-symbiote --version
-```
-
-## 3. Collect an inventory
-
-Static collection is offline by default and does not execute project modules,
-MCP launchers or model loaders. Scan the target you detached in step 1, with
-project-supplied policy disabled so an untrusted checkout cannot pick its own
-gates. Accept the checkout's Git metadata with `--accept-default-exclude .git`:
+Static collection runs **offline by default** and never imports project code, loads weights, or spawns MCP launchers. Pass `--no-project-policy` so an untrusted checkout cannot influence gates, and accept Git metadata with `--accept-default-exclude .git`:
 
 ```bash
 nexus-symbiote scan public-mcp-servers \
@@ -49,21 +42,17 @@ nexus-symbiote scan public-mcp-servers \
 nexus-symbiote summary public.aibom.json
 ```
 
-`scan` prints each of the eight built-in collectors (`mcp`, `model`, `prompt`,
-`rag`, `registry`, `shadowscan`, `a2a`, `ide_agents`) as it runs, with the number
-of components it found. `summary` then counts the inventory's components by
-type, its dependencies and its findings by severity. The inventory itself
-records per-collector status, failures and excluded paths:
+`scan` runs all **nine** built-in collectors (`mcp`, `model`, `prompt`, `rag`, `registry`, `shadowscan`, `a2a`, `ide_agents`, `source`) and prints component counts per collector. Inspect coverage, failures, and exclusions directly:
 
 ```bash
 jq '.metadata.completeness | {scanner_status, scan_failures, exclusions, surfaces_excluded}' public.aibom.json
 ```
 
-A completed search can report zero matches for a collector; that is coverage
-information, not a failure.
+Zero matches from a collector with status `complete` means the collector searched its supported paths and found none — not a failure.
 
-For a target with a lot of dependency manifests, scope the pass to the
-collectors you intend to review. Repeat `--scanner` once per collector:
+### Prove the fail-closed coverage gate works
+
+Scope a scan to two collectors with repeated `--scanner` flags:
 
 ```bash
 nexus-symbiote scan public-mcp-servers \
@@ -73,33 +62,28 @@ nexus-symbiote scan public-mcp-servers \
   -o public.mcp-only.aibom.json
 ```
 
-This scan writes the inventory but exits 1: omitted collectors are recorded as
-`unknown`, not approved, and the default gate requires all eight. Add
-`--report-only` while you explore, and never treat a scoped scan as an approval.
+This command writes `public.mcp-only.aibom.json` and **exits `1`**: the seven omitted collectors record `unknown` (never clean), and the default completeness gate requires all nine. Add `--report-only` during exploration, and never treat a scoped scan as an approval.
 
-## 4. Validate and risk-gate
+## 3. Validate and risk-gate
+
+Reconcile the inventory against the checkout and evaluate risk thresholds:
 
 ```bash
 nexus-symbiote validate public.aibom.json \
   --project public-mcp-servers \
   --accept-default-exclude .git \
   --no-project-policy
-nexus-symbiote risk public.aibom.json --no-project-policy
+nexus-symbiote risk public.aibom.json \
+  --project public-mcp-servers \
+  --accept-default-exclude .git \
+  --no-project-policy
 ```
 
-Validation checks completeness and integrity against the project you scanned.
-`risk` scores findings and applies the default gate. Both commands may fail
-with exit 1 even on a healthy project: unpinned package references, missing
-immutable image digests and absent signer policies all surface as findings
-rather than passing silently. That is the intended behaviour — this is a
-review surface, not a yes/no verdict.
+Expect exit `1` on most public repositories: unpinned package references, missing container digest pins, and unverified model weights surface as gate failures rather than passing silently. If you modify files inside `public-mcp-servers` between `scan` and `validate`, reconciliation rejects the stale snapshot ([source binding](../verification-source-binding.md)).
 
-The validator uses the exact MCP source bound at scan time. If you edited the
-project between scanning and validating, re-scan: the fingerprint reconciliation
-step will reject the stale snapshot. See
-[verification-source-binding.md](../verification-source-binding.md).
+## 4. Export standard BOMs
 
-## 5. Export reviewable BOMs
+Project the same static collection into CycloneDX 1.7, SPDX 3.0.1, and SARIF 2.1.0:
 
 ```bash
 nexus-symbiote scan public-mcp-servers --accept-default-exclude .git --no-project-policy -f cyclonedx -o public.cdx.json
@@ -107,48 +91,29 @@ nexus-symbiote scan public-mcp-servers --accept-default-exclude .git --no-projec
 nexus-symbiote scan public-mcp-servers --accept-default-exclude .git --no-project-policy -f sarif    -o public.sarif
 ```
 
-The CycloneDX 1.7 and SPDX 3.0.1 exports carry a digest-bound native extension
-you must preserve to recover full semantics; a dropped extension loses the
-agent-native fields. The SARIF export contains reviewable findings, not an
-admission decision.
+CycloneDX and SPDX embed a digest-bound native AgentBOM extension for lossless recovery; dropping that extension discards agent-native fields. SARIF exports findings for review only ([standard exports](../standard-exports.md)).
 
-## 6. Catch drift on the next review
+## 5. Catch supply-chain drift on the next revision
 
-Collect a reviewed baseline, and every later scan, with the same source binding
-key: one secret of at least 32 characters, kept outside the checkout (a CI
-secret or a password manager, never a file in the repository). The key binds
-the MCP launch arguments, environment values and endpoint paths that the
-inventory otherwise redacts, so `diff` can tell whether they changed. The
-inventory from step 3 was collected without a key, so take the baseline again:
+Set a secret `NEXUS_SYMBIOTE_SOURCE_BINDING_KEY` (≥32 characters, stored in a CI secret or password manager, never in the repository). The key computes HMACs over redacted MCP launch arguments, environment values, and endpoint paths so `diff` detects value-only changes without exporting secrets:
 
 ```bash
-# One secret of 32 or more characters, kept outside the checkout; the same for every scan.
+# Same >=32-character secret for baseline and every subsequent scan
 export NEXUS_SYMBIOTE_SOURCE_BINDING_KEY="$AGENTBOM_BINDING_KEY"
+
 nexus-symbiote scan public-mcp-servers --accept-default-exclude .git --no-project-policy -o reviewed.aibom.json
-# ... after the target advances to a new commit ...
+# ... after the target advances to a new reviewed commit ...
 nexus-symbiote scan public-mcp-servers --accept-default-exclude .git --no-project-policy -o current.aibom.json
 nexus-symbiote diff reviewed.aibom.json current.aibom.json --fail-on-alert
 ```
 
-When nothing changed, `diff` prints `No changes detected.` and exits 0. Without
-a key, `diff --fail-on-alert` exits 1 with a medium alert for every MCP server
-whose launch arguments, environment values or endpoint path were left unbound, and
-for every IDE settings, RAG, A2A or imported-file record whose values were,
-even when the two inventories are identical, because redacted values cannot be
-shown to have stayed the same.
+- **Unchanged trees (with key):** Prints `No changes detected.` and exits `0`.
+- **Missing key (fail-closed):** `diff --fail-on-alert` exits `1` with `medium` unbound-values alerts even on identical checkouts because redacted values cannot be verified unchanged.
+- **Alert triggers (`medium` and above):** Changed MCP launcher package/version, altered npm lockfile integrity (`npm-shrinkwrap.json` included), replaced static MCP tool implementation, A2A URL downgrade to HTTP, broadened IDE allowances, removed component, or coverage regression. See [gate drift in CI](../drift-gate.md#what-the-alerts-mean).
 
-`--fail-on-alert` fails on changes rated medium or higher: a changed MCP launcher
-package or version, a swapped integrity value in an npm lockfile
-(`npm-shrinkwrap.json` included), a replaced MCP tool implementation in the file
-that declares the tool, an A2A card URL moved to plain HTTP, newly broad IDE agent
-allowances, a removed component or a coverage regression. An added source file
-that changes no component does not alert. [Gate drift in CI](../drift-gate.md#what-the-alerts-mean)
-rates every change, and says where the reviewed baseline must come from.
+## 6. Wire into CI
 
-## 7. Wire it into a reviewing repository's CI
-
-Add SymBiote to the CI of a repository that **consumes** or **ships** an agent,
-pinning this project to a reviewed 40-character commit SHA (not a tag):
+Add the GitHub Action to any repository that consumes or ships an agent, pinned to a reviewed 40-character commit SHA with read-only permissions and an explicit timeout:
 
 ```yaml
 name: Agent inventory
@@ -174,45 +139,20 @@ jobs:
           sarif-upload: 'false'
 ```
 
-The Action installs its own reviewed source and ignores policy files supplied
-by the scanned checkout, so a `.nexus-symbiote.yaml` in a pull request cannot
-relax its gates. The workflow file can: on `pull_request`, GitHub runs the
-workflow from the pull request's merge commit, so a hostile pull request can
-change the inputs above, switch a gate off or delete the step, and pass. The
-Action prints every gate an input switches off as a warning and reports each
-gate in its `gates` output, but to make the check one a pull request cannot
-weaken, require the workflow through an organization ruleset or require
-code-owner review of `.github/` and the reviewed baseline, as the
-[Gate drift in CI](../drift-gate.md#protect-the-gate) guide shows. SARIF upload
-needs `security-events: write` added to the job and the repository's
-code-scanning entitlement; fork pull requests may have restricted tokens, in
-which case the retained evidence is the fallback.
+> **Warning:** On `pull_request`, GitHub executes the workflow from the PR's merge commit, so a hostile PR can edit inputs or delete the step. Protect `.github/` and reviewed baselines via organization rulesets or `CODEOWNERS` ([protect the gate](../drift-gate.md#protect-the-gate)).
 
-## 8. What you have, and what you don't
+The Action installs its own hash-locked runtime and passes `--no-project-policy`, so a PR's `.nexus-symbiote.yaml` cannot weaken gates. Enabling `sarif-upload: 'true'` additionally requires `security-events: write` and GitHub Code Scanning entitlement.
 
-After this walkthrough you have:
+## 7. What you have — and what you do not
 
-- An AgentBOM for the exact revision you reviewed.
-- Standard CycloneDX, SPDX and SARIF exports derived from one native inventory.
-- A drift gate ready for the next revision.
-- A pinned CI integration that fails closed on missing or invalid evidence.
-
-What you **do not** have, however the gate reads:
-
-- Proof that any model is benign, that any tool's backend obeys its description,
-  or that any live agent action was mediated. Read
-  [security-model.md](../security-model.md) before any approval decision.
-- Complete enterprise discovery. SymBiote is a local-evidence tool;
-  [Nexus-ShadowScan](https://github.com/Hunzee-VC/Nexus-ShadowScan) is the
-  multi-surface discovery counterpart whose reports SymBiote imports.
-- Any claim about future revisions. Re-scan on each review.
+| Established by this workflow | Not established |
+| --- | --- |
+| An offline AgentBOM for one pinned commit across all 9 collectors | Proof that models are benign or tool backends obey their descriptions ([security model](../security-model.md)) |
+| Standard CycloneDX 1.7, SPDX 3.0.1, and SARIF 2.1.0 exports from one collection | Multi-surface enterprise discovery (use [Nexus-ShadowScan](https://github.com/Hunzee-VC/Nexus-ShadowScan) and import reports) |
+| Fail-closed keyed drift detection between revisions | Guarantees about future commits or unrecognized file formats ([known limitations](../known-limitations.md)) |
 
 ## Next steps
 
-- Scan your own agent project; the demo in [`examples/README.md`](../../examples/README.md)
-  shows the drift and import flows in isolation.
-- Read the [security model](../security-model.md) for the trust boundaries this
-  tool operates on, and [runtime assurance](../runtime-assurance.md) for the
-  limits of signed-snapshot evidence.
-- File issues at <https://github.com/aisecnomad/Nexus-Symbiote/issues> for
-  collectors you need that are not listed above.
+- Run the synthetic drift, ShadowScan import, and OTLP trace walkthrough in [`examples/README.md`](../../examples/README.md).
+- Read [operational guidance](../operational-guidance.md) before enabling CI admission gates, and [runtime assurance](../runtime-assurance.md) for signed runtime contracts.
+- File issues for missing collectors or edge cases at [GitHub Issues](https://github.com/aisecnomad/Nexus-Symbiote/issues).
