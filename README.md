@@ -49,7 +49,9 @@ pip install "nexus-symbiote[cyclonedx]" # CycloneDX schema validation only
 
 Requires Python 3.11–3.14 on Linux or macOS. Windows fails closed by design (see [platforms](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/SECURITY.md#platforms)). For deployments, use the [verified installation](#verified-installation). Contributors can use `make install-locked` (see [CONTRIBUTING.md](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/CONTRIBUTING.md)).
 
-**Choose the matching guide.** The [published v0.2.0 release](https://pypi.org/project/nexus-symbiote/0.2.0/) has eight collectors. This page describes the development tree. Use a [reviewed source checkout](#install-from-reviewed-source) for the ninth collector (`source`) and commands marked `(0.3.0)` until that version ships. When upgrading from v0.2.0, collect and review a new baseline. An older inventory lacks the ninth collector's status and fails the default coverage check.
+**Install [v0.3.0 from PyPI](https://pypi.org/project/nexus-symbiote/0.3.0/).** Configure pip to use only PyPI. TestPyPI has an earlier build under the same version number. See the [release record](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/releasing.md#release-record) for details.
+
+**[Upgrading from v0.2.0](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/CHANGELOG.md#upgrading-from-020)** requires a new baseline. Add `source` to any explicit collector list, then rescan the commit used for the previous baseline and review the changes. Older inventories lack the ninth collector's status and fail the default coverage check.
 
 ### Try it in 60 seconds
 
@@ -142,13 +144,13 @@ Nothing read is executed, imported, or loaded. Omitting a collector via `--scann
 | `summary` · `init` · `baseline` | Summarize an inventory, generate policy, approve a baseline snapshot |
 | `digest` · `attest` · `verify-attestation` | Compute [content digests](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/reproducible-inventories.md#the-content-digest) and sign/verify DSSE [inventory attestations](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/inventory-attestation.md) |
 | `graph` · `blast-radius` · `trifecta` | Offline [HTML exposure graphs](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/graph-view.md), impact analysis, and lethal capability flows |
-| `crosswalk` · `minimum-elements` · `security-graph` `(0.3.0)` | [Compliance frameworks](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/framework-crosswalk.md), [G7 minimum elements](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/minimum-elements.md), and advisory correlation chains |
+| `crosswalk` · `minimum-elements` · `security-graph` | [Compliance frameworks](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/framework-crosswalk.md), [G7 minimum elements](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/minimum-elements.md), and advisory correlation chains |
 | `audit-control-plane` · `evidence-profile` | Audit hooks/bridges/steering surfaces and per-component evidence |
 | `export-standard` · `export-policy` · `vex` · `export-inventory` | Typed CycloneDX/SPDX, default-deny Cedar/Rego policies, VEX triage, and ShadowScan lists |
 | `verify-artifact` · `verify-discovery` | Verify local digests/Sigstore bundles and ShadowScan report integrity |
 | `import-shadowscan` · `import-sbom` | Import [ShadowScan](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/shadowscan-integration.md) reports and foreign CycloneDX/SPDX SBOMs |
-| `trace-diff` · `k8s-drift` `(0.3.0)` · `mcp-server` `(0.3.0)` | Compare [OTLP traces](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/trace-evidence.md), reconcile Kubernetes ML-BOMs, and serve offline MCP queries |
-| `runtime keygen/sign/verify/…` | Manage signed [runtime contracts](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/runtime-contract-reference.md) and verify receipt chains (`verify-receipts`, `0.3.0`) |
+| `trace-diff` · `k8s-drift` · `mcp-server` | Compare [OTLP traces](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/trace-evidence.md), reconcile Kubernetes ML-BOMs, and serve offline MCP queries |
+| `runtime keygen/sign/verify/…` | Manage signed [runtime contracts](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/runtime-contract-reference.md) and verify receipt chains with `verify-receipts` |
 | `discover-mcp` · `verify-live` · `advisories` | Opt-in **live mode**: MCP observation, pinned launcher verification, and OSV lookups |
 
 Exit codes: `0` passed, `1` gate/input failure, `2` usage error (`--detailed-exit-codes` splits `3` gate vs `4` input/internal). Full reference: [CLI reference](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/cli-reference.md).
@@ -227,7 +229,7 @@ For security-critical deployments, use an attestation-verified wheel or reviewed
 
 ### Install a verified release
 
-Run the whole block in Bash in a new, private directory. It requires Python 3.11–3.14, git, curl and the [GitHub CLI](https://cli.github.com/) (`gh auth login`). It checks that the annotated `v0.2.0` tag resolves to the [published commit](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/releasing.md#release-record), verifies the wheel's build attestation for that commit and installs its hash-locked dependencies.
+Run the whole block in Bash in a new, private directory. It requires Python 3.11–3.14, git, curl and the [GitHub CLI](https://cli.github.com/) (`gh auth login`). It checks that the annotated `v0.3.0` tag resolves to the [published commit](https://github.com/aisecnomad/Nexus-Symbiote/blob/main/docs/releasing.md#release-record), verifies the wheel's build attestation for that commit and installs its hash-locked dependencies.
 
 ```bash
 (
@@ -235,17 +237,17 @@ Run the whole block in Bash in a new, private directory. It requires Python 3.11
   for path in .venv dist requirements-action.lock; do
     [[ ! -e "$path" && ! -L "$path" ]] || { echo "Use a fresh directory" >&2; exit 1; }
   done
-  commit="$(git ls-remote https://github.com/aisecnomad/Nexus-Symbiote.git 'refs/tags/v0.2.0^{}' | cut -f1)"
-  test "$commit" = 5be645f2baef2f300ad983ce45992b2dd164b434 || { echo "Missing or unexpected v0.2.0 tag" >&2; exit 1; }
+  commit="$(git ls-remote https://github.com/aisecnomad/Nexus-Symbiote.git 'refs/tags/v0.3.0^{}' | cut -f1)"
+  test "$commit" = 04b32ff93ed3e18efa86c9c3a5dd5d19732d65ae || { echo "Missing or unexpected v0.3.0 tag" >&2; exit 1; }
   python3 -m venv .venv
-  .venv/bin/python -m pip download --no-deps --only-binary=:all: nexus-symbiote==0.2.0 -d dist
-  gh attestation verify dist/nexus_symbiote-0.2.0-py3-none-any.whl --repo aisecnomad/Nexus-Symbiote \
+  .venv/bin/python -m pip download --no-deps --only-binary=:all: nexus-symbiote==0.3.0 -d dist
+  gh attestation verify dist/nexus_symbiote-0.3.0-py3-none-any.whl --repo aisecnomad/Nexus-Symbiote \
     --signer-workflow aisecnomad/Nexus-Symbiote/.github/workflows/release.yml \
     --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
   curl -fsSL -o requirements-action.lock \
     "https://raw.githubusercontent.com/aisecnomad/Nexus-Symbiote/$commit/requirements-action.lock"
   .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r requirements-action.lock
-  .venv/bin/python -m pip install --no-deps dist/nexus_symbiote-0.2.0-py3-none-any.whl
+  .venv/bin/python -m pip install --no-deps dist/nexus_symbiote-0.3.0-py3-none-any.whl
   .venv/bin/nexus-symbiote --version
 )
 ```

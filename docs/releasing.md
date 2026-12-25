@@ -419,6 +419,35 @@ verified below.
 
 ## Release record
 
+- **0.3.0.** [Run 51747142604](https://github.com/aisecnomad/Nexus-Symbiote/actions/runs/51747142604)
+  published the [wheel and source distribution](https://pypi.org/project/nexus-symbiote/0.3.0/)
+  to PyPI on 2026-12-25 at 07:55 UTC from
+  release commit `04b32ff93ed3e18efa86c9c3a5dd5d19732d65ae`.
+  The commit reached `main` on 2026-12-22 at 05:45 UTC. The 24-hour wait elapsed
+  without an override. GitHub verified the signed, annotated tag `v0.3.0`. The
+  maintainer registered the public half of a single-use SSH key
+  (`SHA256:EIP4vvCQm/B2UFwP52q3Neb27j/q2ak0sgutN0kN6wM`).
+  - **Use PyPI for 0.3.0.** The [TestPyPI run](https://github.com/aisecnomad/Nexus-Symbiote/actions/runs/49142139527)
+    uploaded an earlier build on 2026-12-13 from `108019f183a0c4e037dcdd207f0a35f0732e6eee`.
+    Two merges changed `main` after rehearsal. The development dependency
+    [docutils was patched](https://github.com/aisecnomad/Nexus-Symbiote/pull/543)
+    and [GitHub Actions pins changed](https://github.com/aisecnomad/Nexus-Symbiote/pull/542).
+    The maintainer retained 0.3.0. All 169 wheel entries, including
+    `RECORD`, matched. The wheel timestamps differ. Nine files in the source
+    distribution changed, including the locks. Each index has different
+    archive hashes. The TestPyPI comparison used the signed workflow artifacts
+    and upload log. Direct TestPyPI downloads were unavailable during this check.
+  - Both PyPI downloads matched [candidate 51730638491](https://github.com/aisecnomad/Nexus-Symbiote/actions/runs/51730638491),
+    the production checksums and an independent rebuild byte for byte.
+    Build attestations and PyPI's PEP 740 provenance verified for the release
+    commit, `release.yml` and the production run. The PyPI wheel passed clean
+    installations and smoke tests on Python 3.11 through 3.14. GitHub’s online
+    attestation download was blocked in the verification environment, so
+    the installation check used the signed bundle from the publishing run.
+  - After a separate approval, the workflow pushed, attested and verified
+    `ghcr.io/aisecnomad/nexus-symbiote@sha256:2d7f4055dc37c8881c135a86beb61dd200793570db8f8e6f288cc97f3a164b1b`.
+    The public image digest and installed package files matched the signed
+    manifest and the PyPI wheel.
 - **0.2.0.** `release.yml` (environment `pypi`) published the wheel and sdist to
   PyPI on 2026-11-25 at 18:56 UTC from the release commit `5be645f2baef2f300ad983ce45992b2dd164b434`, 25 hours and
   30 minutes after it merged and 18 hours and 42 minutes after the TestPyPI

@@ -51,20 +51,20 @@ It fails closed on missing, truncated, or malformed GitHub responses, redirects,
 
 ## Operator prerequisites
 
-Observed live through the GitHub API on **2026-11-24**. Always re-verify live settings before relying on any row; `--publish` preflights re-check the marked controls automatically.
+Last checked on **2026-12-25** through the GitHub API, except where a row gives an earlier date. Verify the live settings again before each release.
 
-The preflight of the 0.2.0 `pypi` run (`45671527287`) passed on **2026-11-25**: it re-checked branch protection and `Verified CI` for the release commit, the release-tag immutability ruleset except its bypass list, and the `pypi` environment, and it required the 24-hour soak and the signed tag `v0.2.0`. Before approving the upload, the maintainer verified the ruleset's bypass list.
+The [0.3.0 PyPI preflight](https://github.com/aisecnomad/Nexus-Symbiote/actions/runs/51747142604) passed for the signed tag `v0.3.0` after the 24-hour wait. It checked branch protection, [CI for the exact commit](https://github.com/aisecnomad/Nexus-Symbiote/actions/runs/50983869195), tag immutability and the `pypi` environment. The separate administrator check confirmed an empty bypass list for tag updates and deletions before the upload.
 
-| Control | Observed state (2026-11-24) | Action |
+| Control | Observed state | Action |
 | --- | --- | --- |
-| Branch protection on `main` | Active (interim profile): `Verified CI` required (`app_id: 15368`, `enforcement_level: everyone`), force-push and deletion disabled, no approving review required | Switch to target profile once a second reviewer exists |
-| Repository ruleset `main` | Active on default branch (CodeQL, secret-scanning resolution, deletion, non-fast-forward) | Keep alongside classic branch protection |
+| Branch protection on `main` | `Verified CI` required for everyone, including administrators (GitHub Actions app ID `15368`) | Switch to the target profile once a second reviewer exists |
+| Repository ruleset `main` | Active on the default branch. Requires a pull request and CodeQL. Blocks deletion and non-fast-forward updates. The minimum approval count is zero | Keep alongside classic branch protection |
 | Private vulnerability reporting | Enabled | None |
-| Secret scanning & push protection | Enabled (`secret_scanning`, `secret_scanning_push_protection`, `dependabot_security_updates`) | None |
+| Secret scanning & push protection | Enabled on 2026-11-24 along with Dependabot security updates. Current settings were unavailable to the release integration | Recheck in repository settings |
 | Auto-delete head branches | Enabled (`delete_branch_on_merge: true`) | None |
-| `testpypi` & `pypi` environments | Protected: `@aisecnomad` required reviewer, `can_admins_bypass: false`, custom branch policy restricted to `main` (checked at publication) | Enable *Prevent self-review* once a second reviewer exists |
-| Trusted publishers | Confirmed under owner `aisecnomad` on PyPI and TestPyPI for `Nexus-Symbiote`, `release.yml`, and `pypi` / `testpypi` environments; both indexes accepted the 0.2.0 uploads from them on 2026-11-25 | None |
-| Release tag rulesets (`refs/tags/v*`) | Both active: `release tags` (immutability, ID `26831613`, `bypass_actors: []`, `current_user_can_bypass: never`) and `release tag creation` (ID `27907590`, admin-only creation) | Re-verify `--verify-bypass-actors` before approving publication |
+| `testpypi` & `pypi` environments | Both require review by `@aisecnomad`, restrict deployments to `main` and disable administrator bypass | Enable *Prevent self-review* once a second reviewer exists |
+| Trusted publishers | `aisecnomad/Nexus-Symbiote` used `release.yml` with the `testpypi` environment on 2026-12-13 and `pypi` on 2026-12-25. The [release record](releasing.md#release-record) explains why the two builds differ | Use the PyPI checksums for 0.3.0 |
+| Release tag rulesets (`refs/tags/v*`) | Both active. `release tags` (ID `26831613`) has no bypass actors and reports `current_user_can_bypass: never`. `release tag creation` (ID `27907590`) permits only administrators to create tags | Check `--verify-bypass-actors` before approving publication |
 
 ### Apply the outstanding controls
 

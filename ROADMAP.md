@@ -42,11 +42,12 @@ The first hardened release from the canonical `aisecnomad` owner, published with
 - **Shipped in `0.2.0`:** Expanded static collectors across 8 surfaces (MCP dialects including Zed/Continue/opencode/Junie, Claude Code hooks/settings/subagents/skills, `prompts/` & `*.prompt.*`, identifier hygiene & mixed-script detection, content-inspected pickle/GGUF/SafeTensors ratings, credential exposure findings, deterministic text-poisoning rules, grouped coverage failures, `oversight_gap` & guardrail drift alerts, DSSE inventory attestation, `trace-diff`, G7 minimum-elements coverage, framework crosswalk, safe HTML graph view, `make precision` AIBOM-Bench recall-floor gate, parser fuzz smoke harness, and kernel network-denied `Offline invariant` CI verification).
 - **Publication controls:** Active branch protection requiring `Verified CI`, dual tag-protection rulesets, TestPyPI/PyPI protected environments (`can_admins_bypass: false`), OIDC trusted publishing, PEP 740 attestations, signed release tag, and 24-hour soak before PyPI promotion (see [releasing](docs/releasing.md) and [repository controls](docs/repository-controls.md)).
 
-### 0.3.0 — Precision depth, determinism & native format 1.2.0 (current)
+### 0.3.0 — Precision, credential hygiene & native format 1.2.0 (released 2026-12-25)
 
-- **Regression corpus & precision depth:** Expand per-category positive and negative fixtures (`model_drift`, `a2a_scope_drift`) and tighten per-class recall floors in `make precision` over `benchmarks/aibom-bench`.
-- **Settings & determinism finish:** Replace remaining TypeScript wall-clock parse deadlines with proportional node budgets, bound export work on adversarial graphs, and add `diff --expect-upgrade` attribution.
-- **Native format 1.2.0:** Add the `credential` component type (a credential by name, never by value), `serialization_evidence` re-derivation, `same-definition` tool relations, server deduplication across multi-config declarations, and root `.env` key-name exposure findings.
+- The ninth collector, [`source`](docs/collectors.md#declarations-in-application-source), reads model declarations and literal dataset IDs in Hugging Face `load_dataset` calls without executing project code. The [`rag` collector](docs/collectors.md#dataset-declarations) also records dataset IDs from manifests and tabular outputs from DVC pointers. Inventories now include CI coding agents and compiled LangGraph workflows.
+- Native format `1.2.0` records credentials by name. The scanner flags committed values as high severity. [Upgrading from 0.2.0](CHANGELOG.md#upgrading-from-020) requires a new baseline. Use `diff --expect-upgrade 0.2.0` to separate known property additions from other changes.
+- The new offline commands `mcp-server`, `k8s-drift` and `security-graph` support inventory queries, Kubernetes drift checks and advisory correlation.
+- `make precision` checks per-class recall and decoy matches on [both AIBOM-Bench corpora](benchmarks/aibom-bench/README.md#fresh-checks-on-both-corpora). The release workflow also checks the installed wheel against [four pinned MCP projects](benchmarks/inventory/README.md#check-the-installed-candidate).
 
 ### 1.0.0-rc.1 & 1.0.0 — Frozen AgentBOM v1 contract
 
