@@ -1,147 +1,133 @@
 # Architecture and trust boundaries
 
-Module layout, trust boundaries and data flow. Read this before changing a
-collector, gate or export. The [security model](security-model.md) states the
-design principles; the [threat model](threat-model.md) lists the attacks each
-boundary stops; the [known limitations](known-limitations.md), summarized in the
-[security policy](../SECURITY.md#known-limitations), list what the controls do not
-cover.
+Every file inside a scanned repository is attacker-controlled input: filenames can carry CI log injections, symlinks can point at `/etc/passwd`, and a pull request can rewrite `.nexus-symbiote.yaml` to weaken its own gate. Nexus SymBiote isolates untrusted inputs behind descriptor-relative confined reads, static-only parsers, and an offline audit-hook tripwire before any gate decision runs.
+
+As of `v0.3.0`, this page maps the data flow, module boundaries, trust zones, and failure modes. Read the [security model](security-model.md) for evidence semantics and control tiers, the [threat model](threat-model.md) for the STRIDE attack matrix, and [known limitations](known-limitations.md) for uncollected surfaces.
 
 - [Data flow](#data-flow)
 - [What a scan does](#what-a-scan-does)
 - [Modules](#modules)
 - [Trust boundaries](#trust-boundaries)
+- [Compromise and failure-mode matrix](#compromise-and-failure-mode-matrix)
 - [Adding a collector](#adding-a-collector)
 
 ## Data flow
 
-```text
-            operator inputs (trusted): command-line options and environment,
-        collection limits, signer policy, launch policy, binding key, live mode,
-                           trusted attestation keys
-                                      │
-                                      v
- checkout ──> confined reader ──> 9 collectors ──> AgentBOM ──┬──> validate, risk, digest
- (untrusted)  utils/confined.py   scanners/        (native    ├──> diff, summary, blast-radius
-                                                    JSON)     ├──> graph, crosswalk, minimum-elements
-                                                              ├──> attest, export-inventory
-                                                              └──> CycloneDX, SPDX, SARIF, VEX
- supplied AgentBOM (untrusted) ───────────────────────────────┘
- ShadowScan report (untrusted) ──> import-shadowscan ──> AgentBOM of imported claims
- attestation envelope (untrusted) + AgentBOM ──> verify-attestation
- OpenTelemetry traces (untrusted) + AgentBOM ──> trace-diff ──> reported trace evidence
+```mermaid
+flowchart LR
+    subgraph untrusted["Untrusted / Hostile Inputs"]
+        checkout["Scanned checkout<br/>(source, configs, weights, prompts)"]
+        supplied["Supplied AgentBOM /<br/>foreign SBOM / exports"]
+        discovery["ShadowScan report /<br/>OTLP traces / DSSE envelope"]
+    end
+
+    subgraph trusted["Trusted Operator Inputs (outside checkout)"]
+        op_inputs["CLI flags & env<br/>--operator-policy<br/>signer & launch policies<br/>binding key & limits<br/>trusted Ed25519 keys"]
+    end
+
+    subgraph boundary["Confined Offline Core (modes.py audit hook)"]
+        confined["Confined reader<br/>(utils/confined.py)<br/>dir_fd + O_NOFOLLOW + bounds"]
+        collectors["9 static collectors<br/>(scanners/)<br/>never exec, import, or load"]
+        bom["Native AgentBOM JSON<br/>(core/aibom.py)<br/>declared / observed / verified"]
+    end
+
+    subgraph gates["Gates, Analysis & Exports"]
+        validate["validate · risk · digest<br/>(reconciles via --project)"]
+        diff["diff · diff-instructions<br/>blast-radius · graph · crosswalk"]
+        exports["CycloneDX 1.7 · SPDX 3.0.1<br/>SARIF 2.1.0 · VEX · Cedar/Rego<br/>DSSE attest · ShadowScan export"]
+    end
+
+    checkout --> confined --> collectors --> bom
+    op_inputs --> confined
+    op_inputs --> validate
+    op_inputs --> diff
+    supplied --> validate
+    discovery --> bom
+    bom --> validate
+    bom --> diff
+    bom --> exports
 ```
 
-Every command runs offline unless the operator selects live mode, which only three
-commands use:
+### Opt-in live commands and separate runtime layer
 
-| Command | Reaches | Code |
+Every command runs **offline by default** (`modes.py`). Only three commands access the network or spawn processes, and only when the operator passes `--live` or sets `NEXUS_SYMBIOTE_MODE=live` ([offline and live modes](offline-and-live-modes.md)):
+
+| Command | External target | Code |
 | --- | --- | --- |
-| `discover-mcp` | A remote MCP server over HTTPS, at an origin the operator approves | `scanners/live_mcp.py`, `live/inventory.py` |
-| `verify-live` | MCP servers started from operator-pinned stdio launchers | `live/stdio.py`, `live/verify.py` |
-| `advisories` | The OSV API, with exact package names and versions | `advisories.py` |
+| `discover-mcp` | Remote MCP server over HTTPS at an operator-approved `--allowed-origin` | `scanners/live_mcp.py`, `live/inventory.py` |
+| `verify-live` | Local MCP servers started from operator-pinned stdio launchers (Linux only) | `live/stdio.py`, `live/pinned_process.py`, `live/verify.py` |
+| `advisories` | OSV API (`api.osv.dev`) over HTTPS with exact package names and versions | `advisories.py` |
 
-The runtime layer is separate: a Python library (`runtime.py`, `live/session.py`)
-and the `runtime` commands, which sign and verify contracts and mediate tool calls
-through `ReferenceGateway`. It reads no checkout; see
-[runtime assurance](runtime-assurance.md).
+The **runtime mediation layer** (`runtime.py`, `runtime_validation.py`, `runtime_receipts.py`, `live/session.py`, and the `runtime` subcommands) is decoupled from static scanning. It reads no repository checkout; it verifies Ed25519 DSSE contracts and mediates tool calls through `ReferenceGateway` ([runtime assurance](runtime-assurance.md)).
 
 ## What a scan does
 
-`scan` runs the whole pipeline in one command (`cli.py`):
+`nexus-symbiote scan` executes six sequential phases in [`src/nexus_symbiote/cli.py`](../src/nexus_symbiote/cli.py):
 
-1. **Policy.** It reads a bounded checkout policy from the scan root. Settings
-   that tighten the governing gates apply automatically, including in a mixed file.
-   A relaxation requires `--accept-project-policy`. `--no-project-policy` skips the file.
-   A signed operator policy bounds the effective gates. Applied relaxations
-   are recorded in `policy_weakened`.
-2. **Collection.** Each selected collector reads the checkout through the confined
-   reader and returns components, relationships, findings, scanned surfaces, gaps
-   and failures. Recorded paths are made relative to the scan root.
-3. **Assembly.** Results merge into one AgentBOM. The repository agent is added,
-   from `agent.yaml` when it exists ([agent manifest](agent-manifest.md)), and the
-   relationship graph is checked.
-4. **Coverage.** The inventory records a completeness claim: which collectors were
-   requested and completed, each collector's status (`complete`, `partial`,
-   `failed`, or `unknown` when it did not run), what was excluded and what failed.
-5. **Gate.** The risk policy scores the findings. The scan gate fails on any
-   collection failure and on every reason the risk gate reports, such as
-   incomplete coverage, a finding at or above `fail_on_severity` or a score at or
-   above `fail_threshold`; the [finding catalog](finding-catalog.md#how-findings-affect-the-gates)
-   lists them all.
-6. **Output.** The inventory is written as native JSON or exported once to
-   CycloneDX, SPDX or SARIF.
+1. **Policy resolution.** Loads any signed `--operator-policy` (outside the checkout) first, then checks `.nexus-symbiote.yaml` at the scan root unless `--no-project-policy` is set. Settings that **tighten** governing gates apply automatically; relaxations are withheld with a stderr warning unless `--accept-project-policy` is passed (and remain bounded by any operator policy). Every applied relaxation is recorded in `policy_weakened`.
+2. **Confined collection.** Runs selected collectors exclusively through `utils/confined.py`. Each collector returns components, relationships, findings, scanned surfaces, exclusions/gaps, and scan failures with paths normalized relative to the scan root.
+3. **Assembly.** Merges collector outputs into one deterministic native `AgentBOM`, constructs the repository agent node (reading optional `agent.yaml`; see [agent manifest](agent-manifest.md)), and validates the relationship graph.
+4. **Coverage accounting.** Records a completeness claim naming every requested and completed collector (`complete`, `partial`, `failed`, or `unknown` if omitted), plus every excluded path and collection failure.
+5. **Gate evaluation.** Evaluates the risk policy against collected findings and coverage. The scan gate fails closed on any collection failure, incomplete coverage, finding at or above `fail_on_severity`, or risk score at or above `fail_threshold` ([how findings affect gates](finding-catalog.md#how-findings-affect-the-gates)).
+6. **Atomic export.** Writes native JSON or projects once to CycloneDX 1.7, SPDX 3.0.1, or SARIF 2.1.0 without following symlinks (`utils/files.py`).
 
-`validate --project` and `risk --project` repeat steps 1 to 4 on the checkout and
-compare the result with the inventory they were given. `baseline` runs `scan` and
-writes the inventory only when the scan gate passes, and passes again under the
-built-in policy.
+**Reconciliation and baselines:** `validate --project` and `risk --project` re-run steps 1–4 against the checkout and fail closed if the supplied inventory mismatches fresh evidence. `baseline` runs `scan` and writes output only when the inventory passes both the active policy and the built-in policy.
 
 ## Modules
 
-| Module | Responsibility |
-| --- | --- |
-| `cli.py`, `supply_chain_cli.py`, `live_cli.py`, `runtime_cli.py`, `reporting.py` | Parse operator input, select the policy, run one command, print every untrusted string inert, and turn gate results into exit codes |
-| `modes.py` | Keep every command offline unless the operator selects live mode for a live command; enforce it with patched entry points and a CPython audit hook |
-| `limits.py` | The operator's [collection limits](collection-limits.md), from `--limit` and `NEXUS_SYMBIOTE_LIMITS` only |
-| `utils/confined.py` | The only way collectors read the checkout: descriptor-relative and bounded, regular files only, with identity checked again after each read |
-| `scanners/` | One collector per surface: `mcp`, `model`, `prompt`, `rag`, `registry`, `a2a`, `ide_agents`, `shadowscan` and `source`. They parse statically and never execute, import or load what they read |
-| `core/` | Pydantic models of the native format (`models.py`, `aibom.py`), RFC 8785 hashing of tool definitions and SHA-256 of files (`hashing.py`), and the coverage assessment that `validate` and `risk` share (`coverage.py`) |
-| `validators/` | Completeness and reconciliation with a fresh collection (`completeness.py`), digests and operator signatures (`integrity.py`), and risk scoring (`risk.py`) |
-| `policy.py`, `signature_policy.py` | The project policy a trusted checkout may supply, and the operator's signer policy, which is refused inside the scanned project |
-| `diff/differ.py` | Compare two inventories field by field and rate each change |
-| `graph.py`, `lineage.py` | Assemble the repository agent and answer `blast-radius`; `lineage.py` is a library helper that no command uses |
-| `risk_classes.py`, `graph_view.py`, `graph_cli.py` | Derive risk classes and exposure paths for display, never writing them to the inventory, and render the self-contained `graph` view ([graph view](graph-view.md)) |
-| `core/content_digest.py`, `digest_cli.py` | The inventory content digest and the `digest` command ([reproducible inventories](reproducible-inventories.md)) |
-| `attestation.py`, `attestation_cli.py` | Sign and verify inventory attestations, DSSE envelopes over in-toto statements with operator-held Ed25519 keys ([inventory attestation](inventory-attestation.md)) |
-| `otlp.py`, `trace_evidence.py`, `trace_cli.py` | Read OTLP/JSON traces within fixed bounds and an attribute allowlist, and reconcile what they report with an inventory as `reported` evidence ([trace evidence](trace-evidence.md)) |
-| `crosswalk.py`, `crosswalk_cli.py` | The framework crosswalk catalog that SARIF rule tags come from, and the `crosswalk` report ([framework crosswalk](framework-crosswalk.md)) |
-| `minimum_elements.py`, `minimum_elements_cli.py` | G7 AI SBOM minimum-element coverage of an inventory's CycloneDX export ([G7 minimum elements](minimum-elements.md)) |
-| `inventory_export.py`, `inventory_export_cli.py` | Export the reviewed repository agent as a ShadowScan simple-list inventory ([ShadowScan approval](shadowscan-inventory-export.md)) |
-| `generators/` | Project the native inventory to CycloneDX 1.7, SPDX 3.0.1, SARIF 2.1.0 and CycloneDX VEX, and recover a native inventory from a CycloneDX or SPDX export |
-| `scanners/live_mcp.py`, `live/`, `advisories.py` | Live observation and OSV queries; see [offline and live modes](offline-and-live-modes.md) |
-| `runtime.py`, `runtime_validation.py`, `live/session.py` | Signed runtime contracts, the reference gateway, schema validation in a separate worker process, and the pinned stdio session |
-| `utils/terminal.py`, `utils/files.py`, `utils/secrets.py` | Inert terminal and CI output, atomic output files, and redaction |
-| `utils/markdown.py` | The text of a Markdown file outside its code, as CommonMark reads it, from which the `prompt` collector takes `@path` imports |
+| Layer | Modules (`src/nexus_symbiote/`) | Responsibility |
+| --- | --- | --- |
+| **CLI & reporting** | `cli.py`, `supply_chain_cli.py`, `live_cli.py`, `runtime_cli.py`, `reporting.py` | Parse operator flags, enforce platform confinement check, resolve policy, neutralize untrusted output strings, map gate outcomes to exit codes |
+| **Offline & bounds guards** | `modes.py`, `limits.py`, `utils/confined.py` | Block DNS/non-Unix sockets/process creation offline; enforce operator-only [collection limits](collection-limits.md); perform `dir_fd` + `O_NOFOLLOW` regular-file reads with post-read identity verification |
+| **Static collectors** | `scanners/` (`mcp`, `model`, `prompt`, `rag`, `registry`, `a2a`, `ide_agents`, `shadowscan`, `source`), `scanner_catalog.py` | Static parsing only (never execute, import, or load weights); closed 9-collector catalog governing completeness |
+| **Text & credential hygiene** | `text_poisoning.py`, `source_unicode.py`, `literal_credentials.py`, `credential_allowlist.py`, `env_credentials.py`, `utils/secrets.py`, `utils/markdown.py`, `utils/terminal.py`, `utils/files.py` | Deterministic O(N) text-poisoning/Unicode checks, vendor credential detection and allowlists, CommonMark `@path` parsing, secret redaction, inert terminal/CI formatting, atomic non-symlink writes |
+| **Core domain & digests** | `core/` (`models.py`, `aibom.py`, `enums.py`, `hashing.py`, `coverage.py`, `content_digest.py`), `digest_cli.py` | Pydantic v2 AgentBOM schema, RFC 8785 JCS tool fingerprinting, SHA-256 file hashing, shared coverage logic, reproducible [content digests](reproducible-inventories.md) |
+| **Policy & verification** | `policy.py`, `operator_policy.py`, `policy_export.py`, `signature_policy.py`, `discovery_policy.py`, `settings_precedence.py`, `validators/` (`completeness.py`, `integrity.py`, `risk.py`) | Checkout and signed operator policy resolution, Cedar/Rego export, signer/discovery policies, IDE settings precedence, `--project` reconciliation, integrity and risk gates |
+| **Drift, graph & audit** | `diff/differ.py`, `instruction_diff.py`, `graph.py`, `lineage.py`, `trifecta.py`, `risk_classes.py`, `graph_view.py`, `graph_cli.py`, `security_graph.py`, `security_graph_cli.py`, `control_plane_audit.py`, `control_plane_cli.py` | Field-by-field inventory and instruction diffing, blast-radius and toxic capability flows, CSP-pinned offline HTML [graph view](graph-view.md), advisory/trace correlation, control-plane audits (`lineage.py` is a library helper unused by CLI commands) |
+| **Exports, standards & imports** | `generators/`, `spdx_profiles.py`, `export_standard_cli.py`, `sbom_import.py`, `evidence_profile.py`, `sbom_cli.py`, `crosswalk.py`, `crosswalk_cli.py`, `minimum_elements.py`, `minimum_elements_cli.py`, `inventory_export.py`, `inventory_export_cli.py` | CycloneDX 1.7, SPDX 3.0.1, SARIF 2.1.0, VEX, lossless native recovery, foreign SBOM import, framework crosswalks, G7 minimum elements, ShadowScan approved lists |
+| **Attestation, traces & advisories** | `attestation.py`, `attestation_cli.py`, `otlp.py`, `trace_evidence.py`, `runtime_bom_drift.py`, `trace_cli.py`, `advisories.py`, `offline_advisories.py`, `scan_advisories.py`, `vex_decisions.py`, `mcp_server.py`, `mcp_server_cli.py` | Ed25519 DSSE [inventory attestations](inventory-attestation.md), bounded OTLP/JSON and Kubernetes ML-BOM drift reconciliation, offline/OSV advisory matching, VEX decisions, offline read-only MCP query server |
+| **Live & runtime layers** | `scanners/live_mcp.py`, `live/`, `runtime.py`, `runtime_validation.py`, `runtime_receipts.py` | Opt-in HTTPS MCP discovery, Linux PID-namespace pinned stdio launcher verification, signed runtime contracts, isolated schema-validation worker, hash-chained Merkle receipts |
 
 ## Trust boundaries
 
-| Boundary | What crosses it | Trust | Controls |
-| --- | --- | --- | --- |
-| Checkout | Every file under the scan root, with its name, size and links | Hostile | Descriptor-relative reads with `O_NOFOLLOW` on every path component; only a relative symlink to a regular file or directory inside the root is read through its target; [collection limits](collection-limits.md) that fail closed and name the limit; strict JSON (duplicate keys and non-finite numbers refused) and YAML (anchors, aliases and tags refused, except in Compose files, whose aliases and merge keys are followed within fixed bounds); static parsing only; the offline guard; problems recorded as gaps or failures |
-| Project policy | `.nexus-symbiote.yaml` at the scan root, or at the `--project` root | Trusted only for your own checkout | Read from that root only, strict schema, every relaxation listed in `policy_weakened`; `--no-project-policy` ignores it; it cannot select live mode or change a collection limit ([policy reference](policy-reference.md)) |
-| Operator inputs | Options, environment variables, the Action's inputs, signer and launch policies, the binding key, trusted attestation keys | Trusted | Signer and launch policies are refused inside the scanned project; the binding key never enters the inventory; a trusted attestation or runtime public key inside a git working tree that holds the command's inputs or the current directory is refused ([trusted keys](inventory-attestation.md#trusted-keys)) |
-| Supplied inventories and reports | Native AgentBOMs, ShadowScan reports, exports passed to recovery, attestation envelopes, OpenTelemetry trace files | Hostile | Bounded strict loading of regular files without symbolic links (16 MiB for an inventory or a ShadowScan report, 64 MiB for an export passed to recovery or a trace file, 2 MiB for an attestation envelope); format-version check; reconciliation with a fresh collection under `--project`; digest checks on embedded native documents; imported claims kept apart from local evidence; attestation signatures checked before the payload is parsed; trace files read within fixed bounds, with content attributes never read and telemetry kept `reported` |
-| Network peers | Remote MCP servers and OSV, in live mode | Hostile | HTTPS only, to the origins the operator approves with `--allowed-origin` or to the OSV API; resolution pinned to public addresses, no redirects or proxies, bounded responses; tools are never called |
-| Pinned launchers | Executables a `verify-live` launch policy names | Trusted bytes, untrusted behavior | SHA-256 pin checked on a private copy, no inherited environment (only a default `PATH`), private working directory, process-group termination; run them in an external sandbox ([launch policy](cli-reference.md#launch-policy)) |
-| Runtime callers | Tool calls, contracts and evidence given to the gateway | Hostile | Ed25519 DSSE envelopes, one key ring per purpose, signer quorums, revocation in signed trust statuses, supersession, rollback protection and one-use approvals in the state store, schema validation in a bounded worker ([runtime contract reference](runtime-contract-reference.md)) |
-| Output | Terminal, CI log, files, the `graph` HTML page and Markdown reports | Not applicable | Untrusted text made inert and never at the start of a line; the Action relays child output inside a `stop-commands` block and writes its outputs before collection starts; files written atomically and never through a symbolic link ([output and CI logs](cli-reference.md#output-and-ci-logs)); the `graph` page HTML-escapes every inventory string and runs only its own style block and script, pinned by Content-Security-Policy hashes ([graph view](graph-view.md#how-the-page-is-made-safe-to-open)); `crosswalk` Markdown backslash-escapes inventory text, and `minimum-elements` Markdown quotes it as code spans |
+Every boundary classifies its primary guarantee using the four-tier taxonomy in [security model](security-model.md#control-tiers) (`Enforced`, `Bounded`, `Detected`, `Assumed`).
 
-Paths inside the scan root are recorded relative to it, so an inventory does not
-depend on where the checkout lives. A record is labeled with how it was
-established; the [glossary](glossary.md) defines declared, observed and verified,
-and the [security model](security-model.md) explains how far each goes.
+| Boundary | Crossing & trust posture | Control tier | Controls & test evidence | Failure behavior |
+| --- | --- | --- | --- | --- |
+| **Checkout filesystem** | Every file, directory, symlink, and name under scan root (**Hostile**) | **Bounded** / **Enforced** (POSIX `dir_fd`) | `dir_fd` + `O_NOFOLLOW` on every path segment; relative symlinks read only if resolving to a regular file/dir inside root; post-read inode identity check; fail-closed [collection limits](collection-limits.md); strict JSON (no duplicate keys/NaN) and YAML (no anchors/aliases/tags except bounded Compose merges); static parsers only; offline audit hook ([`test_confined_bounds.py`](../tests/test_confined_bounds.py), [`test_confined_links_and_variants.py`](../tests/test_confined_links_and_variants.py), [`test_modes.py`](../tests/test_modes.py)) | **Fail-closed:** Refused reads, symlink escapes, and exceeded limits record explicit gaps/failures and fail default gates; offline violations abort immediately (`BaseException`). |
+| **Project policy** | `.nexus-symbiote.yaml` at scan or `--project` root (**Untrusted on external PRs**) | **Bounded** | Strict YAML schema (1 MiB / node cap, no anchors); tightenings apply automatically; relaxations withheld without `--accept-project-policy` and capped by `--operator-policy`; cannot enable live mode or raise limits ([`test_mixed_checkout_policy.py`](../tests/test_mixed_checkout_policy.py), [`test_policy.py`](../tests/test_policy.py)) | **Fail-closed:** Malformed, ambiguous, symlinked, or unreadable policy exits `1` (`4` with `--detailed-exit-codes`). |
+| **Operator inputs** | CLI options, env vars, `--operator-policy`, signer/launch policies, binding key, trusted Ed25519 keys (**Trusted**) | **Bounded** / **Enforced** (DSSE signatures) | Signer, launch, and operator policies plus trusted public keys are refused inside the scanned project or any enclosing git tree; binding key never written to inventory ([`test_signature_policy.py`](../tests/test_signature_policy.py), [`test_enclosing_policy_authority.py`](../tests/test_enclosing_policy_authority.py)) | **Fail-closed:** Misplaced, group/world-writable, symlinked, hard-linked, or unsigned policy/key rejects execution before scanning. |
+| **Supplied BOMs & artifacts** | Native AgentBOMs, ShadowScan reports, CycloneDX/SPDX exports, DSSE envelopes, OTLP traces (**Hostile**) | **Bounded** / **Enforced** (signatures & digests) | Regular-file non-symlink bounded reads (16 MiB inventory/ShadowScan, 64 MiB recovery/trace, 2 MiB attestation); format-version check; `--project` reconciliation against fresh scan; DSSE signature checked before payload parse; OTLP content attributes excluded ([`test_project_reconciliation.py`](../tests/test_project_reconciliation.py), [`test_attestation.py`](../tests/test_attestation.py)) | **Fail-closed:** Tampered digests, forged local provenance, invalid signatures, or oversized files fail validation (`exit 1`). |
+| **Live network peers** | Remote MCP servers (`discover-mcp`) and OSV API (`advisories`) (**Hostile**) | **Bounded** | Opt-in `--live` only; HTTPS only to explicit `--allowed-origin` or `api.osv.dev`; DNS pinned to public IPs; no redirects or proxies; bounded responses; tools never invoked ([`test_modes.py`](../tests/test_modes.py)) | **Fail-closed:** Non-HTTPS, private/loopback IP resolution, redirects, or response overruns abort collection. |
+| **Pinned stdio launchers** | Executables named in `verify-live` launch policy (**Trusted bytes, untrusted behavior**) | **Bounded** / **Assumed** (OS isolation) | SHA-256 verified on private staged copy; cleared env (default `PATH` only); private cwd; Linux PID-namespace (`unshare`) + `pidfd` `SIGKILL` teardown ([`test_verify_live_scope.py`](../tests/test_verify_live_scope.py)) | **Fail-closed:** Digest mismatch, non-Linux host, blocked user namespaces, or unconfirmed teardown fails (`isolation-unavailable` / `isolation-teardown-failed`). |
+| **Runtime callers** | Tool calls, contracts, and approvals submitted to `ReferenceGateway` (**Hostile**) | **Enforced** (Ed25519 DSSE) / **Assumed** (bypass prevention) | Purpose-separated Ed25519 key rings, signer quorums, signed revocation trust statuses, supersession, SQLite rollback protection, one-use argument-bound approvals, isolated schema-validation worker ([`test_runtime_contracts.py`](../tests/test_runtime_contracts.py), [`test_runtime_receipts.py`](../tests/test_runtime_receipts.py)) | **Fail-closed:** Any signature, quorum, expiry, revocation, schema, or state-store failure denies the tool call. |
+| **Outputs & viewers** | Terminal, CI logs, exported files, `graph` HTML, Markdown reports (**Output sink**) | **Bounded** | Untrusted strings neutralized and never start a line; Action wraps child output in random `stop-commands` token; atomic non-symlink writes; `graph.html` HTML-escapes all strings and pins one inline style/script via SHA-256 CSP ([`test_action_output_protocol.py`](../tests/test_action_output_protocol.py)) | **Fail-closed:** Symlinked or refused output targets abort with `OutputRefusedError` and fail the Action gate. |
+
+All collected paths are stored relative to the scan root so inventories compare reproducibly across checkout locations. For evidence-level rules (`declared`, `observed`, `verified`, `reported`), see the [glossary](glossary.md) and [security model](security-model.md).
+
+## Compromise and failure-mode matrix
+
+| Failure or compromise scenario | System behavior | Blast radius & operator mitigation |
+| --- | --- | --- |
+| **Host lacks POSIX `dir_fd` / `O_NOFOLLOW` (e.g., Windows)** | **Fail-closed:** Every command (except `--help`/`--version`) exits `1` (`unsupported platform`) before reading files ([`test_platform_support.py`](../tests/test_platform_support.py)). | Zero reads attempted. Run the Linux [container image](container-image.md) instead. |
+| **Collection limit exceeded (bytes, entries, depth)** | **Fail-closed:** Collector stops reading the over-limit surface, records an explicit gap naming the bound, and fails default gates. | Bounded memory/disk per run; limits do not bound wall-clock CPU time — always set CI `timeout-minutes`. |
+| **Native `tree-sitter` parser memory-safety bug** | **Outside offline guard:** Native C code runs in-process with scanner privileges and can bypass Python audit hooks. | Runs with scanner UID/network access. Scan untrusted repositories in an unprivileged, `--network none` container ([operational guidance](operational-guidance.md)). |
+| **Missing `NEXUS_SYMBIOTE_SOURCE_BINDING_KEY`** | **Fail-closed on drift:** Scan records low `completeness` findings; `diff --fail-on-alert` exits `1` with `medium` unbound-values alerts on every comparison. | Redacted value changes cannot pass `diff` silently. Provision a ≥32-char secret outside the checkout. |
+| **PR edits `.nexus-symbiote.yaml` to raise thresholds** | **Fail-closed by default:** Relaxations are withheld unless `--accept-project-policy` is passed; GitHub Action passes `--no-project-policy`. | Zero impact when using Action or `--no-project-policy`. Protect `.github/` workflows via org rulesets so a PR cannot edit its own workflow. |
+| **Sigstore trust root unavailable or corrupted** | **Fail-closed:** Offline Sigstore verification rejects signatures; model/discovery integrity stays `UNKNOWN` and `validate` fails. | Cannot forge a `VERIFIED` state offline. Pin `--trust-root` SHA-256 or use the Action's hash-locked trust root. |
+| **SQLite runtime state store locked or corrupted** | **Fail-closed:** `ReferenceGateway` cannot confirm non-replay/non-rollback and denies tool execution. | Blocks mediated calls until state store recovers; never fails open to allow unverified execution. |
+| **Unrecognized config file or dynamic indirection** | **Fail-open (out of collector scope):** No collector matches the surface; zero gap recorded; gates pass. | Blind spot for unsupported formats. Mitigate via code review and [known limitations](known-limitations.md) tracking. |
 
 ## Adding a collector
 
-The collector set is closed. `scanner_catalog.py` names the built-in collectors,
-and coverage is complete only when every one of them completed, so adding one
-changes what a complete scan requires: inventories written before it lack its
-status and become partial. A new collector:
+The collector universe in [`src/nexus_symbiote/scanner_catalog.py`](../src/nexus_symbiote/scanner_catalog.py) is **closed**. Completeness requires every built-in collector to succeed, so adding a collector is a breaking baseline change: older inventories lack its status and evaluate as `partial`.
 
-- extends `scanners/base.py:Scanner`, returns a `ScanResult`, and reads only through
-  `Scanner._collection`, which records the confined reader's failures and gaps on
-  that result;
-- records a recognized input it cannot collect as a gap (`surfaces_excluded`) and a
-  read or parse problem as a failure (`scan_failures`), never as silence;
-- never executes, imports or loads what it reads, and records paths that are inside
-  the root or relative to it;
-- is added to `scanner_catalog.py`, `scanners.ALL_SCANNERS`, the CLI registry, the
-  policy's collector names and the Action runner's list;
-  `tests/test_coverage_security.py` checks the catalog against the collector and
-  Action lists;
-- comes with tests for hostile input: oversized, malformed, deeply nested and
-  symlinked files.
+Every new collector must:
 
-[CONTRIBUTING](../CONTRIBUTING.md#security-changes) gives the review contract for
-security changes.
+1. Subclass `scanners/base.py:Scanner`, return a `ScanResult`, and perform all reads exclusively through `Scanner._collection` (so confined reader failures and gaps attach automatically).
+2. Record recognized-but-uncollectable inputs as gaps (`surfaces_excluded`) and read/parse errors as failures (`scan_failures`) — never drop them silently.
+3. Parse statically only (never execute, import, or load target files) and emit only root-relative paths.
+4. Register in `scanner_catalog.py`, `scanners.ALL_SCANNERS`, the CLI registry, policy collector names, and the Action runner list — enforced in CI by [`tests/test_coverage_security.py`](../tests/test_coverage_security.py).
+5. Ship adversarial tests covering oversized, malformed, deeply nested, symlinked, and log-injection inputs.
+
+Follow the review contract in [CONTRIBUTING.md](../CONTRIBUTING.md#security-changes) for every collector or gate change.
