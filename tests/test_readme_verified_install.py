@@ -13,8 +13,8 @@ import pytest
 README = Path(__file__).parents[1] / "README.md"
 BASH = shutil.which("bash")
 # Update from independently checked production provenance, never a release candidate.
-VERSION = "0.2.0"
-COMMIT = "5be645f2baef2f300ad983ce45992b2dd164b434"
+VERSION = "0.3.0"
+COMMIT = "04b32ff93ed3e18efa86c9c3a5dd5d19732d65ae"
 WHEEL = f"nexus_symbiote-{VERSION}-py3-none-any.whl"
 
 STUBS = {

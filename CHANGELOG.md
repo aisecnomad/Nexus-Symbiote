@@ -4,7 +4,7 @@ Notable changes to Nexus SymBiote, newest release first. Follows [Keep a Changel
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-13
+## [0.3.0] - 2026-12-25
 
 Precision and credential-hygiene milestone. A ninth collector, `source`, reads the model identifiers that Python code gives an SDK, without importing or running it. Native format `1.2.0` adds the `credential` component type, which records a secret by name, never by value. Committed credentials (`.env*` assignments and vendor token shapes) become high findings, with an operator allowlist for reviewed samples. CI coding agents and compiled LangGraph workflows appear as agents, and declared datasets appear in RAG inventories. New offline commands are `mcp-server`, `k8s-drift` and `security-graph`, and `scan` gains `--all-packages` and `--advisory-db`. Most inventories change: re-collect baselines after upgrading (see [Upgrading from 0.2.0](#upgrading-from-020)).
 
