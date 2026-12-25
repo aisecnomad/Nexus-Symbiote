@@ -1,35 +1,51 @@
 # Operational guidance
 
-Practices that keep a Nexus SymBiote deployment inside its documented guarantees. For operators and CI owners. Read the [security model](security-model.md), [threat model](threat-model.md) and [known limitations](known-limitations.md) first.
+Nexus SymBiote's deterministic gates hold only inside specific host, CI, and key-placement invariants. A `pull_request` workflow without branch protection can delete its own gate; an SPDX export without a job timeout can run for hours; a native `tree-sitter` memory bug inside an unisolated runner inherits the runner's network and credentials.
+
+As of `v0.3.0`, this guide lists the **Required** (`Assumed` environmental prerequisites) and **Recommended** practices that keep a deployment inside its documented guarantees. Read the [security model](security-model.md), [threat model](threat-model.md), and [known limitations](known-limitations.md) first.
 
 ## Required practices
 
-- **Review checkout policy relaxations.** `scan`, `validate`, `risk` and `baseline` apply checkout tightenings automatically. In a mixed file, only the relaxations need `--accept-project-policy`. The Action and the pre-commit hooks pass `--no-project-policy` to ignore the file. CI environment variables do not change this behavior. See [policy reference](policy-reference.md) and [GitHub Action](known-limitations.md#github-action).
-- **Set job timeouts.** Collection limits bound size, not time. Within the defaults an SPDX export of a crafted project can run for hours. Set a timeout on every CI job and local invocation that scans untrusted input. See [resource use](known-limitations.md#resource-use).
-- **Sandbox untrusted scans.** The offline guard is a tripwire for this package and its Python dependencies, not a sandbox. Native code (tree-sitter) and any code that calls the OS directly can bypass it. Run scans of untrusted repositories in a network-restricted sandbox or container with no deployment credentials. See [security boundaries](../SECURITY.md#security-boundaries) and [offline and live modes](offline-and-live-modes.md).
-- **Keep operator-owned inputs out of the pull request's reach.** The signer policy and the launch policy must live outside the scanned project, and the launch policy must be writable only by its owner; the commands refuse either one inside the project. Supply the source-binding key from a secret, never from a file in the checkout. Read the reviewed baseline from the base commit or from a store only maintainers can write, never from the pull request; the Action accepts it only from outside the workspace. See [model integrity](model-integrity.md#operator-signature-policy), [launch policy](cli-reference.md#launch-policy) and [drift gate](drift-gate.md).
-- **Treat results as inventory evidence.** A passing gate does not establish that a model is benign, that a tool backend matches its description, or that every agent action is mediated. Surfaces no collector reads pass every gate. See [what results do and do not establish](security-model.md#what-results-do-and-do-not-establish).
+Every item below is an **Assumed** environmental prerequisite owned by the operator:
+
+| Practice | Action | What breaks if omitted | Reference |
+| --- | --- | --- | --- |
+| **Ignore or review checkout relaxations** | Pass `--no-project-policy` in CI (the GitHub Action and pre-commit hooks do this automatically). Locally, inspect `.nexus-symbiote.yaml` before passing `--accept-project-policy`. | Checkout tightenings apply automatically, but accepting an unreviewed file can raise thresholds, ignore categories, or switch to `report-only`. | [Policy reference](policy-reference.md) · [GitHub Action](known-limitations.md#github-action) |
+| **Enforce job and command timeouts** | Set `timeout-minutes` on every CI job (for example, `15`) and a wall-clock timeout on local scans of untrusted repos. | Collection limits bound **size**, not **time**. Within default size bounds, an SPDX export of a crafted repository can run for hours. | [Resource use](known-limitations.md#resource-use) |
+| **Sandbox untrusted scans** | Run untrusted scans inside an unprivileged container or VM with `--network none`, read-only checkout mount, and zero deployment/publication credentials. | `modes.py` is an in-process Python tripwire, not an OS sandbox. Native `tree-sitter` C code or direct syscalls bypass Python audit hooks. | [Security boundaries](../SECURITY.md#security-boundaries) · [Container image](container-image.md) |
+| **Isolate operator inputs from PRs** | Store `--operator-policy`, `--signature-policy`, launch policies, trusted Ed25519 keys, and `reviewed-baseline` outside the checkout (owner-writable only). Inject `NEXUS_SYMBIOTE_SOURCE_BINDING_KEY` from a secret manager, never a repo file. Read baselines from the protected base commit or maintainer-only store. | A PR that controls its own baseline or signer policy can approve its own malicious change. Commands fail closed when policies/keys sit inside the scanned project or enclosing Git tree. | [Model integrity](model-integrity.md#operator-signature-policy) · [Drift gate](drift-gate.md) · [Launch policy](cli-reference.md#launch-policy) |
+| **Treat passing gates as evidence, not safety proof** | Combine AgentBOM gates with code review, runtime mediation, and external vulnerability management. | Surfaces no collector reads pass every gate silently. A passing scan never proves a model is benign or a tool backend obeys its description. | [What results do and do not establish](security-model.md#what-results-do-and-do-not-establish) |
 
 ## Recommended practices
 
-- Run collection with the content author's privileges, not as root, on hosts with `fs.protected_hardlinks=1`. Extract untrusted archives with a tool that refuses link targets outside the destination.
-- For `verify-live`, execute the pinned launchers in an externally isolated worker with resource limits and restricted filesystem, identity and network access. Pins do not cover the interpreter, libraries or operating system.
-- Require the CI gate through an organization ruleset, or require code-owner review of `.github/` and the reviewed baseline, so a pull request cannot weaken its own check. See [protect the gate](drift-gate.md#protect-the-gate).
-- Sign the reviewed baseline with `attest --purpose reviewed` and check it with `verify-attestation`, using a public key from outside the checkout, before `diff`. An attestation does not show that a baseline is the newest one, so bound its age with `--max-age-days`. See [gate a pull request on an attested baseline](inventory-attestation.md#gate-a-pull-request-on-an-attested-baseline).
-- Review changes to instruction files, launcher commands and unrecognized surfaces by other means; the collectors record only the forms they support.
-- Prefer the verified install path in the README (attestation + exact commit lock) over a plain `pip install`.
+- **Hard-link and archive hygiene (`Assumed`):** Run collection with content-author privileges (never `root`) on Linux hosts with `fs.protected_hardlinks=1`. Unpack untrusted archives only with link-safe extractors (GNU `tar` or Python `tarfile` with `filter='data'`).
+- **External sandbox for `verify-live` (`Assumed`):** Run pinned stdio launchers in a dedicated isolated worker with strict CPU/memory, filesystem, identity, and network limits. Executable SHA-256 pins do not cover the OS, interpreter, or shared libraries.
+- **Protect CI workflows from PR edits (`Assumed`):** Require the AgentBOM workflow through a GitHub organization ruleset, or require `CODEOWNERS` review for `.github/` and the reviewed baseline ([protect the gate](drift-gate.md#protect-the-gate)).
+- **Attest reviewed baselines with expiry (`Enforced`):** Sign approved baselines with `nexus-symbiote attest --purpose reviewed` and verify them via `verify-attestation --max-age-days <N>` using an Ed25519 public key outside the checkout before running `diff` ([gate a PR on an attested baseline](inventory-attestation.md#gate-a-pull-request-on-an-attested-baseline)).
+- **Review high-impact surfaces directly:** Manually review changes to instruction files, launcher commands, and unrecognized file formats outside collector coverage.
+- **Use verified distributions (`Enforced`):** Install via the [attestation-verified wheel flow](../README.md#install-a-verified-release) or a digest-pinned [container image](container-image.md) instead of plain `pip install`.
+
+## Fast triage for common gate failures
+
+| Observed failure | First read-only check | Fix |
+| --- | --- | --- |
+| `validate` fails with `UNKNOWN` model integrity | `nexus-symbiote summary agentbom.json` | Provide a caller-owned `--signature-policy` outside the checkout (models require SafeTensors + verified signature/pin). |
+| `diff --fail-on-alert` exits `1` on identical trees | Inspect alerts for `unbound` value notices | Export the same ≥32-char `NEXUS_SYMBIOTE_SOURCE_BINDING_KEY` for both baseline and PR scans. |
+| `scan` fails with coverage gap on `.git` or custom exclude | `jq '.metadata.completeness' agentbom.json` | Pass `--accept-default-exclude root:.git` (do not add ad-hoc `exclude_paths` if you require complete coverage). |
+| `verify-live` exits `1` (`isolation-unavailable`) | Confirm OS is Linux and unprivileged user namespaces are enabled | Run on a Linux worker permitting user namespaces, or isolate externally before evaluating `--no-isolation`. |
+| Policy error (`exit 1` / `4`) on checkout | Check stderr for `policy_weakened` or `invalid or unsupported settings` | Pass `--no-project-policy` in CI, or fix strict YAML typing (e.g., quoted `version: "1.0"`). |
 
 ## Continuity
 
-The project currently has a single maintainer. Organizations with supplier-continuity requirements should treat that as an unresolved risk until a second administrator is added to the repository, the PyPI project and the security contacts. See [governance](../GOVERNANCE.md#continuity).
+As of `v0.3.0`, Nexus SymBiote has a **single maintainer**. Organizations with supplier-continuity requirements should record this as an open operational risk until a second administrator is added to the repository, the PyPI project, and security contacts ([governance](../GOVERNANCE.md#continuity)).
 
-## Larger engineering items (not yet implemented)
+## Planned engineering items (not yet implemented)
 
-The following are not implemented and are not part of the current guarantees. The [roadmap](../ROADMAP.md) records what is planned:
+The items below are **Planned** roadmap work and are **not** part of `v0.3.0` security guarantees (see [roadmap](../ROADMAP.md)):
 
-- Broader collector coverage for high-value unrecognized forms (or explicit gaps).
-- Optional tighter time budgets or progressive timeout signaling.
-- Sandboxed or pure-Python alternative for the tree-sitter TypeScript parser.
-- Additional runtime mediation adapters beyond the reference gateway.
+- Broader collector coverage (or explicit gap reporting) for high-value unrecognized forms.
+- Optional tighter wall-clock time budgets or progressive timeout signaling.
+- Sandboxed or pure-Python alternative to in-process `tree-sitter` parsing.
+- Additional runtime mediation adapters beyond `ReferenceGateway`.
 
-These do not change the current security model. A way around a documented control remains a private vulnerability report.
+Roadmap status does not relax current guarantees: any bypass of a documented `v0.3.0` control belongs in a [private vulnerability report](../SECURITY.md#reporting-a-vulnerability).
